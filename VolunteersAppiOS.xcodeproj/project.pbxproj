@@ -6,6 +6,15 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		AC706D52026F4F4A00778DB0 /* FirebaseAuth in Frameworks */ = {isa = PBXBuildFile; productRef = AC706D4C2F67496D00778DB0 /* FirebaseAuth */; };
+		AC706D52036F4F4A00778DB0 /* FirebaseFirestore in Frameworks */ = {isa = PBXBuildFile; productRef = AC706D4D2F67496D00778DB0 /* FirebaseFirestore */; };
+		AC706D52046F4F4A00778DB0 /* FirebaseFirestoreSwift in Frameworks */ = {isa = PBXBuildFile; productRef = AC706D4E2F67496D00778DB0 /* FirebaseFirestoreSwift */; };
+		AC706D52056F4F4A00778DB0 /* FirebaseStorage in Frameworks */ = {isa = PBXBuildFile; productRef = AC706D4F2F67496D00778DB0 /* FirebaseStorage */; };
+		AC706D52066F4F4A00778DB0 /* FirebaseFunctions in Frameworks */ = {isa = PBXBuildFile; productRef = AC706D502F67496D00778DB0 /* FirebaseFunctions */; };
+		AC706D52076F4F4A00778DB0 /* FirebaseMessaging in Frameworks */ = {isa = PBXBuildFile; productRef = AC706D512F67496D00778DB0 /* FirebaseMessaging */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXFileReference section */
 		AC706D3D2F67496900778DB0 /* VolunteersAppiOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VolunteersAppiOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -23,6 +32,12 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AC706D52026F4F4A00778DB0 /* FirebaseAuth in Frameworks */,
+				AC706D52036F4F4A00778DB0 /* FirebaseFirestore in Frameworks */,
+				AC706D52046F4F4A00778DB0 /* FirebaseFirestoreSwift in Frameworks */,
+				AC706D52056F4F4A00778DB0 /* FirebaseStorage in Frameworks */,
+				AC706D52066F4F4A00778DB0 /* FirebaseFunctions in Frameworks */,
+				AC706D52076F4F4A00778DB0 /* FirebaseMessaging in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -65,6 +80,12 @@
 			);
 			name = VolunteersAppiOS;
 			packageProductDependencies = (
+				AC706D4C2F67496D00778DB0 /* FirebaseAuth */,
+				AC706D4D2F67496D00778DB0 /* FirebaseFirestore */,
+				AC706D4E2F67496D00778DB0 /* FirebaseFirestoreSwift */,
+				AC706D4F2F67496D00778DB0 /* FirebaseStorage */,
+				AC706D502F67496D00778DB0 /* FirebaseFunctions */,
+				AC706D512F67496D00778DB0 /* FirebaseMessaging */,
 			);
 			productName = VolunteersAppiOS;
 			productReference = AC706D3D2F67496900778DB0 /* VolunteersAppiOS.app */;
@@ -94,6 +115,9 @@
 			);
 			mainGroup = AC706D342F67496900778DB0;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				AC706D4B2F67496D00778DB0 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = AC706D3E2F67496900778DB0 /* Products */;
 			projectDirPath = "";
@@ -253,6 +277,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "Volunteers App";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -263,7 +288,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = softsolutionstech.VolunteersAppiOS;
+				PRODUCT_BUNDLE_IDENTIFIER = com.softsolutionstechnologies.volunteersapp.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -284,6 +309,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "Volunteers App";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -294,7 +320,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = softsolutionstech.VolunteersAppiOS;
+				PRODUCT_BUNDLE_IDENTIFIER = com.softsolutionstechnologies.volunteersapp.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -328,6 +354,50 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		AC706D4B2F67496D00778DB0 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/firebase/firebase-ios-sdk";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 11.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		AC706D4C2F67496D00778DB0 /* FirebaseAuth */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC706D4B2F67496D00778DB0 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseAuth;
+		};
+		AC706D4D2F67496D00778DB0 /* FirebaseFirestore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC706D4B2F67496D00778DB0 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseFirestore;
+		};
+		AC706D4E2F67496D00778DB0 /* FirebaseFirestoreSwift */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC706D4B2F67496D00778DB0 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseFirestoreSwift;
+		};
+		AC706D4F2F67496D00778DB0 /* FirebaseStorage */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC706D4B2F67496D00778DB0 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseStorage;
+		};
+		AC706D502F67496D00778DB0 /* FirebaseFunctions */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC706D4B2F67496D00778DB0 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseFunctions;
+		};
+		AC706D512F67496D00778DB0 /* FirebaseMessaging */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC706D4B2F67496D00778DB0 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseMessaging;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = AC706D352F67496900778DB0 /* Project object */;
 }
