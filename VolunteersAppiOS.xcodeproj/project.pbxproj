@@ -8,8 +8,8 @@
 
 /* Begin PBXBuildFile section */
 		AC706D52026F4F4A00778DB0 /* FirebaseAuth in Frameworks */ = {isa = PBXBuildFile; productRef = AC706D4C2F67496D00778DB0 /* FirebaseAuth */; };
+		AC706D52086F4F4A00778DB0 /* FirebaseAppCheck in Frameworks */ = {isa = PBXBuildFile; productRef = AC706D532F67496D00778DB0 /* FirebaseAppCheck */; };
 		AC706D52036F4F4A00778DB0 /* FirebaseFirestore in Frameworks */ = {isa = PBXBuildFile; productRef = AC706D4D2F67496D00778DB0 /* FirebaseFirestore */; };
-		AC706D52046F4F4A00778DB0 /* FirebaseFirestoreSwift in Frameworks */ = {isa = PBXBuildFile; productRef = AC706D4E2F67496D00778DB0 /* FirebaseFirestoreSwift */; };
 		AC706D52056F4F4A00778DB0 /* FirebaseStorage in Frameworks */ = {isa = PBXBuildFile; productRef = AC706D4F2F67496D00778DB0 /* FirebaseStorage */; };
 		AC706D52066F4F4A00778DB0 /* FirebaseFunctions in Frameworks */ = {isa = PBXBuildFile; productRef = AC706D502F67496D00778DB0 /* FirebaseFunctions */; };
 		AC706D52076F4F4A00778DB0 /* FirebaseMessaging in Frameworks */ = {isa = PBXBuildFile; productRef = AC706D512F67496D00778DB0 /* FirebaseMessaging */; };
@@ -31,14 +31,14 @@
 		AC706D3A2F67496900778DB0 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
-			files = (
-				AC706D52026F4F4A00778DB0 /* FirebaseAuth in Frameworks */,
-				AC706D52036F4F4A00778DB0 /* FirebaseFirestore in Frameworks */,
-				AC706D52046F4F4A00778DB0 /* FirebaseFirestoreSwift in Frameworks */,
-				AC706D52056F4F4A00778DB0 /* FirebaseStorage in Frameworks */,
-				AC706D52066F4F4A00778DB0 /* FirebaseFunctions in Frameworks */,
-				AC706D52076F4F4A00778DB0 /* FirebaseMessaging in Frameworks */,
-			);
+				files = (
+					AC706D52026F4F4A00778DB0 /* FirebaseAuth in Frameworks */,
+					AC706D52086F4F4A00778DB0 /* FirebaseAppCheck in Frameworks */,
+					AC706D52036F4F4A00778DB0 /* FirebaseFirestore in Frameworks */,
+					AC706D52056F4F4A00778DB0 /* FirebaseStorage in Frameworks */,
+					AC706D52066F4F4A00778DB0 /* FirebaseFunctions in Frameworks */,
+					AC706D52076F4F4A00778DB0 /* FirebaseMessaging in Frameworks */,
+				);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXFrameworksBuildPhase section */
@@ -79,14 +79,14 @@
 				AC706D3F2F67496900778DB0 /* VolunteersAppiOS */,
 			);
 			name = VolunteersAppiOS;
-			packageProductDependencies = (
-				AC706D4C2F67496D00778DB0 /* FirebaseAuth */,
-				AC706D4D2F67496D00778DB0 /* FirebaseFirestore */,
-				AC706D4E2F67496D00778DB0 /* FirebaseFirestoreSwift */,
-				AC706D4F2F67496D00778DB0 /* FirebaseStorage */,
-				AC706D502F67496D00778DB0 /* FirebaseFunctions */,
-				AC706D512F67496D00778DB0 /* FirebaseMessaging */,
-			);
+				packageProductDependencies = (
+						AC706D4C2F67496D00778DB0 /* FirebaseAuth */,
+						AC706D4D2F67496D00778DB0 /* FirebaseFirestore */,
+						AC706D4F2F67496D00778DB0 /* FirebaseStorage */,
+						AC706D502F67496D00778DB0 /* FirebaseFunctions */,
+						AC706D512F67496D00778DB0 /* FirebaseMessaging */,
+					AC706D532F67496D00778DB0 /* FirebaseAppCheck */,
+				);
 			productName = VolunteersAppiOS;
 			productReference = AC706D3D2F67496900778DB0 /* VolunteersAppiOS.app */;
 			productType = "com.apple.product-type.application";
@@ -275,6 +275,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = HTS7Y3NUT6;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Volunteers App";
@@ -307,6 +308,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = HTS7Y3NUT6;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Volunteers App";
@@ -377,11 +379,6 @@
 			package = AC706D4B2F67496D00778DB0 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
 			productName = FirebaseFirestore;
 		};
-		AC706D4E2F67496D00778DB0 /* FirebaseFirestoreSwift */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = AC706D4B2F67496D00778DB0 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
-			productName = FirebaseFirestoreSwift;
-		};
 		AC706D4F2F67496D00778DB0 /* FirebaseStorage */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = AC706D4B2F67496D00778DB0 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
@@ -396,6 +393,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = AC706D4B2F67496D00778DB0 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
 			productName = FirebaseMessaging;
+		};
+		AC706D532F67496D00778DB0 /* FirebaseAppCheck */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC706D4B2F67496D00778DB0 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseAppCheck;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
