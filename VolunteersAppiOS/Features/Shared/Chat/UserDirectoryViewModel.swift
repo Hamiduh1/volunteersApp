@@ -32,7 +32,7 @@ final class UserDirectoryViewModel: ObservableObject {
 
         do {
             allUsers = try await repository.fetchDirectoryUsers(currentUid: currentUser.uid)
-            statusMessage = "Loaded \(allUsers.count) users."
+            statusMessage = "People list updated."
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }

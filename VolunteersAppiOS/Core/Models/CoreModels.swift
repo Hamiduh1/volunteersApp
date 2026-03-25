@@ -23,7 +23,20 @@ enum AppUserRole: String, Codable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
             .replacingOccurrences(of: "-", with: "_")
-        self = AppUserRole(rawValue: normalized) ?? .unknown
+            .replacingOccurrences(of: " ", with: "_")
+
+        switch normalized {
+        case "organiser", "eventorganizer", "event_organizer", "event_organiser":
+            self = .organizer
+        case "jobposter", "job_poster", "recruiter":
+            self = .employer
+        case "member":
+            self = .volunteer
+        case "supportassociate":
+            self = .supportAssociate
+        default:
+            self = AppUserRole(rawValue: normalized) ?? .unknown
+        }
     }
 }
 
@@ -68,7 +81,7 @@ extension ApplicationStatus {
     }
 
     var isPendingLike: Bool {
-        self == .pending || self == .viewed
+        self == .pending || self == .viewed || self == .waitlisted
     }
 
     var isApprovedLike: Bool {
@@ -112,6 +125,7 @@ struct EventRecord: Codable, Identifiable {
     var organizerId: String?
     var organizerUid: String?
     var organizerName: String?
+    var imageUrls: [String]?
     var createdAt: Timestamp?
     var lastUpdatedAt: Timestamp?
 }
@@ -184,15 +198,50 @@ struct WalletSummary {
     let currency: String
 }
 
-struct WalletTransactionRecord: Identifiable {
+struct WalletTransactionRecord: Identifiable, Equatable {
     let id: String
     let title: String
     let type: String
     let amount: Double
+    let localAmount: Double?
+    let localCurrency: String?
     let status: String
     let source: String?
     let createdAt: Date?
     let note: String?
+    let recipientUserId: String?
+    let beneficiaryId: String?
+    let beneficiaryPhone: String?
+
+    init(
+        id: String,
+        title: String,
+        type: String,
+        amount: Double,
+        localAmount: Double? = nil,
+        localCurrency: String? = nil,
+        status: String,
+        source: String?,
+        createdAt: Date?,
+        note: String?,
+        recipientUserId: String? = nil,
+        beneficiaryId: String? = nil,
+        beneficiaryPhone: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.type = type
+        self.amount = amount
+        self.localAmount = localAmount
+        self.localCurrency = localCurrency
+        self.status = status
+        self.source = source
+        self.createdAt = createdAt
+        self.note = note
+        self.recipientUserId = recipientUserId
+        self.beneficiaryId = beneficiaryId
+        self.beneficiaryPhone = beneficiaryPhone
+    }
 }
 
 struct OrganizerDashboardSnapshot {
@@ -267,6 +316,8 @@ struct DirectoryUserRecord: Identifiable, Hashable {
     let username: String
     let phoneNumber: String
     let profileImageUrl: String?
+    let country: String?
+    let walletCurrency: String?
 }
 
 struct UserInvitationRecord: Codable, Identifiable {

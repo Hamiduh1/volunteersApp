@@ -7,33 +7,6 @@ final class CallsRepository {
     private var userNameCache: [String: String] = [:]
 
     func fetchCallLogs(uid: String, limit: Int = 150) async throws -> [CallLogRecord] {
-        let userSnapshot = try await db.collection(FirestoreCollection.users.rawValue)
-            .document(uid)
-            .collection(FirestoreSubcollection.callLogs.rawValue)
-            .limit(to: limit)
-            .getDocuments()
-
-        var userLogs: [CallLogRecord] = []
-        for doc in userSnapshot.documents {
-            if let decoded = try? doc.data(as: CallLogRecord.self) {
-                userLogs.append(decoded)
-                continue
-            }
-
-            if let fallback = await parseCallLog(
-                data: doc.data(),
-                docId: doc.documentID,
-                currentUid: uid,
-                chatId: nil
-            ) {
-                userLogs.append(fallback)
-            }
-        }
-
-        if !userLogs.isEmpty {
-            return dedupeAndSort(userLogs)
-        }
-
         return try await fetchCallLogsFromChats(uid: uid, limit: limit)
     }
 

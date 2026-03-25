@@ -6,6 +6,7 @@ struct EmployerJobComposerView: View {
     let onSaved: () -> Void
     @Environment(\.dismiss) private var dismiss
     @StateObject private var viewModel: EmployerJobComposerViewModel
+    @State private var showAIAssistant = false
 
     init(
         user: AppSessionUser,
@@ -83,6 +84,19 @@ struct EmployerJobComposerView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showAIAssistant = true
+                    } label: {
+                        Image(systemName: "sparkles")
+                    }
+                    .accessibilityLabel("AI Assistant")
+                }
+            }
+            .sheet(isPresented: $showAIAssistant) {
+                NavigationStack {
+                    AIAssistantView()
                 }
             }
             .alert("Error", isPresented: Binding(

@@ -25,6 +25,7 @@ final class MindLoomFeedViewModel: ObservableObject {
     @Published var errorMessage: String?
 
     private let repository = CommunityRepository()
+    private var hasLoadedFollowing = false
 
     var displayedPosts: [MindLoomPostRecord] {
         guard selectedScope == .following else { return posts }
@@ -41,14 +42,40 @@ final class MindLoomFeedViewModel: ObservableObject {
         defer { isLoading = false }
 
         do {
-            async let postsTask = repository.fetchMindLoomPosts()
-            async let followingTask = repository.fetchFollowingIds(currentUid: user.uid)
-            posts = try await postsTask
-            var following = try await followingTask
-            following.insert(user.uid)
-            followingIds = following
+            do {
+                posts = try await repository.fetchMindLoomPosts()
+            } catch {
+                if isPermissionError(error) {
+                    posts = (try? await repository.fetchMindLoomPosts(authorId: user.uid)) ?? []
+                    statusMessage = posts.isEmpty
+                        ? "MindLoom access is limited for this role. Check Firestore/Storage rules."
+                        : "Loaded your available MindLoom posts with limited access."
+                } else {
+                    throw error
+                }
+            }
+            followingIds = [user.uid]
+            hasLoadedFollowing = false
             commentsByPostId = [:]
         } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    func loadFollowingIfNeeded(for user: AppSessionUser) async {
+        guard !hasLoadedFollowing else { return }
+        hasLoadedFollowing = true
+
+        do {
+            var following = try await repository.fetchFollowingIds(currentUid: user.uid)
+            following.insert(user.uid)
+            followingIds = following
+        } catch {
+            if isPermissionError(error) {
+                followingIds = [user.uid]
+                statusMessage = "Following list is currently unavailable for this account."
+                return
+            }
             errorMessage = AppErrorMapper.message(from: error)
         }
     }
@@ -194,5 +221,10 @@ final class MindLoomFeedViewModel: ObservableObject {
         updated.likes = likes
         posts[index] = updated
     }
-}
 
+    private func isPermissionError(_ error: Error) -> Bool {
+        let message = (error as NSError).localizedDescription.lowercased()
+        return message.contains("permission_denied")
+            || message.contains("insufficient permissions")
+    }
+}

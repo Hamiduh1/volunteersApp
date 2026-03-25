@@ -1,6 +1,7 @@
 import Foundation
 import FirebaseCore
 import FirebaseFirestore
+import FirebaseStorage
 
 struct OrganizerManagedApplicationItem: Identifiable {
     let id: String
@@ -18,6 +19,7 @@ struct OrganizerManagedApplicationItem: Identifiable {
 
 final class OrganizerRepository {
     private let db = Firestore.firestore()
+    private let storage = Storage.storage()
 
     func fetchHostedEvents(uid: String, limit: Int = 100) async throws -> [EventRecord] {
         let queries: [Query] = [
@@ -294,6 +296,31 @@ final class OrganizerRepository {
         ], merge: true)
     }
 
+    func saveOrganizerProfileImage(uid: String, profileUrl: String) async throws {
+        let cleanUrl = profileUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUrl.isEmpty else { return }
+
+        try await db.collection(FirestoreCollection.users.rawValue)
+            .document(uid)
+            .setData(
+                [
+                    "profileImageUrl": cleanUrl,
+                    "updatedAt": FieldValue.serverTimestamp()
+                ],
+                merge: true
+            )
+
+        try await db.collection(FirestoreCollection.organizers.rawValue)
+            .document(uid)
+            .setData(
+                [
+                    "profileImageUrl": cleanUrl,
+                    "lastUpdatedAt": FieldValue.serverTimestamp()
+                ],
+                merge: true
+            )
+    }
+
     func updateApplicationStatus(eventId: String, documentId: String, status: ApplicationStatus) async throws {
         let eventAppRef = db.collection(FirestoreCollection.events.rawValue)
             .document(eventId)
@@ -492,6 +519,79 @@ final class OrganizerRepository {
         ], merge: true)
     }
 
+    func uploadHostedEventBanners(uid: String, eventId: String, imageData: [Data]) async throws -> [String] {
+        var uploadedUrls: [String] = []
+        for data in imageData {
+            let path = "\(StorageFolder.eventImages.rawValue)/\(uid)/\(eventId)/\(UUID().uuidString).jpg"
+            let ref = storage.reference().child(path)
+
+            let metadata = StorageMetadata()
+            metadata.contentType = "image/jpeg"
+
+            _ = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<StorageMetadata?, Error>) in
+                ref.putData(data, metadata: metadata) { result, error in
+                    if let error {
+                        continuation.resume(throwing: error)
+                    } else {
+                        continuation.resume(returning: result)
+                    }
+                }
+            }
+
+            let downloadUrl = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
+                ref.downloadURL { url, error in
+                    if let error {
+                        continuation.resume(throwing: error)
+                    } else if let url {
+                        continuation.resume(returning: url)
+                    } else {
+                        continuation.resume(
+                            throwing: NSError(
+                                domain: "OrganizerRepository",
+                                code: 9101,
+                                userInfo: [NSLocalizedDescriptionKey: "Upload finished but banner URL was unavailable."]
+                            )
+                        )
+                    }
+                }
+            }
+
+            uploadedUrls.append(downloadUrl.absoluteString)
+        }
+        return uploadedUrls
+    }
+
+    func saveHostedEventBannerUrls(uid: String, eventId: String, urls: [String]) async throws {
+        let cleanUrls = urls
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let finalUrls = Array(cleanUrls.prefix(6))
+
+        try await db.collection(FirestoreCollection.events.rawValue)
+            .document(eventId)
+            .setData(
+                [
+                    "imageUrls": finalUrls,
+                    "eventBannerUrls": finalUrls,
+                    "lastUpdatedAt": FieldValue.serverTimestamp()
+                ],
+                merge: true
+            )
+
+        try? await db.collection(FirestoreCollection.users.rawValue)
+            .document(uid)
+            .collection(FirestoreSubcollection.hostedEvents.rawValue)
+            .document(eventId)
+            .setData(
+                [
+                    "imageUrls": finalUrls,
+                    "eventBannerUrls": finalUrls,
+                    "lastUpdatedAt": FieldValue.serverTimestamp()
+                ],
+                merge: true
+            )
+    }
+
     func deleteHostedEvent(eventId: String, uid: String) async throws {
         let ref = db.collection(FirestoreCollection.events.rawValue).document(eventId)
         do {
@@ -560,6 +660,7 @@ final class OrganizerRepository {
             organizerId: data.firstNonEmptyString(keys: ["organizerId"]),
             organizerUid: data.firstNonEmptyString(keys: ["organizerUid"]),
             organizerName: data.firstNonEmptyString(keys: ["organizerName", "hostName"]),
+            imageUrls: data.firstStringArray(keys: ["imageUrls", "eventBannerUrls", "bannerImageUrls", "bannerUrls"]),
             createdAt: data.firstTimestamp(keys: ["createdAt"]),
             lastUpdatedAt: data.firstTimestamp(keys: ["lastUpdatedAt", "updatedAt"])
         )
@@ -686,5 +787,23 @@ private extension Dictionary where Key == String, Value == Any {
             }
         }
         return false
+    }
+
+    func firstStringArray(keys: [String]) -> [String]? {
+        for key in keys {
+            if let values = self[key] as? [String] {
+                let cleaned = values
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                if !cleaned.isEmpty { return cleaned }
+            }
+            if let values = self[key] as? [Any] {
+                let cleaned = values.compactMap { $0 as? String }
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                if !cleaned.isEmpty { return cleaned }
+            }
+        }
+        return nil
     }
 }

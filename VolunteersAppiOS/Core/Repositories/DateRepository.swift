@@ -278,25 +278,39 @@ final class DateRepository {
     }
 
     private func fetchReceivedBlindDateInvitations(uid: String) async throws -> [BlindDateInvitationRecord] {
-        let snapshot = try await db.collection(FirestoreCollection.users.rawValue)
-            .document(uid)
-            .collection(FirestoreSubcollection.blindDateInvitations.rawValue)
-            .limit(to: 200)
-            .getDocuments()
+        do {
+            let snapshot = try await db.collection(FirestoreCollection.users.rawValue)
+                .document(uid)
+                .collection(FirestoreSubcollection.blindDateInvitations.rawValue)
+                .limit(to: 200)
+                .getDocuments()
 
-        return snapshot.documents.compactMap { parseBlindDateInvitation($0, defaultSenderId: $0.documentID, defaultRecipientId: uid) }
-            .sorted(by: inviteSort)
+            return snapshot.documents.compactMap { parseBlindDateInvitation($0, defaultSenderId: $0.documentID, defaultRecipientId: uid) }
+                .sorted(by: inviteSort)
+        } catch {
+            if isPermissionDenied(error) {
+                return []
+            }
+            throw error
+        }
     }
 
     private func fetchSentBlindDateInvitations(uid: String) async throws -> [BlindDateInvitationRecord] {
-        let snapshot = try await db.collection(FirestoreCollection.users.rawValue)
-            .document(uid)
-            .collection(FirestoreSubcollection.blindDateSentInvitations.rawValue)
-            .limit(to: 200)
-            .getDocuments()
+        do {
+            let snapshot = try await db.collection(FirestoreCollection.users.rawValue)
+                .document(uid)
+                .collection(FirestoreSubcollection.blindDateSentInvitations.rawValue)
+                .limit(to: 200)
+                .getDocuments()
 
-        return snapshot.documents.compactMap { parseBlindDateInvitation($0, defaultSenderId: uid, defaultRecipientId: $0.documentID) }
-            .sorted(by: inviteSort)
+            return snapshot.documents.compactMap { parseBlindDateInvitation($0, defaultSenderId: uid, defaultRecipientId: $0.documentID) }
+                .sorted(by: inviteSort)
+        } catch {
+            if isPermissionDenied(error) {
+                return []
+            }
+            throw error
+        }
     }
 
     private func buildTimeline(
@@ -519,6 +533,11 @@ final class DateRepository {
             }
         }
         return activeIds
+    }
+
+    private func isPermissionDenied(_ error: Error) -> Bool {
+        let message = (error as NSError).localizedDescription.lowercased()
+        return message.contains("permission_denied") || message.contains("insufficient permissions")
     }
 }
 

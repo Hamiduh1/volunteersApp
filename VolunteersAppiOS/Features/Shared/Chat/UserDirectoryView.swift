@@ -1,41 +1,65 @@
 import SwiftUI
 
 struct UserDirectoryView: View {
+    private enum SectionAnchor {
+        static let overview = "directory_overview"
+        static let search = "directory_search"
+        static let people = "directory_people"
+    }
+
     let user: AppSessionUser
     @StateObject private var viewModel = UserDirectoryViewModel()
 
     var body: some View {
-        List {
-            Section {
-                TextField("Search by name, email, username, phone", text: $viewModel.searchQuery)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Text("Showing \(viewModel.filteredUsers.count) user(s)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-
-            if let status = viewModel.statusMessage, !status.isEmpty {
+        ScrollViewReader { proxy in
+            List {
                 Section {
-                    Text(status)
-                        .font(.footnote)
+                    peopleOverviewSection(proxy: proxy)
+                }
+                .id(SectionAnchor.overview)
+
+                Section {
+                    TextField("Search by name, email, username, phone", text: $viewModel.searchQuery)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Text("\(viewModel.filteredUsers.count) profile(s) available")
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
-            }
+                .id(SectionAnchor.search)
 
-            Section("Directory") {
-                if viewModel.isLoading && viewModel.filteredUsers.isEmpty {
-                    ProgressView("Loading users...")
-                } else if viewModel.filteredUsers.isEmpty {
-                    emptyState
-                } else {
-                    ForEach(viewModel.filteredUsers) { directoryUser in
-                        directoryRow(directoryUser)
+                if let status = viewModel.statusMessage, !status.isEmpty {
+                    Section {
+                        Text(status)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
                 }
+
+                Section("People") {
+                    if viewModel.isLoading && viewModel.filteredUsers.isEmpty {
+                        ProgressView("Loading people...")
+                    } else if viewModel.filteredUsers.isEmpty {
+                        emptyState
+                    } else {
+                        ForEach(viewModel.filteredUsers) { directoryUser in
+                            directoryRow(directoryUser)
+                        }
+                    }
+                }
+                .id(SectionAnchor.people)
             }
         }
         .navigationTitle("Find People")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    AIAssistantView()
+                } label: {
+                    Image(systemName: "sparkles")
+                }
+            }
+        }
         .task { await viewModel.refresh(currentUser: user) }
         .refreshable { await viewModel.refresh(currentUser: user) }
         .alert("Error", isPresented: Binding(
@@ -49,13 +73,97 @@ struct UserDirectoryView: View {
     }
 
     @ViewBuilder
+    private func peopleOverviewSection(proxy: ScrollViewProxy) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Directory Overview")
+                .font(.headline)
+
+            Text("Search, filter, and connect with people faster.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 8) {
+                dashboardMetric(value: "\(viewModel.allUsers.count)", label: "Total")
+                dashboardMetric(value: "\(viewModel.filteredUsers.count)", label: "Matches")
+                dashboardMetric(value: "\(viewModel.sentInvitationUserIds.count)", label: "Invites Sent")
+            }
+
+            HStack(spacing: 10) {
+                dashboardTile(title: "Refresh", icon: "arrow.clockwise.circle.fill") {
+                    Task { await viewModel.refresh(currentUser: user) }
+                }
+                dashboardTile(title: "Clear Search", icon: "xmark.circle.fill") {
+                    viewModel.searchQuery = ""
+                }
+                NavigationLink {
+                    ConversationsListView(user: user)
+                } label: {
+                    dashboardTileLabel(title: "Messages", icon: "bubble.left.and.bubble.right.fill")
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button("Browse People") {
+                withAnimation { proxy.scrollTo(SectionAnchor.people, anchor: .top) }
+            }
+            .buttonStyle(.bordered)
+            .font(.caption.weight(.semibold))
+        }
+    }
+
+    @ViewBuilder
+    private func dashboardMetric(value: String, label: String) -> some View {
+        VStack(spacing: 2) {
+            Text(value)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(.primary)
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+    }
+
+    @ViewBuilder
+    private func dashboardTile(title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            dashboardTileLabel(title: title, icon: icon)
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func dashboardTileLabel(title: String, icon: String) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.subheadline)
+                .foregroundStyle(.blue)
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+    }
+
+    @ViewBuilder
     private var emptyState: some View {
         VStack(spacing: 10) {
             Image(systemName: "person.2")
                 .font(.title2)
                 .foregroundStyle(.secondary)
             let cleanQuery = viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-            Text(cleanQuery.isEmpty ? "No users available." : "No one found matching \"\(cleanQuery)\"")
+            Text(cleanQuery.isEmpty ? "No people available yet." : "No match found for \"\(cleanQuery)\"")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -106,13 +214,18 @@ struct UserDirectoryView: View {
                         Text("Sending...")
                     }
                 } else {
-                    Label(isSent ? "Sent" : "Invite", systemImage: isSent ? "checkmark" : "paperplane")
+                    Label(isSent ? "Sent" : "Invite", systemImage: isSent ? "checkmark" : "paperplane.fill")
                 }
             }
             .buttonStyle(.borderedProminent)
             .disabled(isSent || isSending)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 8)
+        .padding(.horizontal, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(.secondarySystemBackground))
+        )
     }
 
     @ViewBuilder

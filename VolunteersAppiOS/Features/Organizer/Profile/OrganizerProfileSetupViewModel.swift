@@ -11,10 +11,12 @@ final class OrganizerProfileSetupViewModel: ObservableObject {
     @Published var profileImageUrl: String?
     @Published var isLoading = false
     @Published var isSaving = false
+    @Published var isUploadingImage = false
     @Published var statusMessage: String?
     @Published var errorMessage: String?
 
     private let repository = OrganizerRepository()
+    private let profileRepository = ProfileRepository()
 
     func refresh(uid: String) async {
         isLoading = true
@@ -65,5 +67,19 @@ final class OrganizerProfileSetupViewModel: ObservableObject {
             errorMessage = AppErrorMapper.message(from: error)
         }
     }
-}
 
+    func uploadProfileImage(uid: String, jpegData: Data) async {
+        isUploadingImage = true
+        errorMessage = nil
+        defer { isUploadingImage = false }
+
+        do {
+            let url = try await profileRepository.uploadProfileImage(uid: uid, jpegData: jpegData)
+            try await repository.saveOrganizerProfileImage(uid: uid, profileUrl: url)
+            profileImageUrl = url
+            statusMessage = "Profile image updated."
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+}

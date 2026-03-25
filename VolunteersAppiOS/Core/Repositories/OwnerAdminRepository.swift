@@ -1,8 +1,32 @@
 import Foundation
 import FirebaseCore
+import FirebaseAuth
 import FirebaseFirestore
 
 final class OwnerAdminRepository {
+    enum AccessError: LocalizedError {
+        case invalidEmail
+        case notSignedIn
+        case ownerRequired
+        case targetUserNotFound
+        case targetAlreadyOwner
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidEmail:
+                return "Enter a valid email address."
+            case .notSignedIn:
+                return "You must be signed in to grant admin access."
+            case .ownerRequired:
+                return "Only owner accounts can grant admin access."
+            case .targetUserNotFound:
+                return "No user found with that email."
+            case .targetAlreadyOwner:
+                return "This account is already an owner."
+            }
+        }
+    }
+
     private let db = Firestore.firestore()
 
     func fetchRevenueSummary() async throws -> OwnerRevenueSummaryRecord {
@@ -238,6 +262,57 @@ final class OwnerAdminRepository {
         )
     }
 
+    func grantAdminAccess(email: String) async throws -> String {
+        let normalizedEmail = email
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard isValidEmail(normalizedEmail) else {
+            throw AccessError.invalidEmail
+        }
+        guard let currentUid = Auth.auth().currentUser?.uid else {
+            throw AccessError.notSignedIn
+        }
+
+        let currentUserSnap = try await db.collection(FirestoreCollection.users.rawValue)
+            .document(currentUid)
+            .getDocument()
+        let actorRole = normalizedRole(from: currentUserSnap)
+        guard actorRole == "owner" else {
+            throw AccessError.ownerRequired
+        }
+
+        let querySnap = try await db.collection(FirestoreCollection.users.rawValue)
+            .whereField("email", isEqualTo: normalizedEmail)
+            .limit(to: 1)
+            .getDocuments()
+        guard let targetDoc = querySnap.documents.first else {
+            throw AccessError.targetUserNotFound
+        }
+
+        let targetRole = normalizedRole(from: targetDoc)
+        if targetRole == "owner" {
+            throw AccessError.targetAlreadyOwner
+        }
+        if targetRole == "admin" {
+            return "This account already has admin access."
+        }
+
+        try await targetDoc.reference.setData(
+            [
+                "role": "admin",
+                "userRole": "admin",
+                "userType": "admin",
+                "staffOnboardingStatus": "ACTIVE",
+                "grantedByOwnerId": currentUid,
+                "grantedAdminAt": FieldValue.serverTimestamp(),
+                "updatedAt": FieldValue.serverTimestamp()
+            ],
+            merge: true
+        )
+
+        return "Admin access granted for \(normalizedEmail)."
+    }
+
     func fetchUserReports(limit: Int = 250) async throws -> [OwnerUserReportRecord] {
         var loadedSnapshots: [(String, QuerySnapshot)] = []
         var lastError: Error?
@@ -386,6 +461,25 @@ final class OwnerAdminRepository {
                 ],
                 merge: true
             )
+    }
+
+    private func normalizedRole(from document: DocumentSnapshot) -> String {
+        let rawRole = [
+            document.get("role") as? String,
+            document.get("userRole") as? String,
+            document.get("userType") as? String
+        ]
+        .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        .first(where: { !$0.isEmpty }) ?? "volunteer"
+
+        return rawRole
+            .replacingOccurrences(of: "-", with: "_")
+            .replacingOccurrences(of: " ", with: "_")
+    }
+
+    private func isValidEmail(_ value: String) -> Bool {
+        let pattern = "^[A-Z0-9a-z._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$"
+        return value.range(of: pattern, options: .regularExpression) != nil
     }
 }
 

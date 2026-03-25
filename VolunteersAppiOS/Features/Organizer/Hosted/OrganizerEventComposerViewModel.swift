@@ -4,6 +4,8 @@ import Combine
 
 @MainActor
 final class OrganizerEventComposerViewModel: ObservableObject {
+    private let bannerLimit = 6
+
     @Published var title = ""
     @Published var description = ""
     @Published var category = "Community"
@@ -14,6 +16,8 @@ final class OrganizerEventComposerViewModel: ObservableObject {
     @Published var eventDate = Date().addingTimeInterval(3600)
     @Published var volunteerLimitText = "20"
     @Published var paymentText = "0"
+    @Published var existingBannerUrls: [String] = []
+    @Published var pendingBannerImageData: [Data] = []
 
     @Published var isSubmitting = false
     @Published var errorMessage: String?
@@ -23,6 +27,8 @@ final class OrganizerEventComposerViewModel: ObservableObject {
     private let existingEventId: String?
 
     var isEditMode: Bool { existingEventId != nil }
+    var totalBannerCount: Int { existingBannerUrls.count + pendingBannerImageData.count }
+    var remainingBannerSlots: Int { max(0, bannerLimit - totalBannerCount) }
 
     init(existingEvent: EventRecord? = nil) {
         self.existingEventId = existingEvent?.id
@@ -39,6 +45,30 @@ final class OrganizerEventComposerViewModel: ObservableObject {
         }
         let fee = existingEvent?.payment ?? existingEvent?.eventFee ?? 0
         self.paymentText = String(format: "%.2f", fee)
+        self.existingBannerUrls = Array((existingEvent?.imageUrls ?? []).prefix(bannerLimit))
+    }
+
+    func appendPendingBanners(_ images: [Data]) {
+        guard !images.isEmpty else { return }
+        let allowed = remainingBannerSlots
+        guard allowed > 0 else {
+            errorMessage = "You can upload up to \(bannerLimit) event banners."
+            return
+        }
+        pendingBannerImageData.append(contentsOf: images.prefix(allowed))
+        if images.count > allowed {
+            errorMessage = "Only \(allowed) additional banner(s) were added. Maximum is \(bannerLimit)."
+        }
+    }
+
+    func removeExistingBanner(at index: Int) {
+        guard existingBannerUrls.indices.contains(index) else { return }
+        existingBannerUrls.remove(at: index)
+    }
+
+    func removePendingBanner(at index: Int) {
+        guard pendingBannerImageData.indices.contains(index) else { return }
+        pendingBannerImageData.remove(at: index)
     }
 
     func create(uid: String) async -> Bool {
@@ -79,9 +109,10 @@ final class OrganizerEventComposerViewModel: ObservableObject {
                     requirements: requirements,
                     contactInfo: contactInfo
                 )
+                try await persistBannerState(uid: uid, eventId: existingEventId, forceWriteIfEmpty: true)
                 statusMessage = "Event updated."
             } else {
-                _ = try await repository.createHostedEvent(
+                let eventId = try await repository.createHostedEvent(
                     uid: uid,
                     title: cleanTitle,
                     description: cleanDescription,
@@ -94,6 +125,7 @@ final class OrganizerEventComposerViewModel: ObservableObject {
                     requirements: requirements,
                     contactInfo: contactInfo
                 )
+                try await persistBannerState(uid: uid, eventId: eventId, forceWriteIfEmpty: false)
                 statusMessage = "Event created."
             }
             return true
@@ -102,5 +134,24 @@ final class OrganizerEventComposerViewModel: ObservableObject {
             return false
         }
     }
-}
 
+    private func persistBannerState(uid: String, eventId: String, forceWriteIfEmpty: Bool) async throws {
+        let retainedUrls = Array(existingBannerUrls.prefix(bannerLimit))
+        let uploadSlots = max(0, bannerLimit - retainedUrls.count)
+        let toUpload = Array(pendingBannerImageData.prefix(uploadSlots))
+
+        var finalUrls = retainedUrls
+        if !toUpload.isEmpty {
+            let uploaded = try await repository.uploadHostedEventBanners(uid: uid, eventId: eventId, imageData: toUpload)
+            finalUrls.append(contentsOf: uploaded)
+        }
+        finalUrls = Array(finalUrls.prefix(bannerLimit))
+
+        if !finalUrls.isEmpty || forceWriteIfEmpty {
+            try await repository.saveHostedEventBannerUrls(uid: uid, eventId: eventId, urls: finalUrls)
+        }
+
+        existingBannerUrls = finalUrls
+        pendingBannerImageData.removeAll()
+    }
+}

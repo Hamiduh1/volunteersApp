@@ -42,10 +42,12 @@ private enum VolunteerBottomTab: String, CaseIterable, Identifiable {
     }
 }
 
-private enum VolunteerDrawerRoute: Hashable {
+private enum VolunteerDrawerRoute: Hashable, Identifiable {
     case profile
     case activity
     case wallet
+    case adminDashboard
+    case associateDashboard
     case marketplace
     case dateHub
     case mindLoom
@@ -65,6 +67,8 @@ private enum VolunteerDrawerRoute: Hashable {
     case howToUse
     case feedback
     case reportIssue
+
+    var id: String { String(describing: self) }
 }
 
 struct VolunteerHomeTabView: View {
@@ -72,19 +76,20 @@ struct VolunteerHomeTabView: View {
 
     @State private var selectedTab: VolunteerBottomTab = .home
     @State private var showDrawer = false
-    @State private var path: [VolunteerDrawerRoute] = []
+    @State private var activeRoute: VolunteerDrawerRoute?
+    @State private var pendingRoute: VolunteerDrawerRoute?
 
     var body: some View {
-        NavigationStack(path: $path) {
+        NavigationStack {
             ZStack(alignment: .bottom) {
                 activeRootContent
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color(.systemGroupedBackground))
             }
-            .navigationTitle(path.isEmpty ? selectedTab.navigationTitle : "")
+            .navigationTitle(activeRoute == nil ? selectedTab.navigationTitle : "")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if path.isEmpty {
+                if activeRoute == nil {
                     ToolbarItem(placement: .topBarLeading) {
                         Button {
                             showDrawer = true
@@ -97,7 +102,7 @@ struct VolunteerHomeTabView: View {
 
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        path.append(.aiAssistant)
+                        pushRoute(.aiAssistant)
                     } label: {
                         Image(systemName: "sparkles")
                     }
@@ -105,7 +110,7 @@ struct VolunteerHomeTabView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                if path.isEmpty {
+                if activeRoute == nil {
                     VolunteerBottomNavigationBar(
                         selectedTab: $selectedTab,
                         onSelect: { tab in
@@ -116,7 +121,7 @@ struct VolunteerHomeTabView: View {
                     .background(.ultraThinMaterial)
                 }
             }
-            .navigationDestination(for: VolunteerDrawerRoute.self) { route in
+            .navigationDestination(item: $activeRoute) { route in
                 destinationView(for: route)
             }
             .sheet(isPresented: $showDrawer) {
@@ -125,14 +130,22 @@ struct VolunteerHomeTabView: View {
                     onDismiss: { showDrawer = false },
                     onNavigateTab: { tab in
                         selectedTab = tab
-                        path.removeAll()
+                        activeRoute = nil
+                        pendingRoute = nil
                         showDrawer = false
                     },
                     onNavigateRoute: { route in
-                        path.append(route)
+                        pendingRoute = route
                         showDrawer = false
                     }
                 )
+            }
+            .onChange(of: showDrawer) { _, isPresented in
+                guard !isPresented, let route = pendingRoute else { return }
+                pendingRoute = nil
+                DispatchQueue.main.async {
+                    pushRoute(route)
+                }
             }
         }
     }
@@ -144,7 +157,7 @@ struct VolunteerHomeTabView: View {
             VolunteerMainHomeView(
                 user: user,
                 onOpenTab: { tab in selectedTab = tab },
-                onOpenRoute: { route in path.append(route) }
+                onOpenRoute: { route in pushRoute(route) }
             )
         case .events:
             EventsListView(user: user)
@@ -166,6 +179,10 @@ struct VolunteerHomeTabView: View {
             MyActivityView(user: user)
         case .wallet:
             GlobalWalletHomeView(user: user)
+        case .adminDashboard:
+            OwnerDashboardView(user: user, embeddedInNavigation: true)
+        case .associateDashboard:
+            SupportConsoleView(user: user, embeddedInNavigation: true)
         case .marketplace:
             MarketplaceView(user: user)
         case .dateHub:
@@ -220,6 +237,18 @@ struct VolunteerHomeTabView: View {
             VolunteerFeedbackView(user: user)
         case .reportIssue:
             VolunteerReportIssueView(user: user)
+        }
+    }
+
+    private func pushRoute(_ route: VolunteerDrawerRoute) {
+        // Reset first when re-opening the same destination so SwiftUI builds a fresh stack entry.
+        if activeRoute == route {
+            activeRoute = nil
+            DispatchQueue.main.async {
+                activeRoute = route
+            }
+        } else {
+            activeRoute = route
         }
     }
 }
@@ -444,6 +473,14 @@ private struct VolunteerDrawerSheet: View {
     let onNavigateTab: (VolunteerBottomTab) -> Void
     let onNavigateRoute: (VolunteerDrawerRoute) -> Void
 
+    private var showsAdminDashboardRoute: Bool {
+        user.role == .owner || user.role == .admin
+    }
+
+    private var showsAssociateDashboardRoute: Bool {
+        user.role == .associate
+    }
+
     private var profileName: String {
         let clean = user.email?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return clean.split(separator: "@").first.map(String.init) ?? "Volunteer"
@@ -482,6 +519,12 @@ private struct VolunteerDrawerSheet: View {
                     drawerRow("My Profile", "person.crop.circle") { onNavigateRoute(.profile) }
                     drawerRow("My Activity", "checklist") { onNavigateRoute(.activity) }
                     drawerRow("Global Wallet", "wallet.pass.fill") { onNavigateRoute(.wallet) }
+                    if showsAdminDashboardRoute {
+                        drawerRow("Admin Dashboard", "chart.bar.xaxis") { onNavigateRoute(.adminDashboard) }
+                    }
+                    if showsAssociateDashboardRoute {
+                        drawerRow("Associate Dashboard", "person.2.badge.gearshape") { onNavigateRoute(.associateDashboard) }
+                    }
                     drawerRow("Payment Methods", "creditcard") { onNavigateRoute(.paymentMethods) }
                 }
 

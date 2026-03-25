@@ -4,6 +4,7 @@ struct OrganizerApplicationsReviewView: View {
     let user: AppSessionUser
     let preselectedEventId: String?
     @StateObject private var viewModel = OrganizerApplicationsReviewViewModel()
+    @State private var showingAI = false
 
     init(user: AppSessionUser, preselectedEventId: String? = nil) {
         self.user = user
@@ -86,6 +87,16 @@ struct OrganizerApplicationsReviewView: View {
                 }
             }
             .navigationTitle("Review Applications")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showingAI = true
+                    } label: {
+                        Image(systemName: "sparkles")
+                    }
+                    .accessibilityLabel("AI Assistant")
+                }
+            }
             .task {
                 await viewModel.refresh(uid: user.uid)
                 if let preselectedEventId, !preselectedEventId.isEmpty {
@@ -93,6 +104,11 @@ struct OrganizerApplicationsReviewView: View {
                 }
             }
             .refreshable { await viewModel.refresh(uid: user.uid) }
+            .sheet(isPresented: $showingAI) {
+                NavigationStack {
+                    AIAssistantView()
+                }
+            }
             .alert("Error", isPresented: Binding(
                 get: { viewModel.errorMessage != nil },
                 set: { if !$0 { viewModel.errorMessage = nil } }

@@ -25,6 +25,10 @@ final class ChatRepository {
             let username = data.firstNonEmptyString(keys: ["username"]) ?? ""
             let phone = data.firstNonEmptyString(keys: ["phoneNumber", "phone"]) ?? ""
             let profileImageUrl = data.firstNonEmptyString(keys: ["profileImageUrl", "profilePictureUrl", "avatarUrl"])
+            let country = data.firstNonEmptyString(keys: ["country", "profileCountry", "homeCountry"])
+            let walletCurrency =
+                (data["wallet"] as? [String: Any])?.firstNonEmptyString(keys: ["currency"]) ??
+                data.firstNonEmptyString(keys: ["walletCurrency", "currency"])
             return DirectoryUserRecord(
                 id: doc.documentID,
                 uid: uid,
@@ -32,7 +36,9 @@ final class ChatRepository {
                 email: email,
                 username: username,
                 phoneNumber: phone,
-                profileImageUrl: profileImageUrl
+                profileImageUrl: profileImageUrl,
+                country: country,
+                walletCurrency: walletCurrency
             )
         }
     }
@@ -143,7 +149,6 @@ final class ChatRepository {
     func fetchInvitations(uid: String, limit: Int = 100) async throws -> [UserInvitationRecord] {
         var userInvites: QuerySnapshot?
         var chatInvites: QuerySnapshot?
-        var blindDateInvites: QuerySnapshot?
         var lastError: Error?
 
         do {
@@ -166,17 +171,7 @@ final class ChatRepository {
             lastError = error
         }
 
-        do {
-            blindDateInvites = try await db.collection(FirestoreCollection.users.rawValue)
-                .document(uid)
-                .collection(FirestoreSubcollection.blindDateInvitations.rawValue)
-                .limit(to: limit)
-                .getDocuments()
-        } catch {
-            lastError = error
-        }
-
-        if userInvites == nil, chatInvites == nil, blindDateInvites == nil, let lastError {
+        if userInvites == nil, chatInvites == nil, let lastError {
             throw lastError
         }
 
@@ -190,12 +185,6 @@ final class ChatRepository {
         for doc in chatInvites?.documents ?? [] {
             guard let invite = parseLegacyInvitation(doc) else { continue }
             let key = "legacy:\(invite.id ?? doc.documentID):\(invite.senderId ?? "")"
-            merged[key] = invite
-        }
-
-        for doc in blindDateInvites?.documents ?? [] {
-            guard let invite = parseBlindDateInvitation(doc) else { continue }
-            let key = "blind_date:\(invite.id ?? doc.documentID):\(invite.senderId ?? "")"
             merged[key] = invite
         }
 

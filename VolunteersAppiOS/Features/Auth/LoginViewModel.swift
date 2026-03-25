@@ -29,7 +29,9 @@ final class LoginViewModel: ObservableObject {
     ]
     let staffRoleOptions: [LoginRoleOption] = [
         LoginRoleOption(id: "admin", label: "Admin", value: "admin"),
-        LoginRoleOption(id: "associate", label: "Associate", value: "associate")
+        LoginRoleOption(id: "associate", label: "Associate", value: "associate"),
+        LoginRoleOption(id: "support", label: "Support", value: "support"),
+        LoginRoleOption(id: "support_associate", label: "Support Associate", value: "support_associate")
     ]
 
     var activeRoleOptions: [LoginRoleOption] {
@@ -39,6 +41,7 @@ final class LoginViewModel: ObservableObject {
     private let db = Firestore.firestore()
     private let verificationCooldownSeconds = 120
     private let rolePreferenceKey = "auth_preferences_last_selected_role"
+    private let privilegedOwnerEmails: Set<String> = ["mulindwahamiduh35@gmail.com"]
     private lazy var staffRoleValues: Set<String> = Set(staffRoleOptions.map(\.value))
     private var resendCooldownTask: Task<Void, Never>?
 
@@ -123,6 +126,7 @@ final class LoginViewModel: ObservableObject {
             var firestoreUserType = try await resolveUserType(userId: user.uid, userDoc: userDoc)
             let normalizedSelectedRole = normalizeRoleForLogin(selectedRole)
             var normalizedFirestoreRole = normalizeRoleForLogin(firestoreUserType)
+            var accountRole = storedRoleForAccess(userDoc: userDoc) ?? normalizedFirestoreRole
 
             if normalizedSelectedRole == "admin", normalizedFirestoreRole != normalizedSelectedRole {
                 do {
@@ -131,14 +135,20 @@ final class LoginViewModel: ObservableObject {
                         userDoc = try await db.collection("users").document(user.uid).getDocument()
                         firestoreUserType = try await resolveUserType(userId: user.uid, userDoc: userDoc)
                         normalizedFirestoreRole = normalizeRoleForLogin(firestoreUserType)
+                        accountRole = storedRoleForAccess(userDoc: userDoc) ?? normalizedFirestoreRole
                     }
                 } catch {
                     // If bootstrap fails, continue with normal role mismatch handling.
                 }
                 userDoc = try await db.collection("users").document(user.uid).getDocument()
+                accountRole = storedRoleForAccess(userDoc: userDoc) ?? normalizedFirestoreRole
             }
 
-            if normalizedFirestoreRole != normalizedSelectedRole {
+            if !isRoleSelectionAllowed(
+                selectedRole: normalizedSelectedRole,
+                accountRole: accountRole,
+                loginEmail: cleanEmail
+            ) {
                 try? AuthService.shared.signOut()
                 throw NSError(
                     domain: "LoginViewModel",
@@ -147,7 +157,10 @@ final class LoginViewModel: ObservableObject {
                 )
             }
 
-            if normalizedFirestoreRole == "admin" || normalizedFirestoreRole == "associate" {
+            if normalizedFirestoreRole == "admin"
+                || normalizedFirestoreRole == "associate"
+                || normalizedFirestoreRole == "support"
+                || normalizedFirestoreRole == "support_associate" {
                 let staffStatus = (userDoc.get("staffOnboardingStatus") as? String)?
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                     .uppercased() ?? "ACTIVE"
@@ -163,6 +176,8 @@ final class LoginViewModel: ObservableObject {
 
             if normalizedSelectedRole == "employer" {
                 try await ensureEmployerProfile(for: user, userDoc: userDoc)
+            } else if normalizedSelectedRole == "organizer" {
+                try await ensureOrganizerProfile(for: user, userDoc: userDoc)
             }
 
             infoMessage = nil
@@ -233,42 +248,57 @@ final class LoginViewModel: ObservableObject {
     }
 
     private func resolveUserType(userId: String, userDoc: DocumentSnapshot) async throws -> String {
-        let existing = [
+        let existingRaw = [
             userDoc.get("userType") as? String,
             userDoc.get("role") as? String,
-            userDoc.get("userRole") as? String
+            userDoc.get("userRole") as? String,
+            userDoc.get("accountType") as? String,
+            userDoc.get("profileType") as? String
         ]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
             .first { !$0.isEmpty }
-        if let existing {
-            return existing
-        }
+        let normalizedExisting = normalizeRoleForLogin(existingRaw)
 
         let employerDoc = try await db.collection("employers").document(userId).getDocument()
         let organizerDoc = try await db.collection("organizers").document(userId).getDocument()
         let employerExists = employerDoc.exists
         let organizerExists = organizerDoc.exists
 
-        let inferredType: String
-        if employerExists {
-            inferredType = "employer"
+        let resolvedType: String
+        if normalizedExisting == "admin"
+            || normalizedExisting == "associate"
+            || normalizedExisting == "support"
+            || normalizedExisting == "support_associate" {
+            resolvedType = normalizedExisting ?? "volunteer"
+        } else if organizerExists && employerExists {
+            if normalizedExisting == "employer" || normalizedExisting == "organizer" {
+                resolvedType = normalizedExisting ?? "organizer"
+            } else {
+                resolvedType = "organizer"
+            }
         } else if organizerExists {
-            inferredType = "organizer"
+            resolvedType = "organizer"
+        } else if employerExists {
+            resolvedType = "employer"
         } else {
-            inferredType = "volunteer"
+            resolvedType = normalizedExisting ?? "volunteer"
         }
 
-        try? await db.collection("users")
-            .document(userId)
-            .setData(
-                [
-                    "userType": inferredType,
-                    "role": inferredType
-                ],
-                merge: true
-            )
+        if normalizedExisting != resolvedType || existingRaw == nil {
+            try? await db.collection("users")
+                .document(userId)
+                .setData(
+                    [
+                        "userType": resolvedType,
+                        "role": resolvedType,
+                        "userRole": resolvedType,
+                        "updatedAt": FieldValue.serverTimestamp()
+                    ],
+                    merge: true
+                )
+        }
 
-        return inferredType
+        return resolvedType
     }
 
     private func ensureEmployerProfile(for user: User, userDoc: DocumentSnapshot) async throws {
@@ -295,18 +325,133 @@ final class LoginViewModel: ObservableObject {
         )
     }
 
+    private func ensureOrganizerProfile(for user: User, userDoc: DocumentSnapshot) async throws {
+        let organizerRef = db.collection("organizers").document(user.uid)
+        let organizerDoc = try await organizerRef.getDocument()
+        if organizerDoc.exists { return }
+
+        let organizationName =
+            (userDoc.get("organizationName") as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? (userDoc.get("companyName") as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? (userDoc.get("name") as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? "Organizer"
+
+        try await organizerRef.setData(
+            [
+                "uid": user.uid,
+                "name": organizationName,
+                "organizationName": organizationName,
+                "contactEmail": user.email ?? "",
+                "createdAt": FieldValue.serverTimestamp(),
+                "lastUpdatedAt": FieldValue.serverTimestamp()
+            ],
+            merge: true
+        )
+    }
+
     private func normalizeRoleForLogin(_ roleValue: String?) -> String? {
         guard let role = roleValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !role.isEmpty else {
             return nil
         }
-        switch role {
+        let normalized = role
+            .replacingOccurrences(of: "-", with: "_")
+            .replacingOccurrences(of: " ", with: "_")
+        switch normalized {
         case "owner", "admin":
             return "admin"
-        case "associate", "support", "support_associate":
+        case "associate":
             return "associate"
+        case "support":
+            return "support"
+        case "supportassociate", "support_associate":
+            return "support_associate"
+        case "organiser", "eventorganizer", "event_organizer", "event_organiser":
+            return "organizer"
+        case "jobposter", "job_poster", "recruiter":
+            return "employer"
+        case "member":
+            return "volunteer"
         default:
-            return role
+            return normalized
         }
+    }
+
+    private func normalizeRoleForAccess(_ roleValue: String?) -> String? {
+        guard let role = roleValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !role.isEmpty else {
+            return nil
+        }
+        let normalized = role
+            .replacingOccurrences(of: "-", with: "_")
+            .replacingOccurrences(of: " ", with: "_")
+        switch normalized {
+        case "owner":
+            return "owner"
+        case "admin":
+            return "admin"
+        case "associate":
+            return "associate"
+        case "support":
+            return "support"
+        case "supportassociate", "support_associate":
+            return "support_associate"
+        case "organiser", "eventorganizer", "event_organizer", "event_organiser":
+            return "organizer"
+        case "jobposter", "job_poster", "recruiter":
+            return "employer"
+        case "member":
+            return "volunteer"
+        default:
+            return normalized
+        }
+    }
+
+    private func storedRoleForAccess(userDoc: DocumentSnapshot) -> String? {
+        let rawRole = [
+            userDoc.get("role") as? String,
+            userDoc.get("userRole") as? String,
+            userDoc.get("userType") as? String,
+            userDoc.get("accountType") as? String,
+            userDoc.get("profileType") as? String
+        ]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty })
+        return normalizeRoleForAccess(rawRole)
+    }
+
+    private func isRoleSelectionAllowed(
+        selectedRole: String?,
+        accountRole: String?,
+        loginEmail: String
+    ) -> Bool {
+        guard let selectedRole else { return false }
+
+        let normalizedEmail = loginEmail
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+
+        // Owner access is keyed by whitelisted owner email so the picker can stay compact.
+        if privilegedOwnerEmails.contains(normalizedEmail) {
+            return staffRoleValues.contains(selectedRole)
+        }
+
+        guard let accountRole else { return false }
+        if selectedRole == accountRole { return true }
+
+        // Owner logs in via "Admin" picker entry to keep the picker compact.
+        if accountRole == "owner" {
+            // Non-whitelisted owners can still sign in through the admin picker path.
+            return selectedRole == "admin"
+        }
+
+        // Admin can enter through support/support-associate roles when needed.
+        if accountRole == "admin" {
+            return selectedRole == "support" || selectedRole == "support_associate"
+        }
+
+        return false
     }
 
     private func extractCooldownSeconds(from error: Error) -> Int? {

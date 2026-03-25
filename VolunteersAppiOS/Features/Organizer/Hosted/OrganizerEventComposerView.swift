@@ -1,4 +1,6 @@
 import SwiftUI
+import PhotosUI
+import UIKit
 
 struct OrganizerEventComposerView: View {
     let user: AppSessionUser
@@ -6,6 +8,7 @@ struct OrganizerEventComposerView: View {
     let onSaved: () -> Void
     @Environment(\.dismiss) private var dismiss
     @StateObject private var viewModel: OrganizerEventComposerViewModel
+    @State private var bannerPhotoItems: [PhotosPickerItem] = []
 
     init(
         user: AppSessionUser,
@@ -57,6 +60,77 @@ struct OrganizerEventComposerView: View {
                         .keyboardType(.decimalPad)
                 }
 
+                Section("Event Banners (\(viewModel.totalBannerCount)/6)") {
+                    if viewModel.existingBannerUrls.isEmpty && viewModel.pendingBannerImageData.isEmpty {
+                        Text("No event banners selected.")
+                            .foregroundStyle(.secondary)
+                    }
+
+                    ForEach(Array(viewModel.existingBannerUrls.enumerated()), id: \.offset) { index, urlText in
+                        HStack(spacing: 12) {
+                            AsyncImage(url: URL(string: urlText)) { phase in
+                                switch phase {
+                                case .success(let image):
+                                    image.resizable().scaledToFill()
+                                default:
+                                    Color.gray.opacity(0.2)
+                                }
+                            }
+                            .frame(width: 56, height: 56)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                            Text("Saved banner \(index + 1)")
+                                .font(.subheadline)
+                            Spacer()
+                            Button(role: .destructive) {
+                                viewModel.removeExistingBanner(at: index)
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                        }
+                    }
+
+                    ForEach(Array(viewModel.pendingBannerImageData.enumerated()), id: \.offset) { index, data in
+                        HStack(spacing: 12) {
+                            if let image = UIImage(data: data) {
+                                Image(uiImage: image)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 56, height: 56)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            } else {
+                                RoundedRectangle(cornerRadius: 10)
+                                    .fill(Color.gray.opacity(0.2))
+                                    .frame(width: 56, height: 56)
+                            }
+
+                            Text("New banner \(index + 1)")
+                                .font(.subheadline)
+                            Spacer()
+                            Button(role: .destructive) {
+                                viewModel.removePendingBanner(at: index)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                            }
+                        }
+                    }
+
+                    if viewModel.remainingBannerSlots > 0 {
+                        PhotosPicker(
+                            selection: $bannerPhotoItems,
+                            maxSelectionCount: viewModel.remainingBannerSlots,
+                            matching: .images,
+                            preferredItemEncoding: .automatic
+                        ) {
+                            Label("Add Event Banners", systemImage: "photo.on.rectangle")
+                        }
+                    } else {
+                        Text("Maximum 6 banners selected.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 Section {
                     Button {
                         Task {
@@ -90,6 +164,21 @@ struct OrganizerEventComposerView: View {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(viewModel.errorMessage ?? "Unknown error")
+            }
+            .onChange(of: bannerPhotoItems) { _, items in
+                Task {
+                    var loadedImages: [Data] = []
+                    for item in items {
+                        guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
+                        if let image = UIImage(data: data), let jpeg = image.jpegData(compressionQuality: 0.85) {
+                            loadedImages.append(jpeg)
+                        } else {
+                            loadedImages.append(data)
+                        }
+                    }
+                    viewModel.appendPendingBanners(loadedImages)
+                    bannerPhotoItems = []
+                }
             }
         }
     }

@@ -7,71 +7,96 @@ struct AdminHomeTabView: View {
         user.role == .owner || user.role == .admin
     }
 
+    private var isSupportRole: Bool {
+        user.role == .support || user.role == .supportAssociate
+    }
+
+    private var canRenderAdminShell: Bool {
+        isOwnerOrAdmin || isSupportRole
+    }
+
     var body: some View {
-        TabView {
-            if isOwnerOrAdmin {
-                OwnerDashboardView(user: user)
-                    .tabItem {
-                        BrandTabLabel(
-                            title: "Dashboard",
-                            assetName: BrandAsset.tabDashboard,
-                            fallbackSystemName: "chart.line.uptrend.xyaxis"
-                        )
+        Group {
+            if canRenderAdminShell {
+                TabView {
+                    if isOwnerOrAdmin {
+                        OwnerDashboardView(user: user)
+                            .tabItem {
+                                BrandTabLabel(
+                                    title: "Dashboard",
+                                    assetName: BrandAsset.tabDashboard,
+                                    fallbackSystemName: "chart.line.uptrend.xyaxis"
+                                )
+                            }
+
+                        AdminControlsHubView(user: user)
+                            .tabItem {
+                                BrandTabLabel(
+                                    title: "Controls",
+                                    assetName: BrandAsset.tabControls,
+                                    fallbackSystemName: "switch.2"
+                                )
+                            }
                     }
 
-                AdminControlsHubView(user: user)
+                    SupportConsoleView(user: user)
+                        .tabItem {
+                            BrandTabLabel(
+                                title: "Support",
+                                assetName: BrandAsset.tabSupport,
+                                fallbackSystemName: "person.2.badge.gearshape"
+                            )
+                        }
+
+                    GlobalWalletHomeView(user: user)
+                        .tabItem {
+                            BrandTabLabel(
+                                title: "Wallet",
+                                assetName: BrandAsset.tabWallet,
+                                fallbackSystemName: "wallet.pass"
+                            )
+                        }
+
+                    NavigationStack {
+                        CommunityHubView(user: user)
+                    }
+                        .tabItem {
+                            BrandTabLabel(
+                                title: "Community",
+                                assetName: BrandAsset.tabCommunity,
+                                fallbackSystemName: "person.3.sequence"
+                            )
+                        }
+
+                    AdvancedToolsHomeView(user: user)
+                        .tabItem {
+                            BrandTabLabel(
+                                title: "Tools",
+                                assetName: BrandAsset.tabTools,
+                                fallbackSystemName: "sparkles"
+                            )
+                        }
+
+                    NavigationStack {
+                        ProfileHomeView(user: user)
+                    }
                     .tabItem {
                         BrandTabLabel(
-                            title: "Controls",
-                            assetName: BrandAsset.tabControls,
-                            fallbackSystemName: "switch.2"
+                            title: "Profile",
+                            assetName: BrandAsset.tabProfile,
+                            fallbackSystemName: "person"
                         )
                     }
-            }
-
-            SupportConsoleView(user: user)
-                .tabItem {
-                    BrandTabLabel(
-                        title: "Support",
-                        assetName: BrandAsset.tabSupport,
-                        fallbackSystemName: "person.2.badge.gearshape"
-                    )
                 }
-
-            GlobalWalletHomeView(user: user)
-                .tabItem {
-                    BrandTabLabel(
-                        title: "Wallet",
-                        assetName: BrandAsset.tabWallet,
-                        fallbackSystemName: "wallet.pass"
-                    )
+            } else {
+                NavigationStack {
+                    Text("This dashboard is available for admin and support roles.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(24)
+                        .navigationTitle("Access Restricted")
                 }
-
-            CommunityHubView(user: user)
-                .tabItem {
-                    BrandTabLabel(
-                        title: "Community",
-                        assetName: BrandAsset.tabCommunity,
-                        fallbackSystemName: "person.3.sequence"
-                    )
-                }
-
-            AdvancedToolsHomeView(user: user)
-                .tabItem {
-                    BrandTabLabel(
-                        title: "Tools",
-                        assetName: BrandAsset.tabTools,
-                        fallbackSystemName: "sparkles"
-                    )
-                }
-
-            ProfileHomeView(user: user)
-            .tabItem {
-                BrandTabLabel(
-                    title: "Profile",
-                    assetName: BrandAsset.tabProfile,
-                    fallbackSystemName: "person"
-                )
             }
         }
     }

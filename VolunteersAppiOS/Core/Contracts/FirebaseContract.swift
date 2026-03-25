@@ -80,6 +80,8 @@ enum CallableFunction: String, CaseIterable {
     case createUsBankAccountSetupIntent
     case addUsBankAccountFromFinancialConnections
     case requestMobileMoneyMethodVerification
+    case requestMobileMoneyPhoneOtp
+    case verifyMobileMoneyPhoneOtp
     case createConnectAccount
     case createConnectOnboardingLink
     case getConnectAccountStatus

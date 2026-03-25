@@ -6,6 +6,7 @@ struct OrganizerHostedEventsView: View {
     @StateObject private var viewModel = OrganizerHostedEventsViewModel()
     @State private var showingComposer = false
     @State private var editingEvent: EventRecord?
+    @State private var showingAI = false
 
     var body: some View {
         NavigationStack {
@@ -71,6 +72,15 @@ struct OrganizerHostedEventsView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
+                        showingAI = true
+                    } label: {
+                        Image(systemName: "sparkles")
+                    }
+                    .accessibilityLabel("AI Assistant")
+                }
+
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
                         showingComposer = true
                     } label: {
                         Image(systemName: "plus")
@@ -87,6 +97,11 @@ struct OrganizerHostedEventsView: View {
             .sheet(item: $editingEvent) { event in
                 OrganizerEventComposerView(user: user, existingEvent: event) {
                     Task { await viewModel.refresh(uid: user.uid) }
+                }
+            }
+            .sheet(isPresented: $showingAI) {
+                NavigationStack {
+                    AIAssistantView()
                 }
             }
             .alert("Error", isPresented: Binding(

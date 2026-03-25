@@ -144,29 +144,99 @@ final class PaymentMethodsViewModel: ObservableObject {
         dialCode: String,
         currency: String
     ) async -> PaymentMethodActionResult {
-        if phone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let normalizedPhone = phone
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedNetwork = network.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedName = registeredName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedCountry = country.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedDialCode = dialCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedCurrency = currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+
+        if normalizedPhone.isEmpty {
             return PaymentMethodActionResult(success: false, message: "Phone number is required.")
         }
-        if network.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if normalizedNetwork.isEmpty {
             return PaymentMethodActionResult(success: false, message: "Network is required.")
+        }
+        if normalizedName.isEmpty {
+            return PaymentMethodActionResult(success: false, message: "Beneficiary full names are required.")
+        }
+        let nameParts = normalizedName.split(separator: " ").filter { !$0.isEmpty }
+        if nameParts.count < 2 {
+            return PaymentMethodActionResult(success: false, message: "Enter beneficiary full names exactly as registered.")
+        }
+        if normalizedCountry.isEmpty || normalizedDialCode.isEmpty || normalizedCurrency.isEmpty {
+            return PaymentMethodActionResult(success: false, message: "Country, currency, and dial code are required.")
         }
 
         isWorking = true
         defer { isWorking = false }
         do {
             let response = try await repository.addMobileMoneyAccount(
-                phone: phone,
-                network: network,
-                registeredName: registeredName,
-                country: country,
-                dialCode: dialCode,
-                currency: currency,
+                phone: normalizedPhone,
+                network: normalizedNetwork,
+                registeredName: normalizedName,
+                country: normalizedCountry,
+                dialCode: normalizedDialCode,
+                currency: normalizedCurrency,
                 isDefault: methods.isEmpty
             )
             methods = try await repository.fetchPaymentMethods(uid: currentUserId)
             return PaymentMethodActionResult(success: true, message: response.message)
         } catch {
             return PaymentMethodActionResult(success: false, message: AppErrorMapper.message(from: error))
+        }
+    }
+
+    func requestMobileMoneyPhoneOtp(
+        phoneNumber: String,
+        dialCode: String
+    ) async -> (response: MobileMoneyOtpResponse?, errorMessage: String?) {
+        let normalizedPhone = phoneNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedDialCode = dialCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        if normalizedPhone.isEmpty || normalizedDialCode.isEmpty {
+            return (nil, "Phone number and dial code are required.")
+        }
+
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            let response = try await repository.requestMobileMoneyPhoneOtp(
+                phoneNumber: normalizedPhone,
+                dialCode: normalizedDialCode
+            )
+            return (response, nil)
+        } catch {
+            return (nil, AppErrorMapper.message(from: error))
+        }
+    }
+
+    func verifyMobileMoneyPhoneOtp(
+        phoneNumber: String,
+        dialCode: String,
+        code: String
+    ) async -> (response: MobileMoneyOtpResponse?, errorMessage: String?) {
+        let normalizedPhone = phoneNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedDialCode = dialCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        if normalizedPhone.isEmpty || normalizedDialCode.isEmpty {
+            return (nil, "Phone number and dial code are required.")
+        }
+        if normalizedCode.isEmpty {
+            return (nil, "Enter the verification code.")
+        }
+
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            let response = try await repository.verifyMobileMoneyPhoneOtp(
+                phoneNumber: normalizedPhone,
+                dialCode: normalizedDialCode,
+                code: normalizedCode
+            )
+            return (response, nil)
+        } catch {
+            return (nil, AppErrorMapper.message(from: error))
         }
     }
 
@@ -327,4 +397,3 @@ final class PaymentMethodsViewModel: ObservableObject {
         return sum % 10 == 0
     }
 }
-

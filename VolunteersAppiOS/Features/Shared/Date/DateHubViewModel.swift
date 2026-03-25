@@ -126,14 +126,25 @@ final class DateHubViewModel: ObservableObject {
                 hasVerifiedAge = false
             }
 
+            if selectedTab == .blindDate {
+                let overview = try await repository.fetchBlindDateOverview(uid: user.uid)
+                applyBlindDateOverview(overview)
+            }
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    func refreshBlindDateOverviewIfNeeded() async {
+        guard selectedTab == .blindDate else { return }
+        isLoading = true
+        errorMessage = nil
+        statusMessage = nil
+        defer { isLoading = false }
+
+        do {
             let overview = try await repository.fetchBlindDateOverview(uid: user.uid)
-            blindStatus = overview.status
-            isStaffExempt = overview.isStaffExempt
-            blindProfiles = overview.profiles
-            receivedInvitations = overview.receivedInvitations
-            sentInvitations = overview.sentInvitations
-            invitationTimeline = overview.invitationTimeline
-            applyBlindFilters()
+            applyBlindDateOverview(overview)
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }
@@ -326,5 +337,15 @@ final class DateHubViewModel: ObservableObject {
             let matchesGender = genderRaw == nil || profile.gender.uppercased() == genderRaw
             return matchesQuery && matchesGender
         }
+    }
+
+    private func applyBlindDateOverview(_ overview: BlindDateOverviewRecord) {
+        blindStatus = overview.status
+        isStaffExempt = overview.isStaffExempt
+        blindProfiles = overview.profiles
+        receivedInvitations = overview.receivedInvitations
+        sentInvitations = overview.sentInvitations
+        invitationTimeline = overview.invitationTimeline
+        applyBlindFilters()
     }
 }

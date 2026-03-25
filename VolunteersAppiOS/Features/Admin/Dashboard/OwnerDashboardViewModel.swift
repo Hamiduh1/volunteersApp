@@ -33,8 +33,10 @@ final class OwnerDashboardViewModel: ObservableObject {
     )
     @Published private(set) var transactions: [OwnerRevenueTransactionRecord] = []
     @Published var activeWindow: OwnerRevenueWindow = .last30Days
+    @Published var adminAccessEmail = ""
     @Published var isLoading = false
     @Published var isCashingOut = false
+    @Published var isGrantingAdmin = false
     @Published var statusMessage: String?
     @Published var errorMessage: String?
 
@@ -53,6 +55,17 @@ final class OwnerDashboardViewModel: ObservableObject {
 
     var filteredNetRevenue: Double {
         filteredTransactions.reduce(0) { $0 + $1.amount }
+    }
+
+    var canGrantAdminAccess: Bool {
+        adminAccessValidationMessage == nil && !isGrantingAdmin
+    }
+
+    var adminAccessValidationMessage: String? {
+        let email = adminAccessEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !email.isEmpty else { return "User email is required." }
+        guard isValidEmail(email) else { return "Enter a valid email address." }
+        return nil
     }
 
     func refresh() async {
@@ -83,6 +96,25 @@ final class OwnerDashboardViewModel: ObservableObject {
         }
     }
 
+    func grantAdminAccess() async {
+        if let validation = adminAccessValidationMessage {
+            errorMessage = validation
+            return
+        }
+
+        isGrantingAdmin = true
+        errorMessage = nil
+        defer { isGrantingAdmin = false }
+
+        do {
+            let message = try await repository.grantAdminAccess(email: adminAccessEmail)
+            statusMessage = message
+            adminAccessEmail = ""
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
     private func filterTransactions(days: Int) -> [OwnerRevenueTransactionRecord] {
         guard let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: Date()) else {
             return transactions
@@ -92,5 +124,9 @@ final class OwnerDashboardViewModel: ObservableObject {
             return createdAt >= cutoff
         }
     }
-}
 
+    private func isValidEmail(_ value: String) -> Bool {
+        let pattern = "^[A-Z0-9a-z._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$"
+        return value.range(of: pattern, options: .regularExpression) != nil
+    }
+}

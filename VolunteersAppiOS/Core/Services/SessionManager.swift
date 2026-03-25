@@ -64,20 +64,100 @@ final class SessionManager: ObservableObject {
 
     private func resolveRole(uid: String) async throws -> AppUserRole {
         let db = Firestore.firestore()
+        let userRef = db.collection("users").document(uid)
 
-        let userDoc = try await db.collection("users").document(uid).getDocument()
-        if let data = userDoc.data() {
-            let roleString = (data["role"] as? String) ?? (data["userRole"] as? String)
-            let parsed = AppUserRole(rawRole: roleString)
-            if parsed != .unknown { return parsed }
+        async let userDocTask = userRef.getDocument()
+        async let organizerDocTask = db.collection("organizers").document(uid).getDocument()
+        async let employerDocTask = db.collection("employers").document(uid).getDocument()
+
+        let userDoc = try await userDocTask
+        let organizerDoc = try await organizerDocTask
+        let employerDoc = try await employerDocTask
+
+        let data = userDoc.data() ?? [:]
+        let storedRoleString = [
+            data["role"] as? String,
+            data["userRole"] as? String,
+            data["userType"] as? String,
+            data["accountType"] as? String,
+            data["profileType"] as? String
+        ]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty })
+        let storedRole = AppUserRole(rawRole: storedRoleString)
+
+        let resolvedRole: AppUserRole
+        switch storedRole {
+        case .owner, .admin, .associate, .support, .supportAssociate:
+            resolvedRole = storedRole
+        case .organizer:
+            resolvedRole = .organizer
+        case .employer:
+            resolvedRole = .employer
+        case .agent, .volunteer, .user, .unknown:
+            if organizerDoc.exists {
+                resolvedRole = .organizer
+            } else if employerDoc.exists {
+                resolvedRole = .employer
+            } else if storedRole == .agent {
+                resolvedRole = .agent
+            } else if storedRole == .unknown {
+                resolvedRole = .volunteer
+            } else {
+                resolvedRole = storedRole
+            }
         }
 
-        let organizerDoc = try await db.collection("organizers").document(uid).getDocument()
-        if organizerDoc.exists { return .organizer }
+        if storedRole != resolvedRole || storedRoleString == nil {
+            try? await userRef.setData(
+                [
+                    "role": resolvedRole.rawValue,
+                    "userRole": resolvedRole.rawValue,
+                    "userType": resolvedRole.rawValue,
+                    "updatedAt": FieldValue.serverTimestamp()
+                ],
+                merge: true
+            )
+        }
 
-        let employerDoc = try await db.collection("employers").document(uid).getDocument()
-        if employerDoc.exists { return .employer }
+        let cleanName = (data["name"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanEmail = (data["email"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanOrganization = (
+            (data["organizationName"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? (data["companyName"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? ""
+        )
 
-        return .volunteer
+        if resolvedRole == .organizer, !organizerDoc.exists {
+            try? await db.collection("organizers").document(uid).setData(
+                [
+                    "uid": uid,
+                    "name": cleanName ?? "",
+                    "organizationName": cleanOrganization,
+                    "contactEmail": cleanEmail ?? "",
+                    "createdAt": FieldValue.serverTimestamp(),
+                    "lastUpdatedAt": FieldValue.serverTimestamp()
+                ],
+                merge: true
+            )
+        } else if resolvedRole == .employer, !employerDoc.exists {
+            try? await db.collection("employers").document(uid).setData(
+                [
+                    "uid": uid,
+                    "organizationName": cleanOrganization,
+                    "companyName": cleanOrganization,
+                    "contactEmail": cleanEmail ?? "",
+                    "createdAt": FieldValue.serverTimestamp(),
+                    "lastUpdatedAt": FieldValue.serverTimestamp()
+                ],
+                merge: true
+            )
+        }
+
+        return resolvedRole
     }
 }

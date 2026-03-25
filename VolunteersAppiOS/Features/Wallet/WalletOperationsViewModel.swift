@@ -36,10 +36,18 @@ final class WalletOperationsViewModel: ObservableObject {
     @Published var mobileAmountText = ""
     @Published var selectedMobileMethodId = ""
     @Published var agentAmountText = ""
+    @Published var agentDepositAmountText = ""
+    @Published var agentSearchQuery = ""
     @Published var payoutSecretCode = ""
 
     @Published private(set) var summary = WalletSummary(balance: 0, currency: "USD")
     @Published private(set) var allMethods: [PaymentMethodRecord] = []
+    @Published private(set) var agentSearchResults: [DirectoryUserRecord] = []
+    @Published private(set) var selectedAgentUser: DirectoryUserRecord?
+    @Published private(set) var resolvedRole: AppUserRole = .unknown
+    @Published private(set) var agentEarningsBalance: Double = 0
+    @Published private(set) var canCashOutAgentEarnings = false
+    @Published private(set) var nextAgentEarningsCashoutAt: Date?
     @Published private(set) var statusMessage: String?
     @Published var errorMessage: String?
     @Published private(set) var isLoading = false
@@ -48,6 +56,7 @@ final class WalletOperationsViewModel: ObservableObject {
 
     private let repository = GlobalWalletRepository()
     private var currentUserId = ""
+    private var agentSearchTask: Task<Void, Never>?
 
     init(initialTab: WalletOperationsTab = .mobileMoney) {
         selectedTab = initialTab
@@ -78,6 +87,13 @@ final class WalletOperationsViewModel: ObservableObject {
         return Double(cleaned) ?? 0
     }
 
+    var parsedAgentDepositAmount: Double {
+        let cleaned = agentDepositAmountText
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: "")
+        return Double(cleaned) ?? 0
+    }
+
     var currentAgentFeePreview: AgentCashOutFeeRecord? {
         let amount = parsedAgentAmount
         guard amount > 0 else { return nil }
@@ -90,6 +106,10 @@ final class WalletOperationsViewModel: ObservableObject {
 
     var canGenerateCode: Bool {
         parsedAgentAmount > 0 && !isWorking
+    }
+
+    var canSubmitAgentDeposit: Bool {
+        parsedAgentDepositAmount > 0 && selectedAgentUser != nil && !isWorking
     }
 
     var canCompletePayout: Bool {
@@ -106,8 +126,14 @@ final class WalletOperationsViewModel: ObservableObject {
         do {
             async let summaryTask = repository.fetchSummary(uid: user.uid)
             async let methodsTask = repository.fetchPaymentMethods(uid: user.uid)
+            async let agentStatusTask = repository.fetchAgentWalletStatus(uid: user.uid)
             summary = try await summaryTask
             allMethods = try await methodsTask
+            let agentStatus = try await agentStatusTask
+            resolvedRole = AppUserRole(rawRole: agentStatus.role)
+            agentEarningsBalance = agentStatus.agentEarningsBalance
+            canCashOutAgentEarnings = agentStatus.canCashOutAgentEarnings
+            nextAgentEarningsCashoutAt = agentStatus.nextAgentEarningsCashoutAt
 
             if selectedMobileMethod == nil {
                 selectedMobileMethodId = mobileMoneyMethods.first.map(methodIdentifier) ?? ""
@@ -194,6 +220,61 @@ final class WalletOperationsViewModel: ObservableObject {
 
         do {
             statusMessage = try await repository.authorizeAgent()
+            try await refreshAgentStatus()
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    func onAgentSearchQueryChanged(_ query: String) {
+        agentSearchQuery = query
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count < 3 {
+            agentSearchTask?.cancel()
+            agentSearchResults = []
+            selectedAgentUser = nil
+            return
+        }
+
+        agentSearchTask?.cancel()
+        agentSearchTask = Task { [weak self] in
+            guard let self else { return }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            if Task.isCancelled { return }
+            await self.searchUsersForAgent(trimmed)
+        }
+    }
+
+    func selectAgentUser(_ user: DirectoryUserRecord) {
+        selectedAgentUser = user
+    }
+
+    func submitAgentDeposit() async {
+        guard let targetUser = selectedAgentUser else {
+            errorMessage = "Select a recipient user."
+            return
+        }
+        let amount = parsedAgentDepositAmount
+        guard amount > 0 else {
+            errorMessage = "Enter a valid amount."
+            return
+        }
+
+        isWorking = true
+        errorMessage = nil
+        statusMessage = nil
+        defer { isWorking = false }
+
+        do {
+            statusMessage = try await repository.agentDeposit(
+                agentId: currentUserId,
+                targetUser: targetUser,
+                amount: amount,
+                currency: summary.currency
+            )
+            agentDepositAmountText = ""
+            summary = try await repository.fetchSummary(uid: currentUserId)
+            try await refreshAgentStatus()
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }
@@ -241,12 +322,22 @@ final class WalletOperationsViewModel: ObservableObject {
             statusMessage = message
             payoutSecretCode = ""
             summary = try await repository.fetchSummary(uid: currentUserId)
+            try await refreshAgentStatus()
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }
     }
 
     func cashOutAgentEarnings() async {
+        guard canCashOutAgentEarnings else {
+            if let nextDate = nextAgentEarningsCashoutAt {
+                errorMessage = "Cash-out available after \(nextDate.formatted(date: .abbreviated, time: .shortened))."
+            } else {
+                errorMessage = "Agent earnings are not ready for cash-out yet."
+            }
+            return
+        }
+
         isWorking = true
         errorMessage = nil
         statusMessage = nil
@@ -255,6 +346,7 @@ final class WalletOperationsViewModel: ObservableObject {
         do {
             statusMessage = try await repository.cashOutAgentEarnings()
             summary = try await repository.fetchSummary(uid: currentUserId)
+            try await refreshAgentStatus()
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }
@@ -277,6 +369,28 @@ final class WalletOperationsViewModel: ObservableObject {
             return "+1"
         }
         return "+\(digits)"
+    }
+
+    private func searchUsersForAgent(_ query: String) async {
+        do {
+            let results = try await repository.searchUsersForAgent(query: query, limit: 5)
+                .filter { $0.uid != currentUserId }
+            agentSearchResults = results
+            if let selected = selectedAgentUser,
+               !results.contains(where: { $0.uid == selected.uid }) {
+                selectedAgentUser = nil
+            }
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    private func refreshAgentStatus() async throws {
+        let status = try await repository.fetchAgentWalletStatus(uid: currentUserId)
+        resolvedRole = AppUserRole(rawRole: status.role)
+        agentEarningsBalance = status.agentEarningsBalance
+        canCashOutAgentEarnings = status.canCashOutAgentEarnings
+        nextAgentEarningsCashoutAt = status.nextAgentEarningsCashoutAt
     }
 }
 

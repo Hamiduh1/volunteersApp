@@ -83,6 +83,39 @@ final class AuthService {
             .document(user.uid)
             .setData(userPayload, merge: true)
 
+        // Seed role-specific profile docs so session routing and role features stay consistent.
+        if normalizedRole == AppUserRole.organizer.rawValue {
+            try await Firestore.firestore()
+                .collection(FirestoreCollection.organizers.rawValue)
+                .document(user.uid)
+                .setData(
+                    [
+                        "uid": user.uid,
+                        "name": cleanName.isEmpty ? emailPrefix : cleanName,
+                        "organizationName": cleanCompany,
+                        "contactEmail": cleanEmail,
+                        "createdAt": FieldValue.serverTimestamp(),
+                        "lastUpdatedAt": FieldValue.serverTimestamp()
+                    ],
+                    merge: true
+                )
+        } else if normalizedRole == AppUserRole.employer.rawValue {
+            try await Firestore.firestore()
+                .collection(FirestoreCollection.employers.rawValue)
+                .document(user.uid)
+                .setData(
+                    [
+                        "uid": user.uid,
+                        "organizationName": cleanCompany,
+                        "companyName": cleanCompany,
+                        "contactEmail": cleanEmail,
+                        "createdAt": FieldValue.serverTimestamp(),
+                        "lastUpdatedAt": FieldValue.serverTimestamp()
+                    ],
+                    merge: true
+                )
+        }
+
         do {
             _ = try await requestEmailVerificationCode()
         } catch {

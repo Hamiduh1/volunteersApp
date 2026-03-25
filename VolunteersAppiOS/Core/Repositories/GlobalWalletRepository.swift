@@ -2,8 +2,16 @@ import Foundation
 import FirebaseCore
 import FirebaseFirestore
 
+struct AgentWalletStatusSnapshot {
+    let role: String
+    let agentEarningsBalance: Double
+    let canCashOutAgentEarnings: Bool
+    let nextAgentEarningsCashoutAt: Date?
+}
+
 final class GlobalWalletRepository {
     private let db = Firestore.firestore()
+    private let twoWeeksMs = 14.0 * 24.0 * 60.0 * 60.0 * 1000.0
 
     func fetchSummary(uid: String) async throws -> WalletSummary {
         let userSnap = try await db.collection(FirestoreCollection.users.rawValue).document(uid).getDocument()
@@ -113,6 +121,66 @@ final class GlobalWalletRepository {
             .sorted { ($0.name ?? "").localizedCaseInsensitiveCompare($1.name ?? "") == .orderedAscending }
     }
 
+    func addBeneficiary(
+        uid: String,
+        name: String,
+        country: String,
+        network: String,
+        phone: String
+    ) async throws -> BeneficiaryRecord {
+        let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCountry = country.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanNetwork = network.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !cleanUid.isEmpty else {
+            throw WalletTransferError.transferFailed(reason: "You must be logged in.")
+        }
+        guard !cleanName.isEmpty else {
+            throw WalletTransferError.invalidBeneficiary(reason: "Beneficiary name is required.")
+        }
+        guard !cleanCountry.isEmpty else {
+            throw WalletTransferError.invalidBeneficiary(reason: "Beneficiary country is required.")
+        }
+        guard !cleanNetwork.isEmpty else {
+            throw WalletTransferError.invalidBeneficiary(reason: "Network is required.")
+        }
+        guard !cleanPhone.isEmpty else {
+            throw WalletTransferError.invalidBeneficiary(reason: "Phone number is required.")
+        }
+
+        let ref = db.collection(FirestoreCollection.users.rawValue)
+            .document(cleanUid)
+            .collection(FirestoreSubcollection.beneficiaries.rawValue)
+            .document()
+
+        let payload: [String: Any] = [
+            "name": cleanName,
+            "country": cleanCountry,
+            "network": cleanNetwork,
+            "phone": cleanPhone,
+            "accountLast4": String(cleanPhone.suffix(4)),
+            "type": "MOBILE_MONEY",
+            "verificationStatus": "UNVERIFIED",
+            "createdAt": FieldValue.serverTimestamp(),
+            "updatedAt": FieldValue.serverTimestamp()
+        ]
+
+        try await ref.setData(payload)
+
+        return BeneficiaryRecord(
+            id: ref.documentID,
+            name: cleanName,
+            country: cleanCountry,
+            network: cleanNetwork,
+            phone: cleanPhone,
+            accountLast4: String(cleanPhone.suffix(4)),
+            type: "MOBILE_MONEY",
+            verificationStatus: "UNVERIFIED"
+        )
+    }
+
     func deleteBeneficiary(uid: String, beneficiaryId: String) async throws {
         let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanBeneficiaryId = beneficiaryId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -180,6 +248,31 @@ final class GlobalWalletRepository {
         return data.string(keys: ["message"]) ?? map.string(keys: ["message"]) ?? "Success! You are now an agent."
     }
 
+    func fetchAgentWalletStatus(uid: String) async throws -> AgentWalletStatusSnapshot {
+        let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUid.isEmpty else {
+            throw WalletTransferError.transferFailed(reason: "You must be logged in.")
+        }
+
+        let snapshot = try await db.collection(FirestoreCollection.users.rawValue)
+            .document(cleanUid)
+            .getDocument()
+        let data = snapshot.data() ?? [:]
+        let role = data.string(keys: ["role", "userRole"]) ?? "volunteer"
+        let agentEarnings = data["agentEarnings"] as? [String: Any] ?? [:]
+        let agentBalance = agentEarnings.double(keys: ["balance", "availableBalance"]) ?? 0
+        let lastCashoutDate = agentEarnings.date(keys: ["lastCashoutAt"])
+        let canCashOut = canCashOutAgentEarnings(balance: agentBalance, lastCashout: lastCashoutDate)
+        let nextCashoutAt = canCashOut ? nil : resolveNextAgentCashoutDate(lastCashout: lastCashoutDate)
+
+        return AgentWalletStatusSnapshot(
+            role: role,
+            agentEarningsBalance: agentBalance,
+            canCashOutAgentEarnings: canCashOut,
+            nextAgentEarningsCashoutAt: nextCashoutAt
+        )
+    }
+
     func completeAgentCashOut(secretCode: String) async throws -> String {
         let cleanCode = secretCode.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanCode.isEmpty else {
@@ -202,6 +295,139 @@ final class GlobalWalletRepository {
         let map = try await FunctionsService.shared.callMap(function: .cashOutAgentEarnings)
         let data = (map["data"] as? [String: Any]) ?? map
         return data.string(keys: ["message"]) ?? map.string(keys: ["message"]) ?? "Earnings cash-out completed."
+    }
+
+    func searchUsersForAgent(query: String, limit: Int = 5) async throws -> [DirectoryUserRecord] {
+        let cleanQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleanQuery.count >= 3 else { return [] }
+
+        var docsByPath: [String: QueryDocumentSnapshot] = [:]
+        var didCompleteQuery = false
+        var lastError: Error?
+
+        var variants = [cleanQuery, cleanQuery.lowercased(), cleanQuery.uppercased()]
+        let titleCase = cleanQuery.prefix(1).uppercased() + cleanQuery.dropFirst().lowercased()
+        variants.append(titleCase)
+        let phoneDigits = cleanQuery.filter(\.isNumber)
+        if !phoneDigits.isEmpty {
+            variants.append(phoneDigits)
+            variants.append("+\(phoneDigits)")
+        }
+        variants = Array(Set(variants.filter { !$0.isEmpty }))
+
+        let searchFields: [String] = [
+            "name",
+            "email",
+            "phoneNumber",
+            "phone",
+            "mobileNumber"
+        ]
+
+        for field in searchFields {
+            for variant in variants {
+                do {
+                    let snapshot = try await db.collection(FirestoreCollection.users.rawValue)
+                        .whereField(field, isGreaterThanOrEqualTo: variant)
+                        .whereField(field, isLessThanOrEqualTo: "\(variant)\u{f8ff}")
+                        .limit(to: limit)
+                        .getDocuments()
+                    didCompleteQuery = true
+                    for doc in snapshot.documents {
+                        docsByPath[doc.reference.path] = doc
+                    }
+                } catch {
+                    lastError = error
+                }
+            }
+        }
+
+        if docsByPath.isEmpty, !didCompleteQuery, let lastError {
+            throw lastError
+        }
+
+        let normalizedQuery = cleanQuery.lowercased()
+        let users = docsByPath.values
+            .compactMap(parseDirectoryUser)
+            .sorted { lhs, rhs in
+                let lhsScore = searchScore(for: lhs, query: normalizedQuery)
+                let rhsScore = searchScore(for: rhs, query: normalizedQuery)
+                if lhsScore != rhsScore {
+                    return lhsScore > rhsScore
+                }
+                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+            }
+
+        return users.prefix(limit).map { $0 }
+    }
+
+    func agentDeposit(
+        agentId: String,
+        targetUser: DirectoryUserRecord,
+        amount: Double,
+        currency: String
+    ) async throws -> String {
+        let cleanAgentId = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanAgentId.isEmpty else {
+            throw WalletTransferError.transferFailed(reason: "You are not logged in.")
+        }
+        guard amount > 0 else {
+            throw WalletTransferError.transferFailed(reason: "Amount must be positive.")
+        }
+
+        let userRef = db.collection(FirestoreCollection.users.rawValue).document(targetUser.uid)
+        let agentRef = db.collection(FirestoreCollection.users.rawValue).document(cleanAgentId)
+
+        _ = try await db.runTransaction { transaction, errorPointer in
+            do {
+                let agentSnapshot = try transaction.getDocument(agentRef)
+                let agentData = agentSnapshot.data() ?? [:]
+                let agentWallet = agentData["wallet"] as? [String: Any] ?? [:]
+                let agentBalance = agentWallet.double(keys: ["balance", "availableBalance", "currentBalance"])
+                    ?? agentData.double(keys: ["walletBalance", "balance"])
+                    ?? 0
+                if agentBalance < amount {
+                    throw WalletTransferError.transferFailed(reason: "Insufficient balance.")
+                }
+
+                let now = FieldValue.serverTimestamp()
+                let userTransactionRef = userRef.collection(FirestoreSubcollection.transactions.rawValue).document()
+                let agentTransactionRef = agentRef.collection(FirestoreSubcollection.transactions.rawValue).document()
+
+                let userTransactionData: [String: Any] = [
+                    "title": "Agent Deposit",
+                    "amount": amount,
+                    "type": "CREDIT",
+                    "status": "COMPLETED",
+                    "note": "Cash-in from agent",
+                    "source": "WALLET_AGENT",
+                    "timestamp": now,
+                    "createdAt": now,
+                    "currency": currency
+                ]
+
+                let agentTransactionData: [String: Any] = [
+                    "title": "Client Deposit",
+                    "amount": -amount,
+                    "type": "DEBIT",
+                    "status": "COMPLETED",
+                    "note": "Cash-in for \(targetUser.name)",
+                    "source": "WALLET_AGENT",
+                    "timestamp": now,
+                    "createdAt": now,
+                    "currency": currency
+                ]
+
+                transaction.setData(userTransactionData, forDocument: userTransactionRef)
+                transaction.setData(agentTransactionData, forDocument: agentTransactionRef)
+                transaction.updateData(["wallet.balance": FieldValue.increment(amount)], forDocument: userRef)
+                transaction.updateData(["wallet.balance": FieldValue.increment(-amount)], forDocument: agentRef)
+            } catch {
+                errorPointer?.pointee = error as NSError
+            }
+            return nil
+        }
+
+        return "Deposit successful for \(targetUser.name)."
     }
 
     func calculateAgentCashOutFee(amount: Double) -> AgentCashOutFeeRecord {
@@ -437,42 +663,83 @@ final class GlobalWalletRepository {
         recipientUserId: String,
         amount: Double,
         currency: String,
-        note: String
+        note: String,
+        fundingSourceType: String = "WALLET",
+        fundingPaymentMethod: PaymentMethodRecord? = nil
     ) async throws -> String {
         let recipientId = recipientUserId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !recipientId.isEmpty else {
             throw WalletTransferError.invalidRecipient
         }
 
-        var payload: [String: Any] = [
+        let resolvedFunding = try resolveTransferFunding(
+            requestedFundingSourceRaw: fundingSourceType,
+            fundingPaymentMethod: fundingPaymentMethod
+        )
+
+        var basePayload: [String: Any] = [
             "recipientId": recipientId,
             "amount": amount,
-            "fundingSourceType": "WALLET",
             "destinationType": "WALLET"
         ]
+        if let fundingPaymentMethodId = resolvedFunding.fundingPaymentMethodId {
+            basePayload["fundingPaymentMethodId"] = fundingPaymentMethodId
+            basePayload["prioritizeExternalFunding"] = true
+        }
         if let transferNote = note.trimmedNonEmpty {
-            payload["note"] = transferNote
+            basePayload["note"] = transferNote
         }
         if !currency.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            payload["currency"] = currency.uppercased()
+            basePayload["currency"] = currency.uppercased()
         }
-        return try await submitTransfer(payload: payload, defaultMessage: "Transfer submitted.")
+
+        var lastTransferError: Error?
+        for candidateFundingSource in transferFundingSourceCandidates(for: resolvedFunding.transferFundingSourceType) {
+            var payload = basePayload
+            payload["fundingSourceType"] = candidateFundingSource
+            do {
+                return try await submitTransfer(payload: payload, defaultMessage: "Transfer submitted.")
+            } catch {
+                if shouldRetryTransferContract(error: error) {
+                    lastTransferError = error
+                    continue
+                }
+                throw error
+            }
+        }
+        if let lastTransferError {
+            throw lastTransferError
+        }
+        throw WalletTransferError.transferFailed(reason: "Transfer could not be completed.")
     }
 
     func sendToBeneficiary(
         beneficiary: BeneficiaryRecord,
         amount: Double,
         currency: String,
-        note: String
+        note: String,
+        fundingSourceType: String = "WALLET",
+        fundingPaymentMethod: PaymentMethodRecord? = nil,
+        recipientUserId: String? = nil
     ) async throws -> String {
         let beneficiaryPayload = try buildBeneficiaryPayload(from: beneficiary)
+        _ = currency
+        _ = note
+        _ = recipientUserId
+        let resolvedFunding = try resolveBeneficiaryFunding(
+            requestedFundingSourceRaw: fundingSourceType,
+            fundingPaymentMethod: fundingPaymentMethod
+        )
+
+        // Android parity: verification payload stays minimal and lane-agnostic.
+        let verificationPayload: [String: Any] = [
+            "recipientBeneficiary": beneficiaryPayload,
+            "amount": amount
+        ]
+
         let verificationMap = try await FunctionsService.shared.callMap(
             function: .createBeneficiaryVerification,
-            data: [
-                "recipientBeneficiary": beneficiaryPayload,
-                "amount": amount,
-                "currency": currency.uppercased()
-            ]
+            data: verificationPayload
         )
         let verificationData = (verificationMap["data"] as? [String: Any]) ?? verificationMap
         let canProceed = verificationData.bool(keys: ["canProceed", "verified"], fallback: true)
@@ -485,19 +752,63 @@ final class GlobalWalletRepository {
             throw WalletTransferError.verificationFailed(reason: "Verification ID was not returned.")
         }
 
-        var payload: [String: Any] = [
+        var basePayload: [String: Any] = [
             "recipientBeneficiary": beneficiaryPayload,
             "beneficiaryVerificationId": verificationId,
             "amount": amount,
-            "fundingSourceType": "MOBILE_MONEY"
+            "destinationType": "WALLET"
         ]
-        if let transferNote = note.trimmedNonEmpty {
-            payload["note"] = transferNote
+        if let fundingPaymentMethodId = resolvedFunding.fundingPaymentMethodId {
+            basePayload["fundingPaymentMethodId"] = fundingPaymentMethodId
+            basePayload["prioritizeExternalFunding"] = true
         }
-        if !currency.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            payload["currency"] = currency.uppercased()
+
+        let candidates = beneficiaryTransferContractCandidates(for: resolvedFunding)
+        var lastTransferError: Error?
+        for candidate in candidates {
+            var payload = basePayload
+            let contract = canonicalBeneficiaryContract(candidate: candidate, resolvedFunding: resolvedFunding)
+            payload["fundingSourceType"] = contract.fundingSourceType
+            payload["destinationType"] = contract.destinationType
+
+            #if DEBUG
+            print("[GlobalWalletRepository] initiateTransfer beneficiary fundingSourceType=\(contract.fundingSourceType), destinationType=\(contract.destinationType)")
+            #endif
+
+            do {
+                return try await submitTransfer(payload: payload, defaultMessage: "Transfer submitted.")
+            } catch {
+                if shouldRetryBeneficiaryTransfer(error: error) {
+                    lastTransferError = error
+                    continue
+                }
+                throw error
+            }
         }
-        return try await submitTransfer(payload: payload, defaultMessage: "Transfer submitted.")
+        if let lastTransferError {
+            throw lastTransferError
+        }
+        throw WalletTransferError.transferFailed(reason: "Transfer could not be completed.")
+    }
+
+    private func canonicalBeneficiaryContract(
+        candidate: BeneficiaryTransferContractCandidate,
+        resolvedFunding: BeneficiaryFundingResolution
+    ) -> BeneficiaryTransferContractCandidate {
+        // Guardrail: beneficiary wallet funding must never be sent as WALLET source.
+        // The backend contract for this flow is MOBILE_MONEY -> WALLET.
+        if resolvedFunding.fundingPaymentMethodId == nil {
+            return BeneficiaryTransferContractCandidate(
+                fundingSourceType: "MOBILE_MONEY",
+                destinationType: "WALLET"
+            )
+        }
+
+        // External beneficiary funding keeps destination routing pinned to WALLET.
+        return BeneficiaryTransferContractCandidate(
+            fundingSourceType: candidate.fundingSourceType,
+            destinationType: "WALLET"
+        )
     }
 
     func sendToPaymentMethod(
@@ -523,12 +834,19 @@ final class GlobalWalletRepository {
         destinationType: String?,
         amount: Double,
         currency: String,
-        note: String
+        note: String,
+        fundingSourceType: String = "WALLET",
+        fundingPaymentMethod: PaymentMethodRecord? = nil
     ) async throws -> String {
         let recipientId = recipientUserId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !recipientId.isEmpty else {
             throw WalletTransferError.invalidRecipient
         }
+
+        let resolvedFunding = try resolveTransferFunding(
+            requestedFundingSourceRaw: fundingSourceType,
+            fundingPaymentMethod: fundingPaymentMethod
+        )
 
         let methodId = paymentMethod.id?.trimmingCharacters(in: .whitespacesAndNewlines)
         let externalAccountId = paymentMethod.externalAccountId?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -547,23 +865,44 @@ final class GlobalWalletRepository {
             throw WalletTransferError.unsupportedPayoutMethod
         }
 
-        var payload: [String: Any] = [
+        var basePayload: [String: Any] = [
             "recipientId": recipientId,
             "recipientPaymentMethodId": recipientMethodIdentifier,
             "amount": amount,
-            "fundingSourceType": "WALLET",
             "destinationType": resolvedDestinationType
         ]
         if let externalAccountId, !externalAccountId.isEmpty {
-            payload["recipientExternalAccountId"] = externalAccountId
+            basePayload["recipientExternalAccountId"] = externalAccountId
+        }
+        if let fundingPaymentMethodId = resolvedFunding.fundingPaymentMethodId {
+            basePayload["fundingPaymentMethodId"] = fundingPaymentMethodId
+            basePayload["prioritizeExternalFunding"] = true
         }
         if let transferNote = note.trimmedNonEmpty {
-            payload["note"] = transferNote
+            basePayload["note"] = transferNote
         }
         if !currency.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            payload["currency"] = currency.uppercased()
+            basePayload["currency"] = currency.uppercased()
         }
-        return try await submitTransfer(payload: payload, defaultMessage: "Payout submitted.")
+
+        var lastTransferError: Error?
+        for candidateFundingSource in transferFundingSourceCandidates(for: resolvedFunding.transferFundingSourceType) {
+            var payload = basePayload
+            payload["fundingSourceType"] = candidateFundingSource
+            do {
+                return try await submitTransfer(payload: payload, defaultMessage: "Payout submitted.")
+            } catch {
+                if shouldRetryTransferContract(error: error) {
+                    lastTransferError = error
+                    continue
+                }
+                throw error
+            }
+        }
+        if let lastTransferError {
+            throw lastTransferError
+        }
+        throw WalletTransferError.transferFailed(reason: "Payout could not be completed.")
     }
 
     private func submitTransfer(payload: [String: Any], defaultMessage: String) async throws -> String {
@@ -583,22 +922,49 @@ final class GlobalWalletRepository {
     private func parseTransaction(_ doc: QueryDocumentSnapshot) -> WalletTransactionRecord {
         let data = doc.data()
         let amount = data.double(keys: ["amount", "transactionAmount", "value", "netAmount"]) ?? 0
+        let localAmount = data.double(keys: ["localAmount", "senderLocalAmount", "recipientLocalAmount"])
+        let localCurrency = data.string(keys: ["localCurrency", "senderLocalCurrency", "recipientLocalCurrency"])
         let status = data.string(keys: ["status", "state"]) ?? "unknown"
         let type = data.string(keys: ["type", "transactionType", "source"]) ?? "transaction"
         let source = data.string(keys: ["source", "fundingSourceType", "destinationType"])
         let note = data.string(keys: ["description", "note", "memo", "message", "reason"])
         let title = data.string(keys: ["title", "label", "name"]) ?? type
         let createdAt = data.date(keys: ["timestamp", "createdAt", "lastUpdatedAt", "processedAt", "updatedAt"])
+        let recipientUserId = data.string(keys: [
+            "recipientId",
+            "recipientUserId",
+            "toUserId",
+            "receiverId",
+            "targetUserId",
+            "otherUserId"
+        ])
+        let beneficiaryPayload = data["recipientBeneficiary"] as? [String: Any]
+        let beneficiaryId = data.string(keys: [
+            "recipientBeneficiaryId",
+            "beneficiaryId",
+            "toBeneficiaryId"
+        ]) ?? beneficiaryPayload?.string(keys: ["id"])
+        let beneficiaryPhone = data.string(keys: [
+            "recipientBeneficiaryPhone",
+            "beneficiaryPhone",
+            "mobileNumber",
+            "accountNumber"
+        ]) ?? beneficiaryPayload?.string(keys: ["phone", "mobileNumber", "accountNumber"])
 
         return WalletTransactionRecord(
             id: doc.documentID,
-            title: title,
+            title: title,  
             type: type,
             amount: amount,
+            localAmount: localAmount,
+            localCurrency: localCurrency, 
             status: status,
             source: source,
             createdAt: createdAt,
-            note: note
+            note: note,
+            recipientUserId: recipientUserId,
+            beneficiaryId: beneficiaryId,
+            beneficiaryPhone: beneficiaryPhone
         )
     }
 
@@ -628,22 +994,60 @@ final class GlobalWalletRepository {
             if decoded.id == nil || decoded.id?.isEmpty == true {
                 decoded.id = doc.documentID
             }
+            let data = doc.data()
+            decoded.type = decoded.type ?? data.string(keys: ["type", "methodType", "method_type"])
+            decoded.status = decoded.status ?? data.string(keys: ["status", "methodStatus", "method_status"])
+            decoded.brand = decoded.brand ?? data.string(keys: ["brand", "network", "provider"])
+            decoded.last4 = decoded.last4
+                ?? data.string(keys: ["last4", "accountLast4", "maskedLast4", "masked_last4"])
+                ?? extractLast4(from: data.string(keys: ["cardNumber", "card_number", "accountNumber", "account_number"]))
+            decoded.network = decoded.network ?? data.string(keys: ["network", "provider"])
+            decoded.phoneNumber = decoded.phoneNumber ?? data.string(keys: ["phoneNumber", "phone", "mobileNumber", "phone_number", "mobile_number"])
+            decoded.verificationStatus = decoded.verificationStatus
+                ?? data.string(keys: ["verificationStatus", "verification_status", "phoneVerificationStatus", "phone_verification_status"])
+            decoded.externalAccountId = decoded.externalAccountId
+                ?? data.string(keys: ["externalAccountId", "stripeExternalAccountId", "external_account_id", "stripe_external_account_id"])
+            decoded.chargePaymentMethodId = decoded.chargePaymentMethodId
+                ?? data.string(keys: ["chargePaymentMethodId", "paymentMethodId", "charge_payment_method_id", "payment_method_id"])
+            decoded.stripePaymentMethodId = decoded.stripePaymentMethodId
+                ?? data.string(keys: ["stripePaymentMethodId", "stripe_payment_method_id"])
+            decoded.chargeSourceId = decoded.chargeSourceId
+                ?? data.string(keys: ["chargeSourceId", "chargeSourceID", "sourceId", "charge_source_id", "source_id"])
+            decoded.chargeSourceStatus = decoded.chargeSourceStatus
+                ?? data.string(keys: ["chargeSourceStatus", "sourceStatus", "charge_source_status", "source_status"])
+            decoded.achDebitEnabled = (decoded.achDebitEnabled == true) || data.bool(
+                keys: ["achDebitEnabled", "achEnabled", "isAchEnabled", "ach_debit_enabled", "ach_enabled", "is_ach_enabled"],
+                fallback: false
+            )
+            decoded.achCreditEnabled = (decoded.achCreditEnabled == true) || data.bool(
+                keys: ["achCreditEnabled", "achPayoutEnabled", "isAchPayoutEnabled", "ach_credit_enabled", "ach_payout_enabled", "is_ach_payout_enabled"],
+                fallback: false
+            )
+            decoded.requiresRelinkForCharges = (decoded.requiresRelinkForCharges == true) || data.bool(
+                keys: ["requiresRelinkForCharges", "requiresRelink", "needsRelink", "requires_relink_for_charges", "requires_relink", "needs_relink"],
+                fallback: false
+            )
+            decoded.phoneOwnershipVerified = (decoded.phoneOwnershipVerified == true) || data.bool(
+                keys: ["phoneOwnershipVerified", "isPhoneVerified", "ownershipVerified", "phone_ownership_verified", "is_phone_verified", "ownership_verified"],
+                fallback: false
+            )
             return decoded
         }
 
         let data = doc.data()
         return PaymentMethodRecord(
             id: doc.documentID,
-            type: data.string(keys: ["type", "methodType"]),
+            type: data.string(keys: ["type", "methodType", "method_type"]),
             label: data.string(keys: ["label"]),
             isDefault: data.bool(keys: ["isDefault"], fallback: false),
             brand: data.string(keys: ["brand", "network", "provider"]),
-            last4: data.string(keys: ["last4", "accountLast4", "maskedLast4"]),
+            last4: data.string(keys: ["last4", "accountLast4", "maskedLast4", "masked_last4"])
+                ?? extractLast4(from: data.string(keys: ["cardNumber", "card_number", "accountNumber", "account_number"])),
             holderName: data.string(keys: ["holderName", "accountHolderName", "name"]),
             cardHolderName: data.string(keys: ["cardHolderName", "holderName"]),
             cardNumber: data.string(keys: ["cardNumber"]),
             expiryDate: data.string(keys: ["expiryDate"]),
-            status: data.string(keys: ["status"]),
+            status: data.string(keys: ["status", "methodStatus", "method_status"]),
             accountHolderName: data.string(keys: ["accountHolderName"]),
             bankName: data.string(keys: ["bankName", "bank", "institutionName"]),
             accountNumber: data.string(keys: ["accountNumber"]),
@@ -653,21 +1057,86 @@ final class GlobalWalletRepository {
             dialCode: data.string(keys: ["dialCode"]),
             currency: data.string(keys: ["currency"]),
             registeredName: data.string(keys: ["registeredName"]),
-            phoneNumber: data.string(keys: ["phoneNumber", "phone", "mobileNumber"]),
-            verificationStatus: data.string(keys: ["verificationStatus"]),
+            phoneNumber: data.string(keys: ["phoneNumber", "phone", "mobileNumber", "phone_number", "mobile_number"]),
+            verificationStatus: data.string(keys: ["verificationStatus", "verification_status", "phoneVerificationStatus", "phone_verification_status"]),
             verificationMethod: data.string(keys: ["verificationMethod"]),
             lastVerificationError: data.string(keys: ["lastVerificationError"]),
-            externalAccountId: data.string(keys: ["externalAccountId", "stripeExternalAccountId"]),
-            chargePaymentMethodId: data.string(keys: ["chargePaymentMethodId"]),
-            stripePaymentMethodId: data.string(keys: ["stripePaymentMethodId"]),
-            chargeSourceId: data.string(keys: ["chargeSourceId"]),
+            externalAccountId: data.string(keys: ["externalAccountId", "stripeExternalAccountId", "external_account_id", "stripe_external_account_id"]),
+            chargePaymentMethodId: data.string(keys: ["chargePaymentMethodId", "paymentMethodId", "charge_payment_method_id", "payment_method_id"]),
+            stripePaymentMethodId: data.string(keys: ["stripePaymentMethodId", "stripe_payment_method_id"]),
+            chargeSourceId: data.string(keys: ["chargeSourceId", "chargeSourceID", "sourceId", "charge_source_id", "source_id"]),
             chargeCustomerId: data.string(keys: ["chargeCustomerId"]),
-            chargeSourceStatus: data.string(keys: ["chargeSourceStatus"]),
-            achDebitEnabled: data.bool(keys: ["achDebitEnabled"], fallback: false),
-            achCreditEnabled: data.bool(keys: ["achCreditEnabled"], fallback: false),
-            requiresRelinkForCharges: data.bool(keys: ["requiresRelinkForCharges"], fallback: false),
-            phoneOwnershipVerified: data.bool(keys: ["phoneOwnershipVerified", "isPhoneVerified"], fallback: false)
+            chargeSourceStatus: data.string(keys: ["chargeSourceStatus", "sourceStatus", "charge_source_status", "source_status"]),
+            achDebitEnabled: data.bool(keys: ["achDebitEnabled", "achEnabled", "isAchEnabled", "ach_debit_enabled", "ach_enabled", "is_ach_enabled"], fallback: false),
+            achCreditEnabled: data.bool(keys: ["achCreditEnabled", "achPayoutEnabled", "isAchPayoutEnabled", "ach_credit_enabled", "ach_payout_enabled", "is_ach_payout_enabled"], fallback: false),
+            requiresRelinkForCharges: data.bool(keys: ["requiresRelinkForCharges", "requiresRelink", "needsRelink", "requires_relink_for_charges", "requires_relink", "needs_relink"], fallback: false),
+            phoneOwnershipVerified: data.bool(keys: ["phoneOwnershipVerified", "isPhoneVerified", "ownershipVerified", "phone_ownership_verified", "is_phone_verified", "ownership_verified"], fallback: false)
         )
+    }
+
+    private func parseDirectoryUser(_ doc: QueryDocumentSnapshot) -> DirectoryUserRecord? {
+        let data = doc.data()
+        let uid = data.string(keys: ["uid", "userId"]) ?? doc.documentID
+        let name = data.string(keys: ["name", "username", "displayName"]) ?? "User"
+        let email = data.string(keys: ["email"]) ?? ""
+
+        let username = data.string(keys: ["username", "name"]) ?? name
+        let phone = data.string(keys: ["phoneNumber", "phone", "mobileNumber"]) ?? ""
+        if email.isEmpty && phone.isEmpty && name == "User" {
+            return nil
+        }
+        let profileImage = data.string(keys: ["profileImageUrl", "profilePicUrl", "photoUrl"])
+        let country = data.string(keys: ["country"])
+        let wallet = data["wallet"] as? [String: Any]
+        let walletCurrency = wallet?.string(keys: ["currency"]) ?? data.string(keys: ["walletCurrency"])
+
+        return DirectoryUserRecord(
+            id: doc.documentID,
+            uid: uid,
+            name: name,
+            email: email,
+            username: username,
+            phoneNumber: phone,
+            profileImageUrl: profileImage,
+            country: country,
+            walletCurrency: walletCurrency
+        )
+    }
+
+    private func extractLast4(from maskedValue: String?) -> String? {
+        guard let maskedValue else { return nil }
+        let digits = maskedValue.filter(\.isNumber)
+        guard !digits.isEmpty else { return nil }
+        return String(digits.suffix(4))
+    }
+
+    private func searchScore(for user: DirectoryUserRecord, query: String) -> Int {
+        var score = 0
+        let name = user.name.lowercased()
+        let email = user.email.lowercased()
+        let phone = user.phoneNumber.lowercased()
+
+        if name.hasPrefix(query) { score += 6 }
+        else if name.contains(query) { score += 4 }
+
+        if email.hasPrefix(query) { score += 5 }
+        else if email.contains(query) { score += 3 }
+
+        if phone.hasPrefix(query) { score += 5 }
+        else if phone.contains(query) { score += 3 }
+
+        return score
+    }
+
+    private func resolveNextAgentCashoutDate(lastCashout: Date?) -> Date? {
+        guard let lastCashout else { return nil }
+        return Date(timeIntervalSince1970: (lastCashout.timeIntervalSince1970 * 1000.0 + twoWeeksMs) / 1000.0)
+    }
+
+    private func canCashOutAgentEarnings(balance: Double, lastCashout: Date?) -> Bool {
+        guard balance > 0 else { return false }
+        guard let lastCashout else { return true }
+        return Date().timeIntervalSince1970 * 1000.0 >= (lastCashout.timeIntervalSince1970 * 1000.0 + twoWeeksMs)
     }
 
     private func buildBeneficiaryPayload(from beneficiary: BeneficiaryRecord) throws -> [String: Any] {
@@ -702,6 +1171,287 @@ final class GlobalWalletRepository {
             return "BANK"
         }
         return nil
+    }
+
+    private func canonicalFundingSourceType(_ rawValue: String) -> String {
+        let normalized = rawValue
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+            .replacingOccurrences(of: "-", with: "_")
+            .replacingOccurrences(of: " ", with: "_")
+
+        switch normalized {
+        case "WALLET":
+            return "WALLET"
+        case "MOBILEMONEY", "MOBILE_MONEY", "MOMO":
+            return "MOBILE_MONEY"
+        case "CARD", "CREDIT_CARD", "DEBIT_CARD":
+            return "CARD"
+        case "BANK", "BANK_ACCOUNT", "ACH":
+            return "BANK"
+        case "EXTERNAL_CARD":
+            return "EXTERNAL_CARD"
+        case "EXTERNAL_MOBILE_MONEY", "EXTERNAL_MOBILEMONEY":
+            return "EXTERNAL_MOBILE_MONEY"
+        case "EXTERNAL_BANK", "EXTERNAL_BANK_ACCOUNT":
+            return "EXTERNAL_BANK"
+        default:
+            return normalized.isEmpty ? "WALLET" : normalized
+        }
+    }
+
+    private struct TransferFundingResolution {
+        let transferFundingSourceType: String
+        let fundingPaymentMethodId: String?
+    }
+
+    private struct BeneficiaryFundingResolution {
+        let transferFundingSourceType: String
+        let fundingPaymentMethodId: String?
+    }
+
+    private struct BeneficiaryTransferContractCandidate {
+        let fundingSourceType: String
+        let destinationType: String
+    }
+
+    private func resolveTransferFunding(
+        requestedFundingSourceRaw: String,
+        fundingPaymentMethod: PaymentMethodRecord?
+    ) throws -> TransferFundingResolution {
+        let requested = canonicalFundingSourceType(requestedFundingSourceRaw)
+
+        switch requested {
+        case "WALLET":
+            return TransferFundingResolution(
+                transferFundingSourceType: "WALLET",
+                fundingPaymentMethodId: nil
+            )
+        case "CARD", "EXTERNAL_CARD":
+            guard let fundingPaymentMethod else {
+                throw WalletTransferError.transferFailed(reason: "Select a funding card.")
+            }
+            guard isCardFundingMethod(fundingPaymentMethod) else {
+                throw WalletTransferError.transferFailed(reason: "Selected funding method is not a card.")
+            }
+            guard let fundingId = fundingPaymentMethodIdentifier(for: fundingPaymentMethod) else {
+                throw WalletTransferError.transferFailed(reason: "Funding card identifier is missing. Re-link card in Payment Methods.")
+            }
+            return TransferFundingResolution(
+                transferFundingSourceType: "EXTERNAL_CARD",
+                fundingPaymentMethodId: fundingId
+            )
+        case "MOBILE_MONEY", "EXTERNAL_MOBILE_MONEY":
+            guard let fundingPaymentMethod else {
+                throw WalletTransferError.transferFailed(reason: "Select a verified mobile money funding source.")
+            }
+            guard isMobileMoneyFundingMethod(fundingPaymentMethod) else {
+                throw WalletTransferError.transferFailed(reason: "Selected funding method is not mobile money.")
+            }
+            guard isVerifiedMobileMoneyFundingMethod(fundingPaymentMethod) else {
+                throw WalletTransferError.transferFailed(
+                    reason: "This mobile money account is not verified yet. Complete verification/deposit before using it."
+                )
+            }
+            guard let fundingId = fundingPaymentMethod.id?.trimmedNonEmpty
+                    ?? fundingPaymentMethodIdentifier(for: fundingPaymentMethod) else {
+                throw WalletTransferError.transferFailed(reason: "Funding mobile money identifier is missing. Re-link in Payment Methods.")
+            }
+            return TransferFundingResolution(
+                transferFundingSourceType: "EXTERNAL_MOBILE_MONEY",
+                fundingPaymentMethodId: fundingId
+            )
+        case "BANK", "EXTERNAL_BANK":
+            guard let fundingPaymentMethod else {
+                throw WalletTransferError.transferFailed(reason: "Select an ACH-enabled bank funding source.")
+            }
+            guard isBankFundingMethod(fundingPaymentMethod) else {
+                throw WalletTransferError.transferFailed(reason: "Selected funding method is not a bank account.")
+            }
+            guard isAchReadyBankFundingMethod(fundingPaymentMethod) else {
+                throw WalletTransferError.transferFailed(
+                    reason: "This bank account is not ACH-enabled for funding. Re-link in Payment Methods."
+                )
+            }
+            guard let fundingId = fundingPaymentMethod.id?.trimmedNonEmpty
+                    ?? fundingPaymentMethodIdentifier(for: fundingPaymentMethod) else {
+                throw WalletTransferError.transferFailed(reason: "Funding bank identifier is missing. Re-link in Payment Methods.")
+            }
+            return TransferFundingResolution(
+                transferFundingSourceType: "EXTERNAL_BANK",
+                fundingPaymentMethodId: fundingId
+            )
+        default:
+            throw WalletTransferError.transferFailed(reason: "Unsupported funding source selected.")
+        }
+    }
+
+    private func resolveBeneficiaryFunding(
+        requestedFundingSourceRaw: String,
+        fundingPaymentMethod: PaymentMethodRecord?
+    ) throws -> BeneficiaryFundingResolution {
+        let resolved = try resolveTransferFunding(
+            requestedFundingSourceRaw: requestedFundingSourceRaw,
+            fundingPaymentMethod: fundingPaymentMethod
+        )
+        if resolved.transferFundingSourceType == "WALLET" {
+            return BeneficiaryFundingResolution(
+                transferFundingSourceType: "MOBILE_MONEY",
+                fundingPaymentMethodId: nil
+            )
+        }
+        return BeneficiaryFundingResolution(
+            transferFundingSourceType: resolved.transferFundingSourceType,
+            fundingPaymentMethodId: resolved.fundingPaymentMethodId
+        )
+    }
+
+    private func transferFundingSourceCandidates(for sourceType: String) -> [String] {
+        switch sourceType {
+        case "EXTERNAL_CARD":
+            return ["EXTERNAL_CARD", "CARD"]
+        case "EXTERNAL_MOBILE_MONEY":
+            return ["EXTERNAL_MOBILE_MONEY", "MOBILE_MONEY"]
+        case "EXTERNAL_BANK":
+            return ["EXTERNAL_BANK", "BANK"]
+        default:
+            return [sourceType]
+        }
+    }
+
+    private func shouldRetryTransferContract(error: Error) -> Bool {
+        let message = (error as NSError).localizedDescription.lowercased()
+        if message == "internal" || message == "internal error" {
+            return true
+        }
+        if message.contains("internal") {
+            return true
+        }
+        if message.contains("invalid argument")
+            || message.contains("invalid funding source")
+            || message.contains("unsupported funding source") {
+            return true
+        }
+        return false
+    }
+
+    private func beneficiaryTransferContractCandidates(
+        for resolvedFunding: BeneficiaryFundingResolution
+    ) -> [BeneficiaryTransferContractCandidate] {
+        // Android parity: wallet-funded beneficiary transfers use
+        // fundingSourceType=MOBILE_MONEY with destinationType=WALLET.
+        if resolvedFunding.transferFundingSourceType == "MOBILE_MONEY",
+           resolvedFunding.fundingPaymentMethodId == nil {
+            return [
+                BeneficiaryTransferContractCandidate(
+                    fundingSourceType: "MOBILE_MONEY",
+                    destinationType: "WALLET"
+                )
+            ]
+        }
+
+        // External beneficiary funding keeps destinationType WALLET.
+        var candidates: [BeneficiaryTransferContractCandidate] = [
+            BeneficiaryTransferContractCandidate(
+                fundingSourceType: resolvedFunding.transferFundingSourceType,
+                destinationType: "WALLET"
+            )
+        ]
+
+        return candidates
+    }
+
+    private func shouldRetryBeneficiaryTransfer(error: Error) -> Bool {
+        let message = (error as NSError).localizedDescription.lowercased()
+        if message == "internal" || message == "internal error" {
+            return true
+        }
+        if message.contains("internal") {
+            return true
+        }
+        if message.contains("beneficiary verification does not match current transfer details") {
+            return true
+        }
+        if message.contains("invalid argument") {
+            return true
+        }
+        return false
+    }
+
+    private func fundingPaymentMethodIdentifier(for method: PaymentMethodRecord) -> String? {
+        method.id?.trimmedNonEmpty
+            ?? method.externalAccountId?.trimmedNonEmpty
+            ?? method.chargePaymentMethodId?.trimmedNonEmpty
+            ?? method.stripePaymentMethodId?.trimmedNonEmpty
+            ?? method.chargeSourceId?.trimmedNonEmpty
+    }
+
+    private func isCardFundingMethod(_ method: PaymentMethodRecord) -> Bool {
+        let type = (method.type ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let brand = (method.brand ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return type.contains("CARD")
+            || brand.contains("VISA")
+            || brand.contains("MASTERCARD")
+            || brand.contains("AMEX")
+    }
+
+    private func isBankFundingMethod(_ method: PaymentMethodRecord) -> Bool {
+        let type = (method.type ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return type.contains("BANK") || type.contains("ACCOUNT")
+    }
+
+    private func isMobileMoneyFundingMethod(_ method: PaymentMethodRecord) -> Bool {
+        let type = (method.type ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if type.contains("MOBILE") || type.contains("MOMO") {
+            return true
+        }
+        let hasPhone = method.phoneNumber?.trimmedNonEmpty != nil
+        let hasNetwork = method.network?.trimmedNonEmpty != nil || method.brand?.trimmedNonEmpty != nil
+        return hasPhone && hasNetwork && !isCardFundingMethod(method) && !isBankFundingMethod(method)
+    }
+
+    private func isAchReadyBankFundingMethod(_ method: PaymentMethodRecord) -> Bool {
+        if method.achDebitEnabled == true {
+            return true
+        }
+        if method.chargeSourceId?.trimmedNonEmpty != nil {
+            return true
+        }
+        if method.externalAccountId?.trimmedNonEmpty != nil {
+            let sourceStatus = (method.chargeSourceStatus ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .uppercased()
+            if sourceStatus.isEmpty
+                || sourceStatus.contains("VERIFIED")
+                || sourceStatus.contains("ACTIVE")
+                || sourceStatus.contains("READY")
+                || sourceStatus.contains("ENABLED") {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func normalizedVerificationStatus(_ method: PaymentMethodRecord) -> String {
+        let status = (method.verificationStatus ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        if !status.isEmpty {
+            return status
+        }
+        return method.phoneOwnershipVerified == true ? "VERIFIED" : "UNVERIFIED"
+    }
+
+    private func isVerifiedMobileMoneyFundingMethod(_ method: PaymentMethodRecord) -> Bool {
+        guard method.phoneOwnershipVerified == true else { return false }
+        let status = normalizedVerificationStatus(method)
+        if status == "VERIFIED" {
+            return true
+        }
+        return status.contains("ACTIVE")
+            || status.contains("APPROVED")
+            || status.contains("READY")
+            || status.contains("COMPLETED")
     }
 }
 

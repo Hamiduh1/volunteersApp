@@ -49,8 +49,8 @@ enum AppErrorMapper {
         if lower.contains("network") || lower.contains("offline") || lower.contains("unable to resolve host") {
             return "Network unavailable. Check your connection and try again."
         }
-        if lower.contains("internal error") || lower.contains("internalerror") {
-            return "Authentication service is temporarily unavailable. Please try again."
+        if lower == "internal" || lower.contains("internal error") || lower.contains("internalerror") {
+            return "Server returned an internal error. Verify recipient linkage and funding details, then try again."
         }
         if lower.contains("app check") {
             return "Security validation failed. Reopen the app and try again."
