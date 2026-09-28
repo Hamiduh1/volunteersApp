@@ -56,6 +56,11 @@
         ".git",
         "firebase-debug.log",
         "firebase-debug.*.log",
+        ".env",
+        ".env.*",
+        ".runtimeconfig.json",
+        ".firebase-config",
+        ".firebase-config/**",
         "*.local",
         "node_modules"
       ],
