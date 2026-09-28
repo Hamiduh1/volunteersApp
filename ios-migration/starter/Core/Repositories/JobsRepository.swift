@@ -1,9 +1,11 @@
 import Foundation
+import FirebaseAuth
 import FirebaseFirestore
-import FirebaseFirestoreSwift
+import FirebaseStorage
 
 final class JobsRepository {
     private let db = Firestore.firestore()
+    private let storage = Storage.storage()
 
     func fetchJobs(limit: Int = 50) async throws -> [JobRecord] {
         let snapshot = try await db.collection(FirestoreCollection.jobs.rawValue)
@@ -27,18 +29,30 @@ final class JobsRepository {
             "\(uid)_\(normalizedJobId)"  // legacy iOS fallback
         ]
         for rootId in rootIds {
-            let rootSnap = try await db.collection(FirestoreCollection.applications.rawValue)
-                .document(rootId)
-                .getDocument()
-            if rootSnap.exists { return true }
+            do {
+                let rootSnap = try await db.collection(FirestoreCollection.applications.rawValue)
+                    .document(rootId)
+                    .getDocument()
+                if rootSnap.exists { return true }
+            } catch {
+                if !isPermissionDenied(error) {
+                    throw error
+                }
+            }
         }
 
-        let subSnap = try await db.collection(FirestoreCollection.jobs.rawValue)
-            .document(normalizedJobId)
-            .collection(FirestoreSubcollection.applications.rawValue)
-            .document(uid)
-            .getDocument()
-        if subSnap.exists { return true }
+        do {
+            let subSnap = try await db.collection(FirestoreCollection.jobs.rawValue)
+                .document(normalizedJobId)
+                .collection(FirestoreSubcollection.applications.rawValue)
+                .document(uid)
+                .getDocument()
+            if subSnap.exists { return true }
+        } catch {
+            if !isPermissionDenied(error) {
+                throw error
+            }
+        }
 
         return try await hasRootApplicationByQuery(jobId: normalizedJobId, uid: uid)
     }
@@ -65,10 +79,40 @@ final class JobsRepository {
 
         let jobRef = db.collection(FirestoreCollection.jobs.rawValue).document(normalizedJobId)
         let jobDoc = try await jobRef.getDocument()
+        guard jobDoc.exists else {
+            throw NSError(
+                domain: "JobsRepository",
+                code: 404,
+                userInfo: [NSLocalizedDescriptionKey: "This job is no longer available."]
+            )
+        }
         let jobData = jobDoc.data() ?? [:]
+        if (jobData["isDeleted"] as? Bool) == true {
+            throw NSError(
+                domain: "JobsRepository",
+                code: 410,
+                userInfo: [NSLocalizedDescriptionKey: "This job is no longer available."]
+            )
+        }
+        if let status = (jobData["status"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+           status == "CLOSED" || status == "ARCHIVED" || status == "CANCELLED" {
+            throw NSError(
+                domain: "JobsRepository",
+                code: 410,
+                userInfo: [NSLocalizedDescriptionKey: "This job is closed for applications."]
+            )
+        }
 
         let employerUid = (jobData["employerUid"] as? String) ?? ""
         let employerId = (jobData["employerId"] as? String) ?? employerUid
+        if !employerUid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           employerUid.trimmingCharacters(in: .whitespacesAndNewlines) == user.uid.trimmingCharacters(in: .whitespacesAndNewlines) {
+            throw NSError(
+                domain: "JobsRepository",
+                code: 411,
+                userInfo: [NSLocalizedDescriptionKey: "You cannot apply to your own job posting."]
+            )
+        }
         let jobTitle = (jobData["title"] as? String) ?? ""
         let roleTitle = (jobData["jobTitle"] as? String) ?? ""
         let orgName = (jobData["organizationName"] as? String) ?? (jobData["employerName"] as? String) ?? ""
@@ -109,6 +153,131 @@ final class JobsRepository {
         try await batch.commit()
     }
 
+    /// Upload a PDF resume for an existing job application (root + `jobs/{jobId}/applications/{uid}`).
+    func uploadJobApplicationResume(jobId: String, user: AppSessionUser, fileURL: URL) async throws {
+        let normalizedJobId = normalizeDocumentId(jobId)
+        guard !normalizedJobId.isEmpty else {
+            throw NSError(
+                domain: "JobsRepository",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "Invalid job."]
+            )
+        }
+        let authed = (Auth.auth().currentUser?.uid ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard authed == user.uid.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            throw NSError(
+                domain: "JobsRepository",
+                code: 403,
+                userInfo: [NSLocalizedDescriptionKey: "Session mismatch. Please sign in again."]
+            )
+        }
+        guard try await hasApplied(jobId: normalizedJobId, uid: user.uid) else {
+            throw NSError(
+                domain: "JobsRepository",
+                code: 404,
+                userInfo: [NSLocalizedDescriptionKey: "Apply to this job before uploading a resume."]
+            )
+        }
+
+        let ext = fileURL.pathExtension.lowercased()
+        guard ext == "pdf" else {
+            throw NSError(
+                domain: "JobsRepository",
+                code: -2,
+                userInfo: [NSLocalizedDescriptionKey: "Only PDF resumes are supported."]
+            )
+        }
+
+        let didAccess = fileURL.startAccessingSecurityScopedResource()
+        defer {
+            if didAccess { fileURL.stopAccessingSecurityScopedResource() }
+        }
+        let data = try Data(contentsOf: fileURL)
+        let maxBytes = 6_000_000
+        guard !data.isEmpty, data.count <= maxBytes else {
+            throw NSError(
+                domain: "JobsRepository",
+                code: -3,
+                userInfo: [NSLocalizedDescriptionKey: "Resume is empty or too large (max 6 MB)."]
+            )
+        }
+
+        let lastComponent = fileURL.lastPathComponent
+        let baseName = (lastComponent as NSString).deletingPathExtension
+        let safeBase = String(baseName.replacingOccurrences(of: "/", with: "-").prefix(80))
+        let storagePath = "job_resumes/\(normalizedJobId)/\(user.uid)/\(UUID().uuidString)-\(safeBase).pdf"
+
+        let ref = storage.reference().child(storagePath)
+        let meta = StorageMetadata()
+        meta.contentType = "application/pdf"
+
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            ref.putData(data, metadata: meta) { _, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume(returning: ())
+                }
+            }
+        }
+
+        let downloadURL: URL = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
+            ref.downloadURL { url, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else if let url {
+                    continuation.resume(returning: url)
+                } else {
+                    continuation.resume(
+                        throwing: NSError(
+                            domain: "JobsRepository",
+                            code: -4,
+                            userInfo: [NSLocalizedDescriptionKey: "Could not get download URL for resume."]
+                        )
+                    )
+                }
+            }
+        }
+
+        let patch: [String: Any] = [
+            "resumeStoragePath": storagePath,
+            "resumeDownloadUrl": downloadURL.absoluteString,
+            "resumeFileName": lastComponent,
+            "resumeUploadedAt": FieldValue.serverTimestamp(),
+            "lastUpdatedAt": FieldValue.serverTimestamp()
+        ]
+
+        try await applyResumeMetadataPatch(jobId: normalizedJobId, uid: user.uid, patch: patch)
+    }
+
+    private func applyResumeMetadataPatch(jobId: String, uid: String, patch: [String: Any]) async throws {
+        let jobRef = db.collection(FirestoreCollection.jobs.rawValue).document(jobId)
+        let rootIds = ["\(jobId)_\(uid)", "\(uid)_\(jobId)"]
+        var didWrite = false
+
+        for rootId in rootIds {
+            let rootRef = db.collection(FirestoreCollection.applications.rawValue).document(rootId)
+            if let snap = try? await rootRef.getDocument(), snap.exists {
+                try await rootRef.setData(patch, merge: true)
+                didWrite = true
+            }
+        }
+
+        let subRef = jobRef.collection(FirestoreSubcollection.applications.rawValue).document(uid)
+        if let subSnap = try? await subRef.getDocument(), subSnap.exists {
+            try await subRef.setData(patch, merge: true)
+            didWrite = true
+        }
+
+        if !didWrite {
+            throw NSError(
+                domain: "JobsRepository",
+                code: 404,
+                userInfo: [NSLocalizedDescriptionKey: "Application record not found to attach resume."]
+            )
+        }
+    }
+
     func fetchJobApplication(jobId: String, uid: String) async throws -> JobApplicationRecord? {
         let normalizedJobId = normalizeDocumentId(jobId)
         guard !normalizedJobId.isEmpty else { return nil }
@@ -118,11 +287,17 @@ final class JobsRepository {
             "\(uid)_\(normalizedJobId)"  // legacy iOS fallback
         ]
         for rootId in rootIds {
-            let rootSnap = try await db.collection(FirestoreCollection.applications.rawValue)
-                .document(rootId)
-                .getDocument()
-            if rootSnap.exists, let app = try? rootSnap.data(as: JobApplicationRecord.self) {
-                return app
+            do {
+                let rootSnap = try await db.collection(FirestoreCollection.applications.rawValue)
+                    .document(rootId)
+                    .getDocument()
+                if rootSnap.exists, let app = try? rootSnap.data(as: JobApplicationRecord.self) {
+                    return app
+                }
+            } catch {
+                if !isPermissionDenied(error) {
+                    throw error
+                }
             }
         }
 
@@ -130,11 +305,19 @@ final class JobsRepository {
             return fallbackRoot
         }
 
-        let subSnap = try await db.collection(FirestoreCollection.jobs.rawValue)
-            .document(normalizedJobId)
-            .collection(FirestoreSubcollection.applications.rawValue)
-            .document(uid)
-            .getDocument()
+        let subSnap: DocumentSnapshot
+        do {
+            subSnap = try await db.collection(FirestoreCollection.jobs.rawValue)
+                .document(normalizedJobId)
+                .collection(FirestoreSubcollection.applications.rawValue)
+                .document(uid)
+                .getDocument()
+        } catch {
+            if isPermissionDenied(error) {
+                return nil
+            }
+            throw error
+        }
         guard subSnap.exists else { return nil }
         if let decoded = try? subSnap.data(as: JobApplicationRecord.self) {
             return decoded
@@ -155,7 +338,11 @@ final class JobsRepository {
             status: ApplicationStatus(rawValue: (data.firstNonEmptyString(keys: ["status"]) ?? "UNKNOWN").uppercased()) ?? .unknown,
             appliedAt: data.firstTimestamp(keys: ["appliedAt", "appliedDate", "createdAt", "timestamp"]),
             appliedDate: data.firstTimestamp(keys: ["appliedDate", "appliedAt", "createdAt", "timestamp"]),
-            lastUpdatedAt: data.firstTimestamp(keys: ["lastUpdatedAt", "updatedAt"])
+            lastUpdatedAt: data.firstTimestamp(keys: ["lastUpdatedAt", "updatedAt"]),
+            resumeStoragePath: data.firstNonEmptyString(keys: ["resumeStoragePath"]),
+            resumeDownloadUrl: data.firstNonEmptyString(keys: ["resumeDownloadUrl", "resumeUrl"]),
+            resumeFileName: data.firstNonEmptyString(keys: ["resumeFileName", "resumeFilename"]),
+            resumeUploadedAt: data.firstTimestamp(keys: ["resumeUploadedAt"])
         )
     }
 
@@ -236,7 +423,11 @@ final class JobsRepository {
             status: ApplicationStatus(rawValue: (data.firstNonEmptyString(keys: ["status"]) ?? "UNKNOWN").uppercased()) ?? .unknown,
             appliedAt: data.firstTimestamp(keys: ["appliedAt", "appliedDate", "createdAt", "timestamp"]),
             appliedDate: data.firstTimestamp(keys: ["appliedDate", "appliedAt", "createdAt", "timestamp"]),
-            lastUpdatedAt: data.firstTimestamp(keys: ["lastUpdatedAt", "updatedAt"])
+            lastUpdatedAt: data.firstTimestamp(keys: ["lastUpdatedAt", "updatedAt"]),
+            resumeStoragePath: data.firstNonEmptyString(keys: ["resumeStoragePath"]),
+            resumeDownloadUrl: data.firstNonEmptyString(keys: ["resumeDownloadUrl", "resumeUrl"]),
+            resumeFileName: data.firstNonEmptyString(keys: ["resumeFileName", "resumeFilename"]),
+            resumeUploadedAt: data.firstTimestamp(keys: ["resumeUploadedAt"])
         )
     }
 
@@ -255,6 +446,13 @@ final class JobsRepository {
         let userDoc = try await db.collection(FirestoreCollection.users.rawValue).document(uid).getDocument()
         let data = userDoc.data() ?? [:]
         return data.firstNonEmptyString(keys: ["name", "username", "email"]) ?? "Volunteer"
+    }
+
+    private func isPermissionDenied(_ error: Error) -> Bool {
+        let text = (error as NSError).localizedDescription.lowercased()
+        return text.contains("permission_denied")
+            || text.contains("insufficient permissions")
+            || text.contains("missing or insufficient permissions")
     }
 }
 

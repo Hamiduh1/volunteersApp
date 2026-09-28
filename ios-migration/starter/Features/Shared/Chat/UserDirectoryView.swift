@@ -1,58 +1,72 @@
 import SwiftUI
 
 struct UserDirectoryView: View {
-    private enum SectionAnchor {
-        static let dashboard = "directory_dashboard"
-        static let search = "directory_search"
-        static let list = "directory_list"
-    }
-
     let user: AppSessionUser
     @StateObject private var viewModel = UserDirectoryViewModel()
+    @State private var showAIAssistant = false
+    @State private var pendingBlockUser: DirectoryUserRecord?
 
     var body: some View {
-        ScrollViewReader { proxy in
-            List {
-                Section {
-                    dashboardHomeSection(proxy: proxy)
-                }
-                .id(SectionAnchor.dashboard)
-
-                Section {
-                    TextField("Search by name, email, username, phone", text: $viewModel.searchQuery)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Text("Showing \(viewModel.filteredUsers.count) user(s)")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                .id(SectionAnchor.search)
+        ScrollView {
+            VStack(spacing: 16) {
+                heroCard
+                searchCard
 
                 if let status = viewModel.statusMessage, !status.isEmpty {
-                    Section {
-                        Text(status)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
+                    statusBanner(status)
                 }
 
-                Section("Directory") {
-                    if viewModel.isLoading && viewModel.filteredUsers.isEmpty {
-                        ProgressView("Loading users...")
-                    } else if viewModel.filteredUsers.isEmpty {
-                        emptyState
-                    } else {
-                        ForEach(viewModel.filteredUsers) { directoryUser in
-                            directoryRow(directoryUser)
-                        }
-                    }
+                directorySection
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 24)
+        }
+        .background(
+            LinearGradient(
+                colors: [
+                    Color(.systemGroupedBackground),
+                    Color(.secondarySystemGroupedBackground).opacity(0.45)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+        )
+        .navigationTitle("User Directory")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showAIAssistant = true
+                } label: {
+                    Image(systemName: "sparkles")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color.blue, Color.cyan],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                        )
                 }
-                .id(SectionAnchor.list)
+                .accessibilityLabel("AI Assistant")
             }
         }
-        .navigationTitle("Find People")
         .task { await viewModel.refresh(currentUser: user) }
         .refreshable { await viewModel.refresh(currentUser: user) }
+        .sheet(isPresented: $showAIAssistant) {
+            NavigationStack {
+                AIAssistantView()
+                    .navigationTitle("AI Assistant")
+                    .navigationBarTitleDisplayMode(.inline)
+            }
+        }
         .alert("Error", isPresented: Binding(
             get: { viewModel.errorMessage != nil },
             set: { if !$0 { viewModel.errorMessage = nil } }
@@ -61,185 +75,333 @@ struct UserDirectoryView: View {
         } message: {
             Text(viewModel.errorMessage ?? "Unknown error")
         }
+        .confirmationDialog(
+            pendingBlockUser == nil ? "Block User" : "Block \(pendingBlockUser?.name ?? "User")?",
+            isPresented: Binding(
+                get: { pendingBlockUser != nil },
+                set: { if !$0 { pendingBlockUser = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let selectedUser = pendingBlockUser {
+                Button("Block \(selectedUser.name)", role: .destructive) {
+                    pendingBlockUser = nil
+                    Task { await viewModel.block(selectedUser, currentUser: user) }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingBlockUser = nil
+            }
+        } message: {
+            Text("Blocking hides this member from your directory and group picks. You can unblock them later from Profile.")
+        }
     }
 
     @ViewBuilder
-    private func dashboardHomeSection(proxy: ScrollViewProxy) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Dashboard Home")
-                .font(.headline)
+    private var heroCard: some View {
+        ZStack(alignment: .topTrailing) {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.10, green: 0.24, blue: 0.46),
+                            Color(red: 0.14, green: 0.42, blue: 0.65),
+                            Color(red: 0.11, green: 0.56, blue: 0.78)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .stroke(Color.white.opacity(0.16), lineWidth: 1)
+                )
 
-            Text("Android-style user directory navigation with invite workflow controls.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 14) {
+                Text("People Hub")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.88))
+                Text("Find and connect with active members")
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.white)
+                Text("Invite users to start conversations and grow your network.")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.88))
 
-            HStack(spacing: 8) {
-                dashboardMetric(value: "\(viewModel.allUsers.count)", label: "Users")
-                dashboardMetric(value: "\(viewModel.filteredUsers.count)", label: "Visible")
-                dashboardMetric(value: "\(viewModel.sentInvitationUserIds.count)", label: "Invites Sent")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        statPill(title: "Total", value: "\(viewModel.allUsers.count)", icon: "person.2.fill")
+                        statPill(title: "Visible", value: "\(viewModel.filteredUsers.count)", icon: "line.3.horizontal.decrease.circle")
+                        statPill(title: "Blocked", value: "\(viewModel.blockedUserCount)", icon: "hand.raised.slash.fill")
+                        statPill(title: "Invites", value: "\(viewModel.sentInvitationUserIds.count)", icon: "paperplane.fill")
+                    }
+                    .padding(.vertical, 1)
+                }
             }
+            .padding(18)
+        }
+        .shadow(color: Color.black.opacity(0.12), radius: 14, x: 0, y: 8)
+    }
 
-            HStack(spacing: 10) {
-                dashboardTile(title: "Refresh", icon: "arrow.clockwise.circle.fill") {
-                    Task { await viewModel.refresh(currentUser: user) }
-                }
-                dashboardTile(title: "Clear Search", icon: "xmark.circle.fill") {
-                    viewModel.searchQuery = ""
-                }
-                NavigationLink {
-                    ConversationsListView(user: user)
-                } label: {
-                    dashboardTileLabel(title: "Social Inbox", icon: "bubble.left.and.bubble.right.fill")
-                }
-                .buttonStyle(.plain)
-            }
-
-            HStack(spacing: 8) {
-                dashboardQuickButton("Search") {
-                    withAnimation { proxy.scrollTo(SectionAnchor.search, anchor: .top) }
-                }
-                dashboardQuickButton("Directory") {
-                    withAnimation { proxy.scrollTo(SectionAnchor.list, anchor: .top) }
-                }
-            }
-
-            HStack(spacing: 8) {
-                NavigationLink {
-                    CommunityHubView(user: user)
-                } label: {
-                    Label("Community Dashboard", systemImage: "square.grid.2x2.fill")
+    @ViewBuilder
+    private var searchCard: some View {
+        DirectoryCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Search Directory")
+                        .font(.headline.weight(.semibold))
+                    Spacer()
+                    Text("\(viewModel.filteredUsers.count) shown")
                         .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.bordered)
 
-                NavigationLink {
-                    AIAssistantView()
-                } label: {
-                    Label("AI Assistant", systemImage: "sparkles")
-                        .font(.caption.weight(.semibold))
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                    TextField(
+                        "Search name, email, username, or phone",
+                        text: $viewModel.searchQuery
+                    )
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    if !viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button {
+                            viewModel.searchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                .buttonStyle(.bordered)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                )
             }
         }
     }
 
     @ViewBuilder
-    private func dashboardMetric(value: String, label: String) -> some View {
-        VStack(spacing: 2) {
-            Text(value)
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(.primary)
-            Text(label)
-                .font(.caption2)
+    private var directorySection: some View {
+        DirectoryCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Directory")
+                        .font(.headline.weight(.semibold))
+                    Spacer(minLength: 0)
+                    Text("\(viewModel.filteredUsers.count)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(.ultraThinMaterial, in: Capsule(style: .continuous))
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                        )
+                }
+
+                if viewModel.isLoading && viewModel.filteredUsers.isEmpty {
+                    DirectorySkeletonList()
+                } else if viewModel.filteredUsers.isEmpty {
+                    emptyState
+                } else {
+                    LazyVStack(spacing: 10) {
+                        ForEach(viewModel.filteredUsers) { directoryUser in
+                            directoryRow(directoryUser)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func statusBanner(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark.seal.fill")
+                .foregroundStyle(.green)
+            Text(message)
+                .font(.footnote)
                 .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
-    }
-
-    @ViewBuilder
-    private func dashboardTile(title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            dashboardTileLabel(title: title, icon: icon)
-        }
-        .buttonStyle(.plain)
-    }
-
-    @ViewBuilder
-    private func dashboardTileLabel(title: String, icon: String) -> some View {
-        VStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.subheadline)
-                .foregroundStyle(.blue)
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Color(.secondarySystemGroupedBackground))
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.green.opacity(0.10))
         )
-    }
-
-    @ViewBuilder
-    private func dashboardQuickButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .buttonStyle(.bordered)
-            .font(.caption.weight(.semibold))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.green.opacity(0.20), lineWidth: 1)
+        )
     }
 
     @ViewBuilder
     private var emptyState: some View {
         VStack(spacing: 10) {
-            Image(systemName: "person.2")
+            Image(systemName: "person.2.slash")
                 .font(.title2)
                 .foregroundStyle(.secondary)
             let cleanQuery = viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-            Text(cleanQuery.isEmpty ? "No users available." : "No one found matching \"\(cleanQuery)\"")
+            Text(cleanQuery.isEmpty ? "No users available." : "No match found for \"\(cleanQuery)\"")
+                .font(.headline.weight(.semibold))
+            Text(cleanQuery.isEmpty ? "Invite people to join and they will appear here." : "Try a different search term.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, minHeight: 120)
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
     }
 
     @ViewBuilder
     private func directoryRow(_ directoryUser: DirectoryUserRecord) -> some View {
         let isSent = viewModel.isInvitationSent(for: directoryUser.uid)
         let isSending = viewModel.isSendingInvitation(for: directoryUser.uid)
+        let isBlocking = viewModel.isBlocking(for: directoryUser.uid)
 
         HStack(spacing: 12) {
             avatar(urlString: directoryUser.profileImageUrl)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 5) {
                 Text(directoryUser.name)
                     .font(.headline)
                     .lineLimit(1)
-                if !directoryUser.email.isEmpty {
-                    Text(directoryUser.email)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                } else if !directoryUser.username.isEmpty {
-                    Text("@\(directoryUser.username)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                } else if !directoryUser.phoneNumber.isEmpty {
-                    Text(directoryUser.phoneNumber)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+
+                Text(primaryIdentityText(for: directoryUser))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                HStack(spacing: 6) {
+                    identityChip(
+                        directoryUser.username.isEmpty ? "Member" : "@\(directoryUser.username)",
+                        tint: .blue
+                    )
+                    if !directoryUser.phoneNumber.isEmpty {
+                        identityChip("Phone", tint: .mint)
+                    }
                 }
             }
 
             Spacer()
 
-            Button {
-                Task { await viewModel.sendInvitation(to: directoryUser, currentUser: user) }
-            } label: {
-                if isSending {
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("Sending...")
+            VStack(alignment: .trailing, spacing: 8) {
+                Button {
+                    Task { await viewModel.sendInvitation(to: directoryUser, currentUser: user) }
+                } label: {
+                    if isSending {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Sending")
+                        }
+                    } else {
+                        Label(
+                            isSent ? "Sent" : "Invite",
+                            systemImage: isSent ? "checkmark.circle.fill" : "paperplane.fill"
+                        )
                     }
-                } else {
-                    Label(isSent ? "Sent" : "Invite", systemImage: isSent ? "checkmark" : "paperplane")
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(isSent ? .green : .blue)
+                .disabled(isSent || isSending || isBlocking)
+
+                Button(role: .destructive) {
+                    pendingBlockUser = directoryUser
+                } label: {
+                    if isBlocking {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Blocking")
+                        }
+                    } else {
+                        Label("Block", systemImage: "hand.raised.fill")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .tint(.red)
+                .disabled(isBlocking || isSending)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(isSent || isSending)
         }
-        .padding(.vertical, 4)
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(.ultraThinMaterial)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .stroke(Color.white.opacity(0.18), lineWidth: 1)
+        )
+    }
+
+    private func primaryIdentityText(for user: DirectoryUserRecord) -> String {
+        // Prefer non-sensitive identifiers in the directory.
+        if !user.username.isEmpty { return "@\(user.username)" }
+        if !user.email.isEmpty { return maskedEmail(user.email) }
+        if !user.phoneNumber.isEmpty { return maskedPhone(user.phoneNumber) }
+        return "Community member"
+    }
+
+    private func maskedEmail(_ raw: String) -> String {
+        let email = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let at = email.firstIndex(of: "@") else { return email.isEmpty ? "" : "Hidden email" }
+        let namePart = String(email[..<at])
+        let domainPart = String(email[email.index(after: at)...])
+        let visiblePrefix = String(namePart.prefix(1))
+        let masked = visiblePrefix + String(repeating: "•", count: max(0, min(6, namePart.count - 1)))
+        return "\(masked)@\(domainPart)"
+    }
+
+    private func maskedPhone(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let digits = trimmed.filter { "0123456789".contains($0) }
+        guard digits.count >= 4 else { return trimmed.isEmpty ? "" : "Hidden phone" }
+        let last4 = String(digits.suffix(4))
+        return "••• ••• \(last4)"
+    }
+
+    @ViewBuilder
+    private func identityChip(_ text: String, tint: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                Capsule()
+                    .fill(tint.opacity(0.12))
+            )
+    }
+
+    @ViewBuilder
+    private func statPill(title: String, value: String, icon: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.caption.weight(.semibold))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.86))
+                Text(value)
+                    .font(.caption.weight(.semibold))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(.ultraThinMaterial, in: Capsule())
+        .foregroundStyle(.white)
     }
 
     @ViewBuilder
@@ -259,16 +421,105 @@ struct UserDirectoryView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .frame(width: 44, height: 44)
+            .frame(width: 46, height: 46)
             .clipShape(Circle())
         } else {
             Image(systemName: "person.fill")
                 .resizable()
                 .scaledToFit()
-                .padding(6)
-                .frame(width: 44, height: 44)
+                .padding(7)
+                .frame(width: 46, height: 46)
                 .foregroundStyle(.secondary)
                 .background(Circle().fill(Color(uiColor: .tertiarySystemFill)))
         }
+    }
+}
+
+private struct DirectorySkeletonList: View {
+    @State private var isAnimating = false
+
+    var body: some View {
+        VStack(spacing: 10) {
+            ForEach(0..<4, id: \.self) { _ in
+                skeletonRow
+            }
+        }
+        .onAppear { isAnimating = true }
+        .accessibilityHidden(true)
+    }
+
+    private var skeletonRow: some View {
+        HStack(spacing: 12) {
+            Circle()
+                .fill(Color.white.opacity(0.10))
+                .frame(width: 46, height: 46)
+
+            VStack(alignment: .leading, spacing: 8) {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.white.opacity(0.12))
+                    .frame(width: 180, height: 12)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.white.opacity(0.10))
+                    .frame(width: 220, height: 10)
+                HStack(spacing: 6) {
+                    RoundedRectangle(cornerRadius: 999, style: .continuous)
+                        .fill(Color.white.opacity(0.10))
+                        .frame(width: 84, height: 20)
+                    RoundedRectangle(cornerRadius: 999, style: .continuous)
+                        .fill(Color.white.opacity(0.10))
+                        .frame(width: 56, height: 20)
+                }
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Color.white.opacity(0.18), lineWidth: 1)
+        )
+        .overlay(shimmerOverlay.mask(RoundedRectangle(cornerRadius: 14, style: .continuous)))
+    }
+
+    private var shimmerOverlay: some View {
+        GeometryReader { proxy in
+            let width = max(1, proxy.size.width)
+            LinearGradient(
+                colors: [
+                    Color.white.opacity(0.0),
+                    Color.white.opacity(0.18),
+                    Color.white.opacity(0.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .rotationEffect(.degrees(18))
+            .offset(x: isAnimating ? width * 1.2 : -width * 1.2)
+            .animation(.linear(duration: 1.1).repeatForever(autoreverses: false), value: isAnimating)
+        }
+        .allowsHitTesting(false)
+        .blendMode(.plusLighter)
+    }
+}
+
+private struct DirectoryCard<Content: View>: View {
+    @ViewBuilder private let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack { content }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(Color(.systemBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(Color.black.opacity(0.06), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.05), radius: 8, x: 0, y: 4)
     }
 }

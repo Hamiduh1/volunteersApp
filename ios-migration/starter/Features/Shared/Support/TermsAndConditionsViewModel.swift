@@ -37,8 +37,9 @@ final class TermsAndConditionsViewModel: ObservableObject {
             content: """
             By using Volunteers App, users agree to provide accurate account information and follow community, job, event, and payment rules.
             Organizers and employers are responsible for lawful postings, clear requirements, and fair application decisions.
-            Users must not misuse messaging, live features, wallet tools, or upload prohibited content.
-            The platform may suspend accounts for abuse, fraud, or violations of applicable law and service policies.
+            Users must not misuse messaging, live features, wallet tools, or upload prohibited, abusive, fraudulent, or misleading content.
+            Members are expected to use reporting, support, and moderation tools responsibly and respect other users across social, marketplace, event, and dating features.
+            The platform may suspend accounts, remove content, limit features, or deny access for abuse, fraud, safety risks, or violations of applicable law and service policies.
             """,
             updatedAt: nil
         )

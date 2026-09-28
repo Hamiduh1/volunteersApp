@@ -33,22 +33,48 @@ struct CreateGarageSaleView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                Text("Garage Sale Media")
-                    .font(.title3.weight(.bold))
-                mediaSection
+            VStack(alignment: .leading, spacing: 16) {
+                GarageComposerCard {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Create Garage Sale")
+                            .font(.headline.weight(.semibold))
+                        Text("Share your sale inventory, contact details, and location so buyers can find you quickly.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
 
-                Text("Garage Sale Details")
-                    .font(.title3.weight(.bold))
-                basicSection
+                GarageComposerCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Garage Sale Media")
+                            .font(.headline.weight(.semibold))
+                        mediaSection
+                    }
+                }
 
-                Text("Contact Information")
-                    .font(.title3.weight(.bold))
-                contactSection
+                GarageComposerCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Garage Sale Details")
+                            .font(.headline.weight(.semibold))
+                        basicSection
+                    }
+                }
 
-                Text("Address & Map")
-                    .font(.title3.weight(.bold))
-                addressSection
+                GarageComposerCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Contact Information")
+                            .font(.headline.weight(.semibold))
+                        contactSection
+                    }
+                }
+
+                GarageComposerCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Address & Map")
+                            .font(.headline.weight(.semibold))
+                        addressSection
+                    }
+                }
 
                 Button {
                     Task {
@@ -70,25 +96,71 @@ struct CreateGarageSaleView: View {
                         if success { onClose() }
                     }
                 } label: {
-                    if viewModel.isSubmittingGarageSale {
-                        ProgressView()
-                    } else {
-                        Text("PUBLISH GARAGE SALE")
-                            .fontWeight(.black)
+                    HStack(spacing: 8) {
+                        if viewModel.isSubmittingGarageSale {
+                            ProgressView()
+                                .tint(.white)
+                        } else {
+                            Image(systemName: "storefront.fill")
+                            Text("Publish Garage Sale")
+                                .fontWeight(.semibold)
+                        }
                     }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .foregroundStyle(.white)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.blue, Color.cyan],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                    )
                 }
-                .buttonStyle(.borderedProminent)
-                .frame(maxWidth: .infinity)
-                .frame(height: 56)
+                .buttonStyle(.plain)
                 .disabled(!isFormValid || viewModel.isSubmittingGarageSale)
             }
-            .padding(20)
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 24)
         }
+        .background(
+            LinearGradient(
+                colors: [Color(.systemGroupedBackground), Color(.secondarySystemGroupedBackground).opacity(0.35)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+        )
         .navigationTitle("Create Garage Sale")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button("Close") { onClose() }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    AIAssistantView()
+                } label: {
+                    Image(systemName: "sparkles")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color.blue, Color.cyan],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                        )
+                }
+                .accessibilityLabel("AI Assistant")
             }
         }
         .onChange(of: imageItems) { _, items in
@@ -230,46 +302,58 @@ struct CreateGarageSaleView: View {
     @ViewBuilder
     private var basicSection: some View {
         VStack(spacing: 14) {
-            TextField("Sale Title", text: $title)
-                .textFieldStyle(.roundedBorder)
+            formField("Sale Title", text: $title, icon: "text.bubble.fill")
             TextField("Description", text: $description, axis: .vertical)
                 .lineLimit(4...6)
-                .textFieldStyle(.roundedBorder)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color(.secondarySystemGroupedBackground))
+                )
         }
     }
 
     @ViewBuilder
     private var contactSection: some View {
         VStack(spacing: 14) {
-            TextField("Contact Name", text: $contactName)
-                .textFieldStyle(.roundedBorder)
-            TextField("Phone", text: $contactPhone)
-                .textFieldStyle(.roundedBorder)
+            formField("Contact Name", text: $contactName, icon: "person.fill")
+            formField("Phone", text: $contactPhone, icon: "phone.fill")
                 .keyboardType(.phonePad)
-            TextField("Email", text: $contactEmail)
-                .textFieldStyle(.roundedBorder)
+            formField("Email", text: $contactEmail, icon: "envelope.fill")
                 .keyboardType(.emailAddress)
+                .textInputAutocapitalization(.never)
         }
     }
 
     @ViewBuilder
     private var addressSection: some View {
         VStack(spacing: 14) {
-            TextField("Street Address", text: $address)
-                .textFieldStyle(.roundedBorder)
-            TextField("City", text: $city)
-                .textFieldStyle(.roundedBorder)
-            TextField("State", text: $state)
-                .textFieldStyle(.roundedBorder)
-            TextField("Postal Code", text: $postalCode)
-                .textFieldStyle(.roundedBorder)
-            TextField("Latitude (optional)", text: $latitude)
-                .textFieldStyle(.roundedBorder)
+            formField("Street Address", text: $address, icon: "mappin.and.ellipse")
+            formField("City", text: $city, icon: "building.2.fill")
+            formField("State", text: $state, icon: "flag.fill")
+            formField("Postal Code", text: $postalCode, icon: "mail.stack.fill")
+            formField("Latitude (optional)", text: $latitude, icon: "location")
                 .keyboardType(.decimalPad)
-            TextField("Longitude (optional)", text: $longitude)
-                .textFieldStyle(.roundedBorder)
+            formField("Longitude (optional)", text: $longitude, icon: "location.north.line")
                 .keyboardType(.decimalPad)
         }
+    }
+
+    private func formField(_ title: String, text: Binding<String>, icon: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.blue)
+            TextField(title, text: text)
+                .autocorrectionDisabled()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
     }
 
     private func appendPhotoAttachments(from items: [PhotosPickerItem], type: CommunityAttachmentType) async {
@@ -288,5 +372,29 @@ struct CreateGarageSaleView: View {
                 )
             )
         }
+    }
+}
+
+private struct GarageComposerCard<Content: View>: View {
+    private let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            content
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(.ultraThinMaterial)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(Color.white.opacity(0.16), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.08), radius: 12, x: 0, y: 6)
     }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import FirebaseCore
 
 @MainActor
 final class EmployerJobComposerViewModel: ObservableObject {
@@ -133,4 +134,3 @@ final class EmployerJobComposerViewModel: ObservableObject {
         return Date().addingTimeInterval(24 * 3600)
     }
 }
-

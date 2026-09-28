@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import FirebaseFirestore
 
 enum MindLoomFeedScope: String, CaseIterable, Identifiable {
     case forYou = "For You"
@@ -13,6 +14,7 @@ final class MindLoomFeedViewModel: ObservableObject {
     @Published private(set) var posts: [MindLoomPostRecord] = []
     @Published private(set) var followingIds: Set<String> = []
     @Published private(set) var likingPostIds: Set<String> = []
+    @Published private(set) var followUpdatingAuthorIds: Set<String> = []
     @Published private(set) var commentsByPostId: [String: [MindLoomCommentRecord]] = [:]
     @Published private(set) var commentingPostIds: Set<String> = []
     @Published private(set) var deletingPostIds: Set<String> = []
@@ -25,6 +27,9 @@ final class MindLoomFeedViewModel: ObservableObject {
     @Published var errorMessage: String?
 
     private let repository = CommunityRepository()
+    private var refreshInFlight = false
+    private var lastRefreshAt: Date?
+    private let minRefreshInterval: TimeInterval = 1.5
 
     var displayedPosts: [MindLoomPostRecord] {
         guard selectedScope == .following else { return posts }
@@ -35,21 +40,42 @@ final class MindLoomFeedViewModel: ObservableObject {
     }
 
     func refresh(for user: AppSessionUser) async {
+        if refreshInFlight { return }
+        if let last = lastRefreshAt, Date().timeIntervalSince(last) < minRefreshInterval { return }
+        refreshInFlight = true
+        lastRefreshAt = Date()
         isLoading = true
         errorMessage = nil
         statusMessage = nil
-        defer { isLoading = false }
+        defer {
+            isLoading = false
+            refreshInFlight = false
+        }
+
+        var refreshedPosts: [MindLoomPostRecord] = []
+        var refreshedFollowing: Set<String> = [user.uid]
+        var encounteredErrors: [String] = []
 
         do {
-            async let postsTask = repository.fetchMindLoomPosts()
-            async let followingTask = repository.fetchFollowingIds(currentUid: user.uid)
-            posts = try await postsTask
-            var following = try await followingTask
-            following.insert(user.uid)
-            followingIds = following
-            commentsByPostId = [:]
+            refreshedPosts = try await repository.fetchMindLoomPosts()
         } catch {
-            errorMessage = AppErrorMapper.message(from: error)
+            encounteredErrors.append("Feed: \(AppErrorMapper.message(from: error))")
+        }
+
+        do {
+            var following = try await repository.fetchFollowingIds(currentUid: user.uid)
+            following.insert(user.uid)
+            refreshedFollowing = following
+        } catch {
+            encounteredErrors.append("Following: \(AppErrorMapper.message(from: error))")
+        }
+
+        posts = refreshedPosts
+        followingIds = refreshedFollowing
+        commentsByPostId = [:]
+
+        if !encounteredErrors.isEmpty {
+            errorMessage = encounteredErrors.joined(separator: "\n")
         }
     }
 
@@ -109,17 +135,30 @@ final class MindLoomFeedViewModel: ObservableObject {
 
     func postComment(user: AppSessionUser, post: MindLoomPostRecord, text: String) async {
         guard let postId = post.id, !postId.isEmpty else { return }
+        let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanText.isEmpty else { return }
+
+        let optimisticCommentId = "local-\(UUID().uuidString)"
+        let optimisticComment = MindLoomCommentRecord(
+            id: optimisticCommentId,
+            authorId: user.uid,
+            authorName: userDisplayName(from: user),
+            authorProfileUrl: nil,
+            text: cleanText,
+            isOwnerResponse: nil,
+            timestamp: Timestamp(date: Date())
+        )
+
+        commentsByPostId[postId, default: []].append(optimisticComment)
+        incrementCommentsCount(for: postId, by: 1)
+
         do {
-            try await repository.postMindLoomComment(user: user, post: post, text: text)
-            if let index = posts.firstIndex(where: { $0.id == postId }) {
-                var updated = posts[index]
-                let current = updated.commentsCount ?? 0
-                updated.commentsCount = current + 1
-                posts[index] = updated
-            }
+            try await repository.postMindLoomComment(user: user, post: post, text: cleanText)
             await loadComments(for: post)
             statusMessage = "Comment posted."
         } catch {
+            commentsByPostId[postId] = commentsByPostId[postId]?.filter { $0.id != optimisticCommentId }
+            incrementCommentsCount(for: postId, by: -1)
             errorMessage = AppErrorMapper.message(from: error)
         }
     }
@@ -182,6 +221,47 @@ final class MindLoomFeedViewModel: ObservableObject {
         }
     }
 
+    func isFollowing(_ authorId: String) -> Bool {
+        followingIds.contains(authorId)
+    }
+
+    func isFollowUpdating(_ authorId: String) -> Bool {
+        followUpdatingAuthorIds.contains(authorId)
+    }
+
+    func toggleFollow(authorId: String, currentUserId: String) async {
+        let cleanAuthorId = authorId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCurrentUserId = currentUserId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanAuthorId.isEmpty, !cleanCurrentUserId.isEmpty, cleanAuthorId != cleanCurrentUserId else { return }
+        guard !followUpdatingAuthorIds.contains(cleanAuthorId) else { return }
+
+        let wasFollowing = followingIds.contains(cleanAuthorId)
+        followUpdatingAuthorIds.insert(cleanAuthorId)
+        if wasFollowing {
+            followingIds.remove(cleanAuthorId)
+        } else {
+            followingIds.insert(cleanAuthorId)
+        }
+
+        do {
+            try await repository.setFollow(
+                currentUid: cleanCurrentUserId,
+                targetUid: cleanAuthorId,
+                follow: !wasFollowing
+            )
+            statusMessage = wasFollowing ? "Unfollowed." : "Following."
+        } catch {
+            if wasFollowing {
+                followingIds.insert(cleanAuthorId)
+            } else {
+                followingIds.remove(cleanAuthorId)
+            }
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+
+        followUpdatingAuthorIds.remove(cleanAuthorId)
+    }
+
     private func updateLocalLikes(postId: String, uid: String, like: Bool) {
         guard let index = posts.firstIndex(where: { $0.id == postId }) else { return }
         var updated = posts[index]
@@ -194,5 +274,21 @@ final class MindLoomFeedViewModel: ObservableObject {
         updated.likes = likes
         posts[index] = updated
     }
-}
 
+    private func incrementCommentsCount(for postId: String, by delta: Int) {
+        guard let index = posts.firstIndex(where: { $0.id == postId }) else { return }
+        var updated = posts[index]
+        let current = updated.commentsCount ?? 0
+        updated.commentsCount = max(0, current + delta)
+        posts[index] = updated
+    }
+
+    private func userDisplayName(from user: AppSessionUser) -> String {
+        guard let email = user.email?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty else {
+            return "User"
+        }
+        let prefix = email.split(separator: "@").first.map(String.init) ?? email
+        let cleanPrefix = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleanPrefix.isEmpty ? "User" : cleanPrefix
+    }
+}

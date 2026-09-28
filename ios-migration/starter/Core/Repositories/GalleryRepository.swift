@@ -1,6 +1,5 @@
 import Foundation
 import FirebaseFirestore
-import FirebaseFirestoreSwift
 import FirebaseStorage
 
 final class GalleryRepository {
@@ -41,17 +40,17 @@ final class GalleryRepository {
         let metadata = StorageMetadata()
         metadata.contentType = "image/jpeg"
 
-        _ = try await withCheckedThrowingContinuation { continuation in
-            fileRef.putData(imageData, metadata: metadata) { result, error in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            fileRef.putData(imageData, metadata: metadata) { _, error in
                 if let error {
                     continuation.resume(throwing: error)
                 } else {
-                    continuation.resume(returning: result)
+                    continuation.resume(returning: ())
                 }
             }
         }
 
-        let downloadUrl = try await withCheckedThrowingContinuation { continuation in
+        let downloadUrl: URL = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
             fileRef.downloadURL { url, error in
                 if let error {
                     continuation.resume(throwing: error)

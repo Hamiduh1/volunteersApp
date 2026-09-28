@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import FirebaseCore
 
 enum LiveSessionStatusFilter: String, CaseIterable, Identifiable {
     case all
@@ -140,6 +141,16 @@ final class LiveSessionsViewModel: ObservableObject {
     }
 
     func requestToken(session: LiveSessionRecord, uid: String) async {
+        let channel = (session.agoraChannelName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !channel.isEmpty else {
+            errorMessage = "Session channel is missing."
+            return
+        }
+        if !matchesStatus(session.status, filter: .live) {
+            errorMessage = "RTC tokens are only available for live sessions."
+            return
+        }
+
         let key = sessionKey(session)
         requestingSessionKey = key
         isRequestingToken = true
@@ -151,12 +162,17 @@ final class LiveSessionsViewModel: ObservableObject {
         }
 
         do {
+            let sessionId = (session.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !sessionId.isEmpty else {
+                errorMessage = "Live session id is missing."
+                return
+            }
             let token = try await repository.getRtcToken(
-                channelName: session.agoraChannelName ?? "",
+                sessionId: sessionId,
+                channelName: channel,
                 uid: uid
             )
             tokenPreview = token
-            let channel = session.agoraChannelName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let channelLabel = channel.isEmpty ? "selected session" : channel
             tokenStatusMessage = "Token received for \(channelLabel)."
         } catch {
@@ -200,4 +216,3 @@ final class LiveSessionsViewModel: ObservableObject {
         }
     }
 }
-

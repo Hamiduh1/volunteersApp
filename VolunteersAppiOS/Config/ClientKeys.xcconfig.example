@@ -1,0 +1,7 @@
+// Copy this file to `ClientKeys.xcconfig` in the same folder and fill in values.
+// `ClientKeys.xcconfig` is listed in the repo `.gitignore` so secrets stay off the remote.
+
+MAPS_API_KEY = YOUR_GOOGLE_MAPS_OR_PLATFORM_KEY
+GEMINI_API_KEY = YOUR_GEMINI_API_KEY
+AGORA_APP_ID = YOUR_AGORA_PUBLIC_APP_ID
+STRIPE_PUBLISHABLE_KEY = YOUR_STRIPE_PUBLISHABLE_KEY

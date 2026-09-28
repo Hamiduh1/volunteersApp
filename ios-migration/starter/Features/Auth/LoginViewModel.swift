@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import FirebaseAuth
 import FirebaseFirestore
 
@@ -12,65 +13,25 @@ struct LoginRoleOption: Identifiable, Equatable {
 final class LoginViewModel: ObservableObject {
     @Published var email = ""
     @Published var password = ""
-    @Published var selectedRole = "volunteer"
-    @Published var showStaffRoles = false
 
     @Published var isLoading = false
     @Published var isResendingVerification = false
+    @Published var isRequestingPhoneOtp = false
+    @Published var isVerifyingPhoneOtp = false
     @Published var resendCooldownSeconds = 0
+    @Published var phoneOtpCooldownSeconds = 0
+    @Published var maskedPhoneForOtp: String?
     @Published var errorMessage: String?
     @Published var infoMessage: String?
 
-    let primaryRoleOptions: [LoginRoleOption] = [
-        LoginRoleOption(id: "volunteer", label: "Volunteer", value: "volunteer"),
-        LoginRoleOption(id: "organizer", label: "Organizer", value: "organizer"),
-        LoginRoleOption(id: "employer", label: "Employer", value: "employer")
-    ]
-    let staffRoleOptions: [LoginRoleOption] = [
-        LoginRoleOption(id: "admin", label: "Admin", value: "admin"),
-        LoginRoleOption(id: "associate", label: "Associate", value: "associate")
-    ]
-
-    var activeRoleOptions: [LoginRoleOption] {
-        showStaffRoles ? staffRoleOptions : primaryRoleOptions
-    }
-
     private let db = Firestore.firestore()
     private let verificationCooldownSeconds = 120
-    private let rolePreferenceKey = "auth_preferences_last_selected_role"
-    private lazy var staffRoleValues: Set<String> = Set(staffRoleOptions.map(\.value))
     private var resendCooldownTask: Task<Void, Never>?
-
-    init() {
-        if let saved = UserDefaults.standard.string(forKey: rolePreferenceKey),
-           primaryRoleOptions.contains(where: { $0.value == saved }) || staffRoleOptions.contains(where: { $0.value == saved }) {
-            selectedRole = saved
-            showStaffRoles = staffRoleValues.contains(saved)
-        }
-    }
+    private var phoneOtpCooldownTask: Task<Void, Never>?
 
     deinit {
         resendCooldownTask?.cancel()
-    }
-
-    func roleLabel(for roleValue: String) -> String {
-        (primaryRoleOptions + staffRoleOptions).first(where: { $0.value == roleValue })?.label ?? "Volunteer"
-    }
-
-    func setSelectedRole(_ roleValue: String) {
-        selectedRole = roleValue
-        UserDefaults.standard.set(roleValue, forKey: rolePreferenceKey)
-    }
-
-    func toggleRoleGroup() {
-        showStaffRoles.toggle()
-        if showStaffRoles {
-            if !staffRoleValues.contains(selectedRole) {
-                setSelectedRole(staffRoleOptions.first?.value ?? "admin")
-            }
-        } else if staffRoleValues.contains(selectedRole) {
-            setSelectedRole(primaryRoleOptions.first?.value ?? "volunteer")
-        }
+        phoneOtpCooldownTask?.cancel()
     }
 
     func signIn() async {
@@ -96,75 +57,41 @@ final class LoginViewModel: ObservableObject {
         do {
             let user = try await AuthService.shared.signIn(email: cleanEmail, password: password)
             try await user.reload()
-
-            if !user.isEmailVerified {
-                try? AuthService.shared.signOut()
-                throw NSError(
-                    domain: "LoginViewModel",
-                    code: 1001,
-                    userInfo: [
-                        NSLocalizedDescriptionKey:
-                            "Your email is not verified. Tap 'Resend verification email', then enter the latest 6-digit code."
-                    ]
-                )
-            }
-
-            var userDoc = try await db.collection("users").document(user.uid).getDocument()
-            if !userDoc.exists {
-                try? AuthService.shared.signOut()
-                throw NSError(
-                    domain: "LoginViewModel",
-                    code: 1002,
-                    userInfo: [NSLocalizedDescriptionKey: "User profile not found in database."]
-                )
-            }
-
-            var firestoreUserType = try await resolveUserType(userId: user.uid, userDoc: userDoc)
-            let normalizedSelectedRole = normalizeRoleForLogin(selectedRole)
-            var normalizedFirestoreRole = normalizeRoleForLogin(firestoreUserType)
-
-            if normalizedSelectedRole == "admin", normalizedFirestoreRole != normalizedSelectedRole {
-                do {
-                    let response = try await FunctionsService.shared.callMap(function: .bootstrapOwnerSelf)
-                    if (response["success"] as? Bool) == true {
-                        userDoc = try await db.collection("users").document(user.uid).getDocument()
-                        firestoreUserType = try await resolveUserType(userId: user.uid, userDoc: userDoc)
-                        normalizedFirestoreRole = normalizeRoleForLogin(firestoreUserType)
-                    }
-                } catch {
-                    // If bootstrap fails, continue with normal role mismatch handling.
-                }
-                userDoc = try await db.collection("users").document(user.uid).getDocument()
-            }
-
-            if normalizedFirestoreRole != normalizedSelectedRole {
-                try? AuthService.shared.signOut()
-                throw NSError(
-                    domain: "LoginViewModel",
-                    code: 1003,
-                    userInfo: [NSLocalizedDescriptionKey: "Role mismatch. You are registered as \(firestoreUserType)."]
-                )
-            }
-
-            if normalizedFirestoreRole == "admin" || normalizedFirestoreRole == "associate" {
-                let staffStatus = (userDoc.get("staffOnboardingStatus") as? String)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .uppercased() ?? "ACTIVE"
-                if staffStatus != "ACTIVE" {
+            do {
+                let userDoc = try await db.collection("users").document(user.uid).getDocument()
+                if !userDoc.exists {
                     try? AuthService.shared.signOut()
                     throw NSError(
                         domain: "LoginViewModel",
-                        code: 1004,
-                        userInfo: [NSLocalizedDescriptionKey: "Your staff account is pending approval. Contact an admin to activate access."]
+                        code: 1002,
+                        userInfo: [NSLocalizedDescriptionKey: "User profile not found in database."]
                     )
                 }
+                let phoneVerified = isPhoneVerified(userDoc: userDoc)
+                if !user.isEmailVerified && !phoneVerified {
+                    infoMessage = "Verification required. Opening the verification screen..."
+                    return
+                }
+                if user.isEmailVerified {
+                    try? await db.collection("users").document(user.uid).setData(
+                        ["emailVerified": true],
+                        merge: true
+                    )
+                }
+
+                let resolvedRole = await resolveStoredRole(userId: user.uid, userDoc: userDoc)
+                if resolvedRole == .employer {
+                    try await ensureEmployerProfile(for: user, userDoc: userDoc)
+                }
+            } catch {
+                if isPermissionDeniedError(error) {
+                    infoMessage = "Signed in. Opening your dashboard..."
+                    return
+                }
+                throw error
             }
 
-            if normalizedSelectedRole == "employer" {
-                try await ensureEmployerProfile(for: user, userDoc: userDoc)
-            }
-
-            infoMessage = nil
+            infoMessage = "Signed in. Opening your dashboard..."
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }
@@ -189,26 +116,137 @@ final class LoginViewModel: ObservableObject {
         defer { isResendingVerification = false }
 
         do {
-            let user = try await AuthService.shared.signIn(email: cleanEmail, password: cleanPassword)
-            try await user.reload()
-
-            if user.isEmailVerified {
-                try? AuthService.shared.signOut()
-                infoMessage = "Your email is already verified. Log in now."
-                return
+            let cooldown = try await performTransientVerificationSession(
+                email: cleanEmail,
+                password: cleanPassword
+            ) { user in
+                try await user.reload()
+                let userDoc = try await db.collection("users").document(user.uid).getDocument()
+                if user.isEmailVerified || isPhoneVerified(userDoc: userDoc) {
+                    throw NSError(
+                        domain: "LoginViewModel",
+                        code: 1007,
+                        userInfo: [NSLocalizedDescriptionKey: "Your account is already verified. Log in now."]
+                    )
+                }
+                return try await AuthService.shared.requestEmailVerificationCode()
             }
-
-            let cooldown = try await AuthService.shared.requestEmailVerificationCode()
-            try? AuthService.shared.signOut()
             startResendCooldown(cooldown)
             infoMessage = "Verification email sent. Enter the latest 6-digit code from your email."
         } catch {
-            try? AuthService.shared.signOut()
             if let cooldown = extractCooldownSeconds(from: error), cooldown > 0 {
                 startResendCooldown(cooldown)
             }
             errorMessage = AppErrorMapper.message(from: error)
         }
+    }
+
+    func requestPhoneVerificationOtp() async {
+        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cleanPassword = password.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !cleanEmail.isEmpty, !cleanPassword.isEmpty else {
+            errorMessage = "Enter your email and password first, then request phone OTP."
+            return
+        }
+        guard phoneOtpCooldownSeconds == 0 else {
+            infoMessage = "Please wait \(phoneOtpCooldownSeconds)s before requesting another SMS code."
+            return
+        }
+
+        isRequestingPhoneOtp = true
+        errorMessage = nil
+        infoMessage = nil
+        defer { isRequestingPhoneOtp = false }
+
+        do {
+            let (cooldown, maskedPhone) = try await performTransientVerificationSession(
+                email: cleanEmail,
+                password: cleanPassword
+            ) { user in
+                let phoneNumber = try await loadPhoneForVerification(userId: user.uid)
+                let response = try await FunctionsService.shared.callMap(
+                    function: .requestMobileMoneyPhoneOtp,
+                    data: ["phoneNumber": phoneNumber],
+                    requiresAppCheck: true
+                )
+                let data = (response["data"] as? [String: Any]) ?? response
+                let cooldown = (data["cooldownSeconds"] as? NSNumber)?.intValue ?? 60
+                let candidateMask = (data["maskedPhone"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let maskedPhone: String
+                if let candidateMask, !candidateMask.isEmpty {
+                    maskedPhone = candidateMask
+                } else {
+                    maskedPhone = maskPhoneForDisplay(phoneNumber)
+                }
+                return (cooldown, maskedPhone)
+            }
+            maskedPhoneForOtp = maskedPhone
+            startPhoneOtpCooldown(cooldown)
+            infoMessage = "SMS code sent to \(maskedPhone)."
+        } catch {
+            if let cooldown = extractCooldownSeconds(from: error), cooldown > 0 {
+                startPhoneOtpCooldown(cooldown)
+            }
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    func verifyPhoneVerificationOtp(code: String) async {
+        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cleanPassword = password.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !cleanEmail.isEmpty, !cleanPassword.isEmpty else {
+            errorMessage = "Enter your email and password first, then verify the SMS code."
+            return
+        }
+        guard cleanCode.range(of: #"^\d{6}$"#, options: .regularExpression) != nil else {
+            errorMessage = "Phone OTP code must be exactly 6 digits."
+            return
+        }
+
+        isVerifyingPhoneOtp = true
+        errorMessage = nil
+        infoMessage = nil
+        defer { isVerifyingPhoneOtp = false }
+
+        do {
+            let maskedPhone = try await performTransientVerificationSession(
+                email: cleanEmail,
+                password: cleanPassword
+            ) { user in
+                let phoneNumber = try await loadPhoneForVerification(userId: user.uid)
+                _ = try await FunctionsService.shared.callMap(
+                    function: .verifyMobileMoneyPhoneOtp,
+                    data: [
+                        "phoneNumber": phoneNumber,
+                        "code": cleanCode
+                    ],
+                    requiresAppCheck: true
+                )
+                return maskPhoneForDisplay(phoneNumber)
+            }
+            maskedPhoneForOtp = maskedPhone
+            infoMessage = "Phone verified successfully. You can log in now."
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    private func performTransientVerificationSession<T>(
+        email: String,
+        password: String,
+        operation: (User) async throws -> T
+    ) async throws -> T {
+        AuthSessionTransitionCoordinator.shared.suppressSessionRouting = true
+        defer {
+            AuthSessionTransitionCoordinator.shared.suppressSessionRouting = false
+            try? AuthService.shared.signOut()
+        }
+        let user = try await AuthService.shared.signIn(email: email, password: password)
+        return try await operation(user)
     }
 
     private func startResendCooldown(_ seconds: Int) {
@@ -231,43 +269,106 @@ final class LoginViewModel: ObservableObject {
         }
     }
 
-    private func resolveUserType(userId: String, userDoc: DocumentSnapshot) async throws -> String {
-        let existing = [
-            userDoc.get("userType") as? String,
-            userDoc.get("role") as? String,
-            userDoc.get("userRole") as? String
+    private func startPhoneOtpCooldown(_ seconds: Int) {
+        let safeSeconds = max(0, seconds)
+        phoneOtpCooldownTask?.cancel()
+        phoneOtpCooldownSeconds = safeSeconds
+        guard safeSeconds > 0 else { return }
+
+        phoneOtpCooldownTask = Task { [weak self] in
+            guard let self else { return }
+            var remaining = safeSeconds
+            while remaining > 0 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { return }
+                remaining -= 1
+                await MainActor.run {
+                    self.phoneOtpCooldownSeconds = remaining
+                }
+            }
+        }
+    }
+
+    private func loadPhoneForVerification(userId: String) async throws -> String {
+        let userDoc = try await db.collection("users").document(userId).getDocument()
+        let rawPhone = [
+            userDoc.get("phoneNumber") as? String,
+            userDoc.get("phone") as? String,
+            userDoc.get("mobile") as? String
         ]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-            .first { !$0.isEmpty }
-        if let existing {
-            return existing
-        }
-
-        let employerDoc = try await db.collection("employers").document(userId).getDocument()
-        let organizerDoc = try await db.collection("organizers").document(userId).getDocument()
-        let employerExists = employerDoc.exists
-        let organizerExists = organizerDoc.exists
-
-        let inferredType: String
-        if employerExists {
-            inferredType = "employer"
-        } else if organizerExists {
-            inferredType = "organizer"
-        } else {
-            inferredType = "volunteer"
-        }
-
-        try? await db.collection("users")
-            .document(userId)
-            .setData(
-                [
-                    "userType": inferredType,
-                    "role": inferredType
-                ],
-                merge: true
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty } ?? ""
+        guard let normalized = AuthPhoneNumber.normalizeForStorage(rawPhone) else {
+            throw NSError(
+                domain: "LoginViewModel",
+                code: 1005,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "No valid international phone number was found on your account. Use email verification instead."
+                ]
             )
+        }
+        return normalized
+    }
 
-        return inferredType
+    private func maskPhoneForDisplay(_ phone: String) -> String {
+        AuthPhoneNumber.mask(phone)
+    }
+
+    private func isPhoneVerified(userDoc: DocumentSnapshot) -> Bool {
+        if (userDoc.get("phoneVerified") as? Bool) == true { return true }
+        if (userDoc.get("phoneVerifiedAt") as? Timestamp) != nil { return true }
+        if (userDoc.get("mobileMoneyPhoneOtpVerifiedAt") as? Timestamp) != nil { return true }
+        return false
+    }
+
+    private func resolveStoredRole(userId: String, userDoc: DocumentSnapshot) async -> AppUserRole {
+        let organizerDoc = try? await db.collection("organizers").document(userId).getDocument()
+        let employerDoc = try? await db.collection("employers").document(userId).getDocument()
+        let hasOrganizerProfile = organizerDoc?.exists == true
+        let hasEmployerProfile = employerDoc?.exists == true
+
+        let orderedCandidates: [String?] = [
+            userDoc.get("userRole") as? String,
+            userDoc.get("role") as? String,
+            userDoc.get("userType") as? String,
+            userDoc.get("accountType") as? String,
+            userDoc.get("profileType") as? String
+        ]
+
+        for candidate in orderedCandidates {
+            let parsed = AppUserRole(rawRole: candidate)
+            if parsed != .unknown {
+                return reconcileResolvedRole(
+                    parsed,
+                    hasOrganizerProfile: hasOrganizerProfile,
+                    hasEmployerProfile: hasEmployerProfile
+                )
+            }
+        }
+
+        if hasOrganizerProfile { return .organizer }
+        if hasEmployerProfile { return .employer }
+        return .volunteer
+    }
+
+    private func reconcileResolvedRole(
+        _ current: AppUserRole,
+        hasOrganizerProfile: Bool,
+        hasEmployerProfile: Bool
+    ) -> AppUserRole {
+        switch current {
+        case .owner, .admin, .associate, .support, .supportAssociate:
+            return current
+        case .organizer:
+            return .organizer
+        case .employer:
+            return .employer
+        case .volunteer, .user, .agent, .unknown:
+            if hasOrganizerProfile { return .organizer }
+            if hasEmployerProfile { return .employer }
+            return .volunteer
+        }
     }
 
     private func ensureEmployerProfile(for user: User, userDoc: DocumentSnapshot) async throws {
@@ -294,18 +395,9 @@ final class LoginViewModel: ObservableObject {
         )
     }
 
-    private func normalizeRoleForLogin(_ roleValue: String?) -> String? {
-        guard let role = roleValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !role.isEmpty else {
-            return nil
-        }
-        switch role {
-        case "owner", "admin":
-            return "admin"
-        case "associate", "support", "support_associate":
-            return "associate"
-        default:
-            return role
-        }
+    private func isPermissionDeniedError(_ error: Error) -> Bool {
+        let message = (error as NSError).localizedDescription.lowercased()
+        return message.contains("permission_denied") || message.contains("insufficient permissions")
     }
 
     private func extractCooldownSeconds(from error: Error) -> Int? {

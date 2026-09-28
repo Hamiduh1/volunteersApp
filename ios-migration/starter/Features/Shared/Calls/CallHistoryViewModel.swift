@@ -39,9 +39,9 @@ final class CallHistoryViewModel: ObservableObject {
         case .all:
             byType = callLogs
         case .audio:
-            byType = callLogs.filter { ($0.type ?? "").lowercased() != "video" }
+            byType = callLogs.filter { (($0.type ?? $0.callType ?? "").lowercased() != "video") }
         case .video:
-            byType = callLogs.filter { ($0.type ?? "").lowercased() == "video" }
+            byType = callLogs.filter { (($0.type ?? $0.callType ?? "").lowercased() == "video") }
         case .missed:
             byType = callLogs.filter { ($0.status ?? "").lowercased() == "missed" }
         }
@@ -63,8 +63,9 @@ final class CallHistoryViewModel: ObservableObject {
         return byDirection.filter { call in
             (call.peerName ?? "").lowercased().contains(cleanQuery)
                 || (call.peerUid ?? "").lowercased().contains(cleanQuery)
+                || (call.groupName ?? "").lowercased().contains(cleanQuery)
                 || (call.status ?? "").lowercased().contains(cleanQuery)
-                || (call.type ?? "").lowercased().contains(cleanQuery)
+                || (call.type ?? call.callType ?? "").lowercased().contains(cleanQuery)
         }
     }
 
@@ -88,4 +89,3 @@ final class CallHistoryViewModel: ObservableObject {
         }
     }
 }
-

@@ -19,12 +19,18 @@ enum InvitationStatusFilter: String, CaseIterable, Identifiable {
 final class ConversationsListViewModel: ObservableObject {
     @Published private(set) var conversations: [ChatConversationRecord] = []
     @Published private(set) var invitations: [UserInvitationRecord] = []
+    @Published private(set) var groupContacts: [DirectoryUserRecord] = []
     @Published private(set) var updatingInvitationIds: Set<String> = []
     @Published private(set) var initiatingCallKeys: Set<String> = []
+    @Published var selectedGroupMemberIds: Set<String> = []
+    @Published var groupNameDraft: String = ""
+    @Published var groupMessageDraft: String = ""
     @Published var query = ""
     @Published var invitationFilter: InvitationStatusFilter = .pending
     @Published var statusMessage: String?
     @Published var routeToConversation: ConversationRoute?
+    @Published var isCreatingGroup = false
+    @Published var isLoadingGroupContacts = false
     @Published var isLoading = false
     @Published var errorMessage: String?
 
@@ -37,6 +43,7 @@ final class ConversationsListViewModel: ObservableObject {
             (conversation.lastMessage ?? "").lowercased().contains(cleanQuery)
                 || (conversation.lastMessageText ?? "").lowercased().contains(cleanQuery)
                 || (conversation.id ?? "").lowercased().contains(cleanQuery)
+                || (conversation.groupName ?? "").lowercased().contains(cleanQuery)
                 || (conversation.otherParticipantName ?? "").lowercased().contains(cleanQuery)
                 || (conversation.otherParticipantId ?? "").lowercased().contains(cleanQuery)
         }
@@ -65,6 +72,15 @@ final class ConversationsListViewModel: ObservableObject {
         invitations.filter { normalizedStatus($0.status) == InvitationStatusFilter.pending.rawValue }.count
     }
 
+    var selectedGroupMembers: [DirectoryUserRecord] {
+        groupContacts.filter { selectedGroupMemberIds.contains($0.uid) }
+    }
+
+    var canCreateGroup: Bool {
+        let cleanName = groupNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !cleanName.isEmpty && selectedGroupMemberIds.count >= 1 && !isCreatingGroup
+    }
+
     func refresh(user: AppSessionUser) async {
         isLoading = true
         errorMessage = nil
@@ -77,6 +93,55 @@ final class ConversationsListViewModel: ObservableObject {
             conversations = try await conv
             invitations = try await invites
             statusMessage = "Loaded \(conversations.count) conversations and \(pendingInvitationCount) pending invitations."
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    func refreshGroupContacts(user: AppSessionUser) async {
+        if isLoadingGroupContacts { return }
+        isLoadingGroupContacts = true
+        defer { isLoadingGroupContacts = false }
+
+        do {
+            groupContacts = try await repository.fetchDirectoryUsers(currentUid: user.uid)
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    func toggleGroupMember(_ uid: String) {
+        let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUid.isEmpty else { return }
+        if selectedGroupMemberIds.contains(cleanUid) {
+            selectedGroupMemberIds.remove(cleanUid)
+        } else {
+            selectedGroupMemberIds.insert(cleanUid)
+        }
+    }
+
+    func resetCreateGroupDraft() {
+        groupNameDraft = ""
+        groupMessageDraft = ""
+        selectedGroupMemberIds.removeAll()
+    }
+
+    func createGroup(user: AppSessionUser) async {
+        guard canCreateGroup else { return }
+        isCreatingGroup = true
+        defer { isCreatingGroup = false }
+
+        do {
+            let conversationId = try await repository.createGroupConversation(
+                creator: user,
+                groupName: groupNameDraft,
+                memberIds: Array(selectedGroupMemberIds),
+                initialMessage: groupMessageDraft
+            )
+            statusMessage = "Group chat created."
+            resetCreateGroupDraft()
+            routeToConversation = ConversationRoute(id: conversationId)
+            await refresh(user: user)
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }
@@ -134,30 +199,19 @@ final class ConversationsListViewModel: ObservableObject {
             return
         }
 
-        let otherUid = resolveOtherParticipantId(conversation: conversation, currentUid: user.uid)
-        guard let otherUid, !otherUid.isEmpty else {
-            errorMessage = "Unable to resolve the other participant for this conversation."
-            return
-        }
-
         let key = "\(conversationId):\(isVideo ? "video" : "audio")"
         guard !initiatingCallKeys.contains(key) else { return }
         initiatingCallKeys.insert(key)
         defer { initiatingCallKeys.remove(key) }
 
         do {
-            try await repository.initiateCall(
-                conversationId: conversationId,
-                callerUid: user.uid,
-                receiverUid: otherUid,
-                callType: isVideo ? "video" : "audio"
-            )
+            try await repository.initiateCall(conversation: conversation, callerUid: user.uid, callType: isVideo ? "video" : "audio")
             statusMessage = isVideo
                 ? "Video call started. Waiting for the recipient."
                 : "Voice call started. Waiting for the recipient."
             await refresh(user: user)
         } catch {
-            errorMessage = AppErrorMapper.message(from: error)
+            errorMessage = friendlyCallError(AppErrorMapper.message(from: error))
         }
     }
 
@@ -169,7 +223,7 @@ final class ConversationsListViewModel: ObservableObject {
     ) async {
         let cleanConversationId = conversationId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let cleanPeerUid = peerUid?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !cleanConversationId.isEmpty, !cleanPeerUid.isEmpty else {
+        guard !cleanConversationId.isEmpty else {
             errorMessage = "This call record cannot be redialed because chat metadata is missing."
             return
         }
@@ -180,15 +234,60 @@ final class ConversationsListViewModel: ObservableObject {
         defer { initiatingCallKeys.remove(key) }
 
         do {
-            try await repository.initiateCall(
-                conversationId: cleanConversationId,
-                callerUid: user.uid,
-                receiverUid: cleanPeerUid,
-                callType: isVideo ? "video" : "audio"
-            )
+            if let conversation = try await repository.fetchConversation(conversationId: cleanConversationId, currentUid: user.uid) {
+                try await repository.initiateCall(
+                    conversation: conversation,
+                    callerUid: user.uid,
+                    callType: isVideo ? "video" : "audio"
+                )
+            } else {
+                guard !cleanPeerUid.isEmpty else {
+                    errorMessage = "This call record cannot be redialed because participant data is missing."
+                    return
+                }
+                try await repository.initiateCall(
+                    conversationId: cleanConversationId,
+                    callerUid: user.uid,
+                    receiverUid: cleanPeerUid,
+                    callType: isVideo ? "video" : "audio"
+                )
+            }
             statusMessage = isVideo
                 ? "Video redial started."
                 : "Voice redial started."
+        } catch {
+            errorMessage = friendlyCallError(AppErrorMapper.message(from: error))
+        }
+    }
+
+    private func friendlyCallError(_ raw: String) -> String {
+        if raw == "This user is not available for calls." {
+            return "Call couldn’t start. The recipient may not be available right now."
+        }
+        if raw == "Unblock this user before calling." {
+            return "Unblock this user before placing a call."
+        }
+        if raw == "You cannot call yourself." {
+            return "You can’t call yourself."
+        }
+        if raw == "You no longer have access to this conversation."
+            || raw == "You left this conversation." {
+            return "Call couldn’t start because you no longer have access to this chat."
+        }
+        return raw
+    }
+
+    func leaveGroup(conversation: ChatConversationRecord, user: AppSessionUser) async {
+        let conversationId = conversation.id?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !conversationId.isEmpty else {
+            errorMessage = "Conversation id is missing."
+            return
+        }
+
+        do {
+            try await repository.leaveGroupConversation(conversationId: conversationId, userId: user.uid)
+            statusMessage = "You left the group."
+            await refresh(user: user)
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }
@@ -201,22 +300,9 @@ final class ConversationsListViewModel: ObservableObject {
         return initiatingCallKeys.contains(key)
     }
 
-    private func resolveOtherParticipantId(
-        conversation: ChatConversationRecord,
-        currentUid: String
-    ) -> String? {
-        let explicit = conversation.otherParticipantId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !explicit.isEmpty, explicit != currentUid {
-            return explicit
-        }
-        let participants = conversation.participants ?? []
-        return participants.first { $0 != currentUid && !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    }
-
     private func normalizedStatus(_ rawStatus: String?) -> String {
         (rawStatus ?? "pending")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
     }
 }
-

@@ -1,0 +1,489 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		AC706D52026F4F4A00778DB0 /* FirebaseAuth in Frameworks */ = {isa = PBXBuildFile; productRef = AC706D4C2F67496D00778DB0 /* FirebaseAuth */; };
+		AC706D52036F4F4A00778DB0 /* FirebaseFirestore in Frameworks */ = {isa = PBXBuildFile; productRef = AC706D4D2F67496D00778DB0 /* FirebaseFirestore */; };
+		AC706D52056F4F4A00778DB0 /* FirebaseStorage in Frameworks */ = {isa = PBXBuildFile; productRef = AC706D4F2F67496D00778DB0 /* FirebaseStorage */; };
+		AC706D52066F4F4A00778DB0 /* FirebaseFunctions in Frameworks */ = {isa = PBXBuildFile; productRef = AC706D502F67496D00778DB0 /* FirebaseFunctions */; };
+		AC706D52076F4F4A00778DB0 /* FirebaseMessaging in Frameworks */ = {isa = PBXBuildFile; productRef = AC706D512F67496D00778DB0 /* FirebaseMessaging */; };
+		AC706D52086F4F4A00778DB0 /* FirebaseAppCheck in Frameworks */ = {isa = PBXBuildFile; productRef = AC706D532F67496D00778DB0 /* FirebaseAppCheck */; };
+		ACBE10012F70000100778DB0 /* RtcBasic in Frameworks */ = {isa = PBXBuildFile; productRef = ACBE10032F70000100778DB0 /* RtcBasic */; };
+		ACD0F0012FA0000100778DB0 /* StripePayments in Frameworks */ = {isa = PBXBuildFile; productRef = ACD0F0022FA0000100778DB0 /* StripePayments */; };
+		ACD0F0052FA0000100778DB0 /* StripeFinancialConnections in Frameworks */ = {isa = PBXBuildFile; productRef = ACD0F0042FA0000100778DB0 /* StripeFinancialConnections */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		AC706D3D2F67496900778DB0 /* VolunteersAppiOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VolunteersAppiOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		ACD0F0102FA0000200778DB0 /* VolunteersAppiOS.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = VolunteersAppiOS.xcconfig; path = VolunteersAppiOS/Config/VolunteersAppiOS.xcconfig; sourceTree = "<group>"; };
+		ACD0F0202FA0000300778DB0 /* StripeClientInfo.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = StripeClientInfo.plist; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		AC706D3F2F67496900778DB0 /* VolunteersAppiOS */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = VolunteersAppiOS;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		AC706D3A2F67496900778DB0 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				ACBE10012F70000100778DB0 /* RtcBasic in Frameworks */,
+				ACD0F0052FA0000100778DB0 /* StripeFinancialConnections in Frameworks */,
+				ACD0F0012FA0000100778DB0 /* StripePayments in Frameworks */,
+				AC706D52026F4F4A00778DB0 /* FirebaseAuth in Frameworks */,
+				AC706D52086F4F4A00778DB0 /* FirebaseAppCheck in Frameworks */,
+				AC706D52036F4F4A00778DB0 /* FirebaseFirestore in Frameworks */,
+				AC706D52056F4F4A00778DB0 /* FirebaseStorage in Frameworks */,
+				AC706D52066F4F4A00778DB0 /* FirebaseFunctions in Frameworks */,
+				AC706D52076F4F4A00778DB0 /* FirebaseMessaging in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		AC706D342F67496900778DB0 = {
+			isa = PBXGroup;
+			children = (
+				ACD0F0102FA0000200778DB0 /* VolunteersAppiOS.xcconfig */,
+				ACD0F0202FA0000300778DB0 /* StripeClientInfo.plist */,
+				AC706D3F2F67496900778DB0 /* VolunteersAppiOS */,
+				AC706D3E2F67496900778DB0 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		AC706D3E2F67496900778DB0 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				AC706D3D2F67496900778DB0 /* VolunteersAppiOS.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		AC706D3C2F67496900778DB0 /* VolunteersAppiOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AC706D482F67496C00778DB0 /* Build configuration list for PBXNativeTarget "VolunteersAppiOS" */;
+			buildPhases = (
+				AC706D392F67496900778DB0 /* Sources */,
+				AC706D3A2F67496900778DB0 /* Frameworks */,
+				AC706D3B2F67496900778DB0 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				AC706D3F2F67496900778DB0 /* VolunteersAppiOS */,
+			);
+			name = VolunteersAppiOS;
+			packageProductDependencies = (
+				ACBE10032F70000100778DB0 /* RtcBasic */,
+				ACD0F0042FA0000100778DB0 /* StripeFinancialConnections */,
+				ACD0F0022FA0000100778DB0 /* StripePayments */,
+				AC706D4C2F67496D00778DB0 /* FirebaseAuth */,
+				AC706D4D2F67496D00778DB0 /* FirebaseFirestore */,
+				AC706D4F2F67496D00778DB0 /* FirebaseStorage */,
+				AC706D502F67496D00778DB0 /* FirebaseFunctions */,
+				AC706D512F67496D00778DB0 /* FirebaseMessaging */,
+				AC706D532F67496D00778DB0 /* FirebaseAppCheck */,
+			);
+			productName = VolunteersAppiOS;
+			productReference = AC706D3D2F67496900778DB0 /* VolunteersAppiOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		AC706D352F67496900778DB0 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2630;
+				LastUpgradeCheck = 2630;
+				TargetAttributes = {
+					AC706D3C2F67496900778DB0 = {
+						CreatedOnToolsVersion = 26.3;
+					};
+				};
+			};
+			buildConfigurationList = AC706D382F67496900778DB0 /* Build configuration list for PBXProject "VolunteersAppiOS" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = AC706D342F67496900778DB0;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				ACBE10022F70000100778DB0 /* XCRemoteSwiftPackageReference "AgoraRtcEngine_iOS" */,
+				AC706D4B2F67496D00778DB0 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */,
+				ACD0F0032FA0000100778DB0 /* XCRemoteSwiftPackageReference "stripe-ios" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = AC706D3E2F67496900778DB0 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				AC706D3C2F67496900778DB0 /* VolunteersAppiOS */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		AC706D3B2F67496900778DB0 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		AC706D392F67496900778DB0 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		AC706D462F67496C00778DB0 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		AC706D472F67496C00778DB0 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		AC706D492F67496C00778DB0 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = ACD0F0102FA0000200778DB0 /* VolunteersAppiOS.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = VolunteersAppiOS/VolunteersAppiOS.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 6627V9L46V;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = StripeClientInfo.plist;
+				INFOPLIST_KEY_AGORA_APP_ID = "$(AGORA_APP_ID)";
+				INFOPLIST_KEY_CFBundleDisplayName = "Volunteers App";
+				INFOPLIST_KEY_CFBundleURLTypes = "{\n    CFBundleTypeRole = Editor;\n    CFBundleURLName = \"com.softsolutionstechnologies.volunteersapp.ios\";\n    CFBundleURLSchemes =     (\n        volunteersapp\n    );\n}";
+				INFOPLIST_KEY_GEMINI_API_KEY = "$(GEMINI_API_KEY)";
+				INFOPLIST_KEY_GMSApiKey = "$(MAPS_API_KEY)";
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
+				INFOPLIST_KEY_MAPS_API_KEY = "$(MAPS_API_KEY)";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Volunteers App uses your camera for live sessions and shared profile or community media.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Volunteers App uses Face ID to quickly and securely unlock your wallet.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Volunteers App uses your location to show nearby community listings and local activity.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Volunteers App uses your microphone for voice messages and live audio or video sessions.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Volunteers App lets you attach photos and videos in Social Inbox chats and community posts.";
+				INFOPLIST_KEY_STRIPE_PUBLISHABLE_KEY = "$(STRIPE_PUBLISHABLE_KEY)";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchStoryboardName = LaunchScreen;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_stripe_publishable_key = "$(STRIPE_PUBLISHABLE_KEY)";
+				INFOPLIST_MERGE_FILE = VolunteersAppiOS/Config/BackgroundModes.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.softsolutionstechnologies.volunteersapp.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		AC706D4A2F67496C00778DB0 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = ACD0F0102FA0000200778DB0 /* VolunteersAppiOS.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = "VolunteersAppiOS/VolunteersAppiOS-Release.entitlements";
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 6627V9L46V;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = StripeClientInfo.plist;
+				INFOPLIST_KEY_AGORA_APP_ID = "$(AGORA_APP_ID)";
+				INFOPLIST_KEY_CFBundleDisplayName = "Volunteers App";
+				INFOPLIST_KEY_CFBundleURLTypes = "{\n    CFBundleTypeRole = Editor;\n    CFBundleURLName = \"com.softsolutionstechnologies.volunteersapp.ios\";\n    CFBundleURLSchemes =     (\n        volunteersapp\n    );\n}";
+				INFOPLIST_KEY_GEMINI_API_KEY = "$(GEMINI_API_KEY)";
+				INFOPLIST_KEY_GMSApiKey = "$(MAPS_API_KEY)";
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
+				INFOPLIST_KEY_MAPS_API_KEY = "$(MAPS_API_KEY)";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Volunteers App uses your camera for live sessions and shared profile or community media.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Volunteers App uses Face ID to quickly and securely unlock your wallet.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Volunteers App uses your location to show nearby community listings and local activity.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Volunteers App uses your microphone for voice messages and live audio or video sessions.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Volunteers App lets you attach photos and videos in Social Inbox chats and community posts.";
+				INFOPLIST_KEY_STRIPE_PUBLISHABLE_KEY = "$(STRIPE_PUBLISHABLE_KEY)";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchStoryboardName = LaunchScreen;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_stripe_publishable_key = "$(STRIPE_PUBLISHABLE_KEY)";
+				INFOPLIST_MERGE_FILE = VolunteersAppiOS/Config/BackgroundModes.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.softsolutionstechnologies.volunteersapp.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		AC706D382F67496900778DB0 /* Build configuration list for PBXProject "VolunteersAppiOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AC706D462F67496C00778DB0 /* Debug */,
+				AC706D472F67496C00778DB0 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AC706D482F67496C00778DB0 /* Build configuration list for PBXNativeTarget "VolunteersAppiOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AC706D492F67496C00778DB0 /* Debug */,
+				AC706D4A2F67496C00778DB0 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		AC706D4B2F67496D00778DB0 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/firebase/firebase-ios-sdk";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 11.0.0;
+			};
+		};
+		ACBE10022F70000100778DB0 /* XCRemoteSwiftPackageReference "AgoraRtcEngine_iOS" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/AgoraIO/AgoraRtcEngine_iOS";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 4.5.0;
+			};
+		};
+		ACD0F0032FA0000100778DB0 /* XCRemoteSwiftPackageReference "stripe-ios" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/stripe/stripe-ios";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 24.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		AC706D4C2F67496D00778DB0 /* FirebaseAuth */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC706D4B2F67496D00778DB0 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseAuth;
+		};
+		AC706D4D2F67496D00778DB0 /* FirebaseFirestore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC706D4B2F67496D00778DB0 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseFirestore;
+		};
+		AC706D4F2F67496D00778DB0 /* FirebaseStorage */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC706D4B2F67496D00778DB0 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseStorage;
+		};
+		AC706D502F67496D00778DB0 /* FirebaseFunctions */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC706D4B2F67496D00778DB0 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseFunctions;
+		};
+		AC706D512F67496D00778DB0 /* FirebaseMessaging */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC706D4B2F67496D00778DB0 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseMessaging;
+		};
+		AC706D532F67496D00778DB0 /* FirebaseAppCheck */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC706D4B2F67496D00778DB0 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseAppCheck;
+		};
+		ACBE10032F70000100778DB0 /* RtcBasic */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = ACBE10022F70000100778DB0 /* XCRemoteSwiftPackageReference "AgoraRtcEngine_iOS" */;
+			productName = RtcBasic;
+		};
+		ACD0F0022FA0000100778DB0 /* StripePayments */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = ACD0F0032FA0000100778DB0 /* XCRemoteSwiftPackageReference "stripe-ios" */;
+			productName = StripePayments;
+		};
+		ACD0F0042FA0000100778DB0 /* StripeFinancialConnections */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = ACD0F0032FA0000100778DB0 /* XCRemoteSwiftPackageReference "stripe-ios" */;
+			productName = StripeFinancialConnections;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = AC706D352F67496900778DB0 /* Project object */;
+}

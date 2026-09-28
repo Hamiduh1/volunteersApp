@@ -43,12 +43,21 @@ final class AuthService {
         let emailPrefix = cleanEmail.split(separator: "@").first.map(String.init) ?? "user"
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanPhone = phoneNumber?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawPhone = phoneNumber?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cleanPhone = rawPhone.isEmpty ? "" : (AuthPhoneNumber.normalizeForStorage(rawPhone) ?? "")
         let cleanCountry = country?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let cleanCompany = companyName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let normalizedRole = role.rawValue
 
-        var userPayload: [String: Any] = [
+        if !rawPhone.isEmpty && cleanPhone.isEmpty {
+            throw NSError(
+                domain: "AuthService",
+                code: 1006,
+                userInfo: [NSLocalizedDescriptionKey: AuthPhoneNumber.validationMessage()]
+            )
+        }
+
+        var primaryPayload: [String: Any] = [
             "uid": user.uid,
             "email": cleanEmail,
             "name": cleanName.isEmpty ? emailPrefix : cleanName,
@@ -60,28 +69,72 @@ final class AuthService {
             "userRole": normalizedRole,
             "profileStatus": "active",
             "emailVerified": user.isEmailVerified,
+            "phoneVerified": false,
+            "phoneVerificationMethod": NSNull(),
             "wallet": ["balance": 0],
             "createdAt": FieldValue.serverTimestamp(),
             "updatedAt": FieldValue.serverTimestamp()
         ]
+        var androidCompatiblePayload: [String: Any] = [
+            "uid": user.uid,
+            "email": cleanEmail,
+            "name": cleanName.isEmpty ? emailPrefix : cleanName,
+            "phoneNumber": cleanPhone,
+            "country": cleanCountry,
+            "userType": normalizedRole,
+            "role": normalizedRole,
+            "createdAt": FieldValue.serverTimestamp(),
+            "profileStatus": "active",
+            "emailVerified": user.isEmailVerified,
+            "phoneVerified": false,
+            "phoneVerificationMethod": NSNull(),
+            "wallet": ["balance": 0]
+        ]
 
         if normalizedRole == AppUserRole.organizer.rawValue || normalizedRole == AppUserRole.employer.rawValue {
-            userPayload["organizationName"] = cleanCompany
-            userPayload["companyName"] = cleanCompany
-            userPayload["businessRegistered"] = false
+            primaryPayload["organizationName"] = cleanCompany
+            primaryPayload["companyName"] = cleanCompany
+            primaryPayload["businessRegistered"] = false
+            androidCompatiblePayload["organizationName"] = cleanCompany
+            androidCompatiblePayload["companyName"] = cleanCompany
+            androidCompatiblePayload["businessRegistered"] = false
         } else if normalizedRole == AppUserRole.volunteer.rawValue, let birthDate {
             let cutoffDate = Calendar.current.date(byAdding: .year, value: -18, to: Date()) ?? Date()
             let isMinor = birthDate > cutoffDate
-            userPayload["birthDate"] = Timestamp(date: birthDate)
-            userPayload["isMinor"] = isMinor
-            userPayload["requiresParentalConsent"] = isMinor
-            userPayload["canAccessDating"] = !isMinor
+            primaryPayload["birthDate"] = Timestamp(date: birthDate)
+            primaryPayload["isMinor"] = isMinor
+            primaryPayload["requiresParentalConsent"] = isMinor
+            primaryPayload["canAccessDating"] = !isMinor
+            androidCompatiblePayload["birthDate"] = Timestamp(date: birthDate)
+            androidCompatiblePayload["isMinor"] = isMinor
+            androidCompatiblePayload["requiresParentalConsent"] = isMinor
+            androidCompatiblePayload["canAccessDating"] = !isMinor
         }
 
-        try await Firestore.firestore()
+        let userRef = Firestore.firestore()
             .collection(FirestoreCollection.users.rawValue)
             .document(user.uid)
-            .setData(userPayload, merge: true)
+
+        var profileSaved = false
+        do {
+            try await userRef.setData(primaryPayload, merge: true)
+            profileSaved = true
+        } catch {
+            // Retry with Android-compatible fields in case strict rules reject extra iOS-only keys.
+            do {
+                try await userRef.setData(androidCompatiblePayload)
+                profileSaved = true
+            } catch {
+                if !profileSaved {
+                    do {
+                        try await user.delete()
+                    } catch {
+                        print("AuthService: failed to delete auth user after profile write failure: \(error.localizedDescription)")
+                    }
+                }
+                throw error
+            }
+        }
 
         do {
             _ = try await requestEmailVerificationCode()
@@ -97,7 +150,7 @@ final class AuthService {
     }
 
     func sendPasswordReset(email: String) async throws {
-        try await withCheckedThrowingContinuation { continuation in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             Auth.auth().sendPasswordReset(withEmail: email) { error in
                 if let error {
                     continuation.resume(throwing: error)
@@ -109,7 +162,10 @@ final class AuthService {
     }
 
     func requestEmailVerificationCode() async throws -> Int {
-        let response = try await FunctionsService.shared.callMap(function: .requestEmailVerificationCode)
+        let response = try await FunctionsService.shared.callMap(
+            function: .requestEmailVerificationCode,
+            requiresAppCheck: true
+        )
         return (response["cooldownSeconds"] as? NSNumber)?.intValue ?? 120
     }
 
@@ -119,7 +175,8 @@ final class AuthService {
             data: [
                 "email": email,
                 "code": code
-            ]
+            ],
+            requiresAppCheck: true
         )
     }
 }

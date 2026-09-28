@@ -1,14 +1,67 @@
 import Foundation
+import FirebaseAuth
 import FirebaseFirestore
-import FirebaseFirestoreSwift
 
 final class ChatRepository {
     private let db = Firestore.firestore()
+    private let safetyRepository = UserSafetyRepository()
     private var userSummaryCache: [String: (name: String, photoUrl: String?)] = [:]
+    
+    private func assertUserCanAccessConversation(conversationId: String, uid: String) async throws {
+        let cleanConversationId = conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanConversationId.isEmpty, !cleanUid.isEmpty else {
+            throw NSError(domain: "ChatRepository", code: 15, userInfo: [NSLocalizedDescriptionKey: "Conversation reference is missing."])
+        }
+        
+        let snap = try await db.collection(FirestoreCollection.chats.rawValue)
+            .document(cleanConversationId)
+            .getDocument()
+        guard let data = snap.data() else {
+            throw NSError(domain: "ChatRepository", code: 16, userInfo: [NSLocalizedDescriptionKey: "Conversation not found."])
+        }
+        
+        let participants = data.firstStringArray(keys: ["participants"])
+        guard participants.contains(cleanUid) else {
+            throw NSError(domain: "ChatRepository", code: 17, userInfo: [NSLocalizedDescriptionKey: "You no longer have access to this conversation."])
+        }
+        
+        let exited = data.firstStringArray(keys: ["exitedParticipantIds"])
+        if exited.contains(cleanUid) {
+            throw NSError(domain: "ChatRepository", code: 18, userInfo: [NSLocalizedDescriptionKey: "You left this conversation."])
+        }
+    }
+
+    private func directoryRecord(
+        from doc: QueryDocumentSnapshot,
+        currentUid: String,
+        blockedUserIds: Set<String>
+    ) -> DirectoryUserRecord? {
+        let data = doc.data()
+        let uid = data.firstNonEmptyString(keys: ["uid"]) ?? doc.documentID
+        guard uid != currentUid else { return nil }
+        guard !blockedUserIds.contains(uid) else { return nil }
+
+        let name = data.firstNonEmptyString(keys: ["name"]) ?? "Anonymous"
+        let email = data.firstNonEmptyString(keys: ["email"]) ?? ""
+        let username = data.firstNonEmptyString(keys: ["username"]) ?? ""
+        let phone = data.firstNonEmptyString(keys: ["phoneNumber", "phone"]) ?? ""
+        let profileImageUrl = data.firstNonEmptyString(keys: ["profileImageUrl", "profilePictureUrl", "avatarUrl"])
+        return DirectoryUserRecord(
+            id: doc.documentID,
+            uid: uid,
+            name: name,
+            email: email,
+            username: username,
+            phoneNumber: phone,
+            profileImageUrl: profileImageUrl
+        )
+    }
 
     func fetchDirectoryUsers(currentUid: String, limit: Int = 500) async throws -> [DirectoryUserRecord] {
         let cleanCurrentUid = currentUid.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanCurrentUid.isEmpty else { return [] }
+        let blockedUserIds = (try? await safetyRepository.fetchBlockedUserIds(uid: cleanCurrentUid)) ?? Set<String>()
 
         let snapshot = try await db.collection(FirestoreCollection.users.rawValue)
             .order(by: "name", descending: false)
@@ -16,24 +69,58 @@ final class ChatRepository {
             .getDocuments()
 
         return snapshot.documents.compactMap { doc in
-            let data = doc.data()
-            let uid = data.firstNonEmptyString(keys: ["uid"]) ?? doc.documentID
-            guard uid != cleanCurrentUid else { return nil }
+            directoryRecord(from: doc, currentUid: cleanCurrentUid, blockedUserIds: blockedUserIds)
+        }
+    }
 
-            let name = data.firstNonEmptyString(keys: ["name"]) ?? "Anonymous"
-            let email = data.firstNonEmptyString(keys: ["email"]) ?? ""
-            let username = data.firstNonEmptyString(keys: ["username"]) ?? ""
-            let phone = data.firstNonEmptyString(keys: ["phoneNumber", "phone"]) ?? ""
-            let profileImageUrl = data.firstNonEmptyString(keys: ["profileImageUrl", "profilePictureUrl", "avatarUrl"])
-            return DirectoryUserRecord(
-                id: doc.documentID,
-                uid: uid,
-                name: name,
-                email: email,
-                username: username,
-                phoneNumber: phone,
-                profileImageUrl: profileImageUrl
-            )
+    /// Prefix search on `name` and `phoneNumber`, matching Android `TransactViewModel.searchRecipients` (no full-table `orderBy("name")` scan).
+    func searchUsersForWalletRecipient(currentUid: String, query: String, limitPerVariant: Int = 10) async -> [DirectoryUserRecord] {
+        let cleanCurrentUid = currentUid.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanCurrentUid.isEmpty, normalized.count >= 2 else { return [] }
+
+        let blockedUserIds = (try? await safetyRepository.fetchBlockedUserIds(uid: cleanCurrentUid)) ?? Set<String>()
+        let usersRef = db.collection(FirestoreCollection.users.rawValue)
+
+        var variants: Set<String> = [normalized, normalized.lowercased()]
+        if !normalized.isEmpty {
+            let titled = normalized.prefix(1).uppercased() + normalized.dropFirst().lowercased()
+            variants.insert(String(titled))
+        }
+
+        var merged: [String: DirectoryUserRecord] = [:]
+
+        for variant in variants {
+            let nameQuery = usersRef
+                .whereField("name", isGreaterThanOrEqualTo: variant)
+                .whereField("name", isLessThanOrEqualTo: variant + "\u{f8ff}")
+                .limit(to: limitPerVariant)
+            if let snapshot = try? await nameQuery.getDocuments() {
+                for doc in snapshot.documents {
+                    if let record = directoryRecord(from: doc, currentUid: cleanCurrentUid, blockedUserIds: blockedUserIds) {
+                        merged[record.uid] = record
+                    }
+                }
+            }
+
+            let phoneQuery = usersRef
+                .whereField("phoneNumber", isGreaterThanOrEqualTo: variant)
+                .whereField("phoneNumber", isLessThanOrEqualTo: variant + "\u{f8ff}")
+                .limit(to: limitPerVariant)
+            if let snapshot = try? await phoneQuery.getDocuments() {
+                for doc in snapshot.documents {
+                    if let record = directoryRecord(from: doc, currentUid: cleanCurrentUid, blockedUserIds: blockedUserIds) {
+                        merged[record.uid] = record
+                    }
+                }
+            }
+        }
+
+        return merged.values.sorted {
+            let ln = $0.name.lowercased()
+            let rn = $1.name.lowercased()
+            if ln != rn { return ln < rn }
+            return $0.email.lowercased() < $1.email.lowercased()
         }
     }
 
@@ -47,11 +134,43 @@ final class ChatRepository {
                 userInfo: [NSLocalizedDescriptionKey: "Authentication required."]
             )
         }
+        if let authedUid = Auth.auth().currentUser?.uid.trimmingCharacters(in: .whitespacesAndNewlines),
+           !authedUid.isEmpty,
+           authedUid != senderUid {
+            throw NSError(
+                domain: "ChatRepository",
+                code: 19,
+                userInfo: [NSLocalizedDescriptionKey: "Session mismatch. Please sign in again."]
+            )
+        }
         guard !recipientUid.isEmpty else {
             throw NSError(
                 domain: "ChatRepository",
                 code: 6,
                 userInfo: [NSLocalizedDescriptionKey: "Invalid user selection."]
+            )
+        }
+        guard recipientUid != senderUid else {
+            throw NSError(
+                domain: "ChatRepository",
+                code: 20,
+                userInfo: [NSLocalizedDescriptionKey: "You cannot invite yourself."]
+            )
+        }
+        let blockedUserIds = try await safetyRepository.fetchBlockedUserIds(uid: senderUid)
+        if blockedUserIds.contains(recipientUid) {
+            throw NSError(
+                domain: "ChatRepository",
+                code: 14,
+                userInfo: [NSLocalizedDescriptionKey: "Unblock \(recipient.name) before sending a chat invitation."]
+            )
+        }
+        let recipientBlockedIds = (try? await safetyRepository.fetchBlockedUserIds(uid: recipientUid)) ?? Set<String>()
+        if recipientBlockedIds.contains(senderUid) {
+            throw NSError(
+                domain: "ChatRepository",
+                code: 21,
+                userInfo: [NSLocalizedDescriptionKey: "This user is not available for invitations."]
             )
         }
 
@@ -92,20 +211,161 @@ final class ChatRepository {
         var records: [ChatConversationRecord] = []
         for doc in snapshot.documents {
             guard let parsed = parseConversation(doc) else { continue }
+            if (parsed.exitedParticipantIds ?? []).contains(uid) {
+                continue
+            }
             records.append(try await enrichConversation(parsed, currentUid: uid))
         }
 
         return records.sorted {
-            let l = $0.lastMessageTimestamp?.dateValue() ?? .distantPast
-            let r = $1.lastMessageTimestamp?.dateValue() ?? .distantPast
+            let l = $0.updatedAt?.dateValue() ?? $0.lastMessageTimestamp?.dateValue() ?? .distantPast
+            let r = $1.updatedAt?.dateValue() ?? $1.lastMessageTimestamp?.dateValue() ?? .distantPast
             return l > r
         }
     }
 
+    func fetchConversation(conversationId: String, currentUid: String) async throws -> ChatConversationRecord? {
+        let cleanConversationId = conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanConversationId.isEmpty else { return nil }
+
+        let snap = try await db.collection(FirestoreCollection.chats.rawValue)
+            .document(cleanConversationId)
+            .getDocument()
+
+        guard snap.exists, let data = snap.data() else { return nil }
+        guard let parsed = parseConversation(documentId: snap.documentID, data: data) else { return nil }
+        if (parsed.exitedParticipantIds ?? []).contains(currentUid) {
+            return nil
+        }
+        return try await enrichConversation(parsed, currentUid: currentUid)
+    }
+
+    func createGroupConversation(
+        creator: AppSessionUser,
+        groupName: String,
+        memberIds: [String],
+        initialMessage: String
+    ) async throws -> String {
+        let cleanCreatorUid = creator.uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanGroupName = groupName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanCreatorUid.isEmpty else {
+            throw NSError(domain: "ChatRepository", code: 8, userInfo: [NSLocalizedDescriptionKey: "Authentication required."])
+        }
+        guard !cleanGroupName.isEmpty else {
+            throw NSError(domain: "ChatRepository", code: 9, userInfo: [NSLocalizedDescriptionKey: "Group name is required."])
+        }
+
+        var participants = memberIds
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0 != cleanCreatorUid }
+        participants.append(cleanCreatorUid)
+        participants = normalizedUnique(participants)
+
+        guard participants.count >= 2 else {
+            throw NSError(domain: "ChatRepository", code: 10, userInfo: [NSLocalizedDescriptionKey: "Select at least one member."])
+        }
+
+        let creatorSummary = try await fetchUserSummary(uid: cleanCreatorUid)
+        let cleanInitialMessage = initialMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        let seedMessage = cleanInitialMessage.isEmpty ? "Group created by \(creatorSummary.name)." : cleanInitialMessage
+
+        let conversationRef = db.collection(FirestoreCollection.chats.rawValue).document()
+        let messageRef = conversationRef
+            .collection(FirestoreSubcollection.messages.rawValue)
+            .document()
+
+        let batch = db.batch()
+        batch.setData(
+            [
+                "chatType": "group",
+                "groupName": cleanGroupName,
+                "groupCreatorId": cleanCreatorUid,
+                "participants": participants,
+                "exitedParticipantIds": [],
+                "lastMessageText": seedMessage,
+                "lastMessageTimestamp": FieldValue.serverTimestamp(),
+                "updatedAt": FieldValue.serverTimestamp()
+            ],
+            forDocument: conversationRef,
+            merge: true
+        )
+        batch.setData(
+            [
+                "senderId": cleanCreatorUid,
+                "senderDisplayName": creatorSummary.name,
+                "messageText": seedMessage,
+                "timestamp": FieldValue.serverTimestamp(),
+                "isRead": false
+            ],
+            forDocument: messageRef,
+            merge: true
+        )
+        try await batch.commit()
+        return conversationRef.documentID
+    }
+
+    func leaveGroupConversation(conversationId: String, userId: String) async throws {
+        let cleanConversationId = conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanUserId = userId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanConversationId.isEmpty, !cleanUserId.isEmpty else {
+            throw NSError(domain: "ChatRepository", code: 11, userInfo: [NSLocalizedDescriptionKey: "Missing group or user id."])
+        }
+
+        let chatRef = db.collection(FirestoreCollection.chats.rawValue).document(cleanConversationId)
+        let snapshot = try await chatRef.getDocument()
+        guard let data = snapshot.data() else {
+            throw NSError(domain: "ChatRepository", code: 12, userInfo: [NSLocalizedDescriptionKey: "Conversation not found."])
+        }
+
+        let chatType = data.firstNonEmptyString(keys: ["chatType"])?.lowercased() ?? ""
+        guard chatType == "group" else {
+            throw NSError(domain: "ChatRepository", code: 13, userInfo: [NSLocalizedDescriptionKey: "This action is only available for groups."])
+        }
+
+        let participants = data.firstStringArray(keys: ["participants"])
+        guard participants.contains(cleanUserId) else { return }
+
+        var exitedParticipantIds = data.firstStringArray(keys: ["exitedParticipantIds"])
+        if exitedParticipantIds.contains(cleanUserId) { return }
+        exitedParticipantIds.append(cleanUserId)
+
+        let userSummary = try await fetchUserSummary(uid: cleanUserId)
+        let leaveMessage = "\(userSummary.name) left the group."
+        let messageRef = chatRef.collection(FirestoreSubcollection.messages.rawValue).document()
+
+        let batch = db.batch()
+        batch.setData(
+            [
+                "exitedParticipantIds": exitedParticipantIds,
+                "lastMessageText": leaveMessage,
+                "lastMessageTimestamp": FieldValue.serverTimestamp(),
+                "updatedAt": FieldValue.serverTimestamp()
+            ],
+            forDocument: chatRef,
+            merge: true
+        )
+        batch.setData(
+            [
+                "senderId": cleanUserId,
+                "senderDisplayName": userSummary.name,
+                "messageText": leaveMessage,
+                "timestamp": FieldValue.serverTimestamp(),
+                "isRead": false
+            ],
+            forDocument: messageRef,
+            merge: true
+        )
+        try await batch.commit()
+    }
+
     func fetchMessages(conversationId: String, limit: Int = 150) async throws -> [ChatMessageRecord] {
+        if let currentUid = Auth.auth().currentUser?.uid {
+            try await assertUserCanAccessConversation(conversationId: conversationId, uid: currentUid)
+        }
         let snapshot = try await db.collection(FirestoreCollection.chats.rawValue)
             .document(conversationId)
             .collection(FirestoreSubcollection.messages.rawValue)
+            .order(by: "timestamp", descending: true)
             .limit(to: limit)
             .getDocuments()
 
@@ -118,7 +378,16 @@ final class ChatRepository {
     }
 
     func sendMessage(conversationId: String, senderId: String, text: String) async throws {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSenderId = senderId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanText.isEmpty else { return }
+        guard !cleanSenderId.isEmpty else {
+            throw NSError(domain: "ChatRepository", code: 14, userInfo: [NSLocalizedDescriptionKey: "Missing sender id."])
+        }
+        
+        try await assertUserCanAccessConversation(conversationId: conversationId, uid: cleanSenderId)
+
+        let senderSummary = try await fetchUserSummary(uid: cleanSenderId)
 
         let messageRef = db.collection(FirestoreCollection.chats.rawValue)
             .document(conversationId)
@@ -126,17 +395,19 @@ final class ChatRepository {
             .document()
 
         try await messageRef.setData([
-            "senderId": senderId,
-            "text": text,
-            "timestamp": FieldValue.serverTimestamp()
+            "senderId": cleanSenderId,
+            "senderDisplayName": senderSummary.name,
+            "messageText": cleanText,
+            "timestamp": FieldValue.serverTimestamp(),
+            "isRead": false
         ])
 
         try await db.collection(FirestoreCollection.chats.rawValue)
             .document(conversationId)
             .setData([
-                "lastMessage": text,
-                "lastMessageText": text,
-                "lastMessageTimestamp": FieldValue.serverTimestamp()
+                "lastMessageText": cleanText,
+                "lastMessageTimestamp": FieldValue.serverTimestamp(),
+                "updatedAt": FieldValue.serverTimestamp()
             ], merge: true)
     }
 
@@ -240,11 +511,12 @@ final class ChatRepository {
 
         let conversationRef = db.collection(FirestoreCollection.chats.rawValue).document()
         let chatData: [String: Any] = [
-            "chatId": conversationRef.documentID,
+            "chatType": "direct",
             "participants": [uid, senderId],
-            "lastMessage": "Chat started! Say hi.",
+            "exitedParticipantIds": [],
             "lastMessageText": "Chat started! Say hi.",
-            "lastMessageTimestamp": FieldValue.serverTimestamp()
+            "lastMessageTimestamp": FieldValue.serverTimestamp(),
+            "updatedAt": FieldValue.serverTimestamp()
         ]
 
         let batch = db.batch()
@@ -282,7 +554,14 @@ final class ChatRepository {
                 .document(uid)
                 .collection(FirestoreSubcollection.blindDateInvitations.rawValue)
                 .document(invitationId)
-                .delete()
+                .setData(
+                    [
+                        "status": "declined",
+                        "updatedAt": FieldValue.serverTimestamp(),
+                        "respondedAt": FieldValue.serverTimestamp()
+                    ],
+                    merge: true
+                )
         } else {
             try await db.collection(FirestoreCollection.users.rawValue)
                 .document(uid)
@@ -301,15 +580,90 @@ final class ChatRepository {
         let cleanConversationId = conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanCallerUid = callerUid.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanReceiverUid = receiverUid.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedCallType = callType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-
         guard !cleanConversationId.isEmpty else {
             throw NSError(domain: "ChatRepository", code: 3, userInfo: [NSLocalizedDescriptionKey: "Conversation id is missing."])
         }
         guard !cleanCallerUid.isEmpty, !cleanReceiverUid.isEmpty else {
             throw NSError(domain: "ChatRepository", code: 4, userInfo: [NSLocalizedDescriptionKey: "Call participants are missing."])
         }
+        guard cleanCallerUid != cleanReceiverUid else {
+            throw NSError(domain: "ChatRepository", code: 22, userInfo: [NSLocalizedDescriptionKey: "You cannot call yourself."])
+        }
+        
+        try await assertUserCanAccessConversation(conversationId: cleanConversationId, uid: cleanCallerUid)
+        try await initiateCall(
+            conversation: ChatConversationRecord(
+                id: cleanConversationId,
+                chatType: "direct",
+                groupName: nil,
+                groupPhotoUrl: nil,
+                groupCreatorId: nil,
+                participants: [cleanCallerUid, cleanReceiverUid],
+                exitedParticipantIds: [],
+                otherParticipantId: cleanReceiverUid,
+                otherParticipantName: nil,
+                otherParticipantProfilePicUrl: nil,
+                lastMessage: nil,
+                lastMessageText: nil,
+                lastMessageTimestamp: nil,
+                updatedAt: nil,
+                lastCallType: nil,
+                lastCallStatus: nil,
+                lastCallTimestamp: nil,
+                lastCallInitiatorId: nil,
+                lastCallReceiverId: nil
+            ),
+            callerUid: cleanCallerUid,
+            callType: callType
+        )
+    }
+
+    func initiateCall(
+        conversation: ChatConversationRecord,
+        callerUid: String,
+        callType: String
+    ) async throws {
+        let cleanConversationId = conversation.id?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cleanCallerUid = callerUid.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedCallType = callType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let finalCallType = normalizedCallType == "video" ? "video" : "audio"
+
+        guard !cleanConversationId.isEmpty else {
+            throw NSError(domain: "ChatRepository", code: 3, userInfo: [NSLocalizedDescriptionKey: "Conversation id is missing."])
+        }
+        guard !cleanCallerUid.isEmpty else {
+            throw NSError(domain: "ChatRepository", code: 4, userInfo: [NSLocalizedDescriptionKey: "Call initiator is missing."])
+        }
+        
+        try await assertUserCanAccessConversation(conversationId: cleanConversationId, uid: cleanCallerUid)
+
+        var participantIds = (conversation.participants ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        let exited = Set((conversation.exitedParticipantIds ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+        participantIds = participantIds.filter { !exited.contains($0) }
+        if !participantIds.contains(cleanCallerUid) {
+            participantIds.append(cleanCallerUid)
+        }
+        participantIds = normalizedUnique(participantIds)
+
+        let isGroup = conversation.isGroupChat || participantIds.count > 2
+        let receiverId = participantIds.first { $0 != cleanCallerUid }
+        guard let receiverId, !receiverId.isEmpty else {
+            throw NSError(domain: "ChatRepository", code: 4, userInfo: [NSLocalizedDescriptionKey: "Call participants are missing."])
+        }
+
+        if !isGroup {
+            let callerBlockedIds = (try? await safetyRepository.fetchBlockedUserIds(uid: cleanCallerUid)) ?? Set<String>()
+            if callerBlockedIds.contains(receiverId) {
+                throw NSError(domain: "ChatRepository", code: 23, userInfo: [NSLocalizedDescriptionKey: "Unblock this user before calling."])
+            }
+            let receiverBlockedIds = (try? await safetyRepository.fetchBlockedUserIds(uid: receiverId)) ?? Set<String>()
+            if receiverBlockedIds.contains(cleanCallerUid) {
+                throw NSError(domain: "ChatRepository", code: 24, userInfo: [NSLocalizedDescriptionKey: "This user is not available for calls."])
+            }
+        }
 
         let caller = try await fetchUserSummary(uid: cleanCallerUid)
         let sessionRef = db.collection(FirestoreCollection.callSessions.rawValue).document()
@@ -318,15 +672,23 @@ final class ChatRepository {
             .collection(FirestoreSubcollection.callLogs.rawValue)
             .document(sessionRef.documentID)
         let chatRef = db.collection(FirestoreCollection.chats.rawValue).document(cleanConversationId)
+        let chatGroupName = conversation.groupName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeGroupName = chatGroupName?.isEmpty == false ? chatGroupName : nil
 
         let batch = db.batch()
         batch.setData(
             [
                 "chatId": cleanConversationId,
                 "callerId": cleanCallerUid,
-                "receiverId": cleanReceiverUid,
+                "receiverId": receiverId,
+                "participantIds": participantIds,
+                "acceptedParticipantIds": [cleanCallerUid],
+                "declinedParticipantIds": [],
+                "endedParticipantIds": [],
                 "callerName": caller.name,
                 "callerPhotoUrl": caller.photoUrl as Any,
+                "isGroup": isGroup,
+                "groupName": safeGroupName as Any,
                 "callType": finalCallType,
                 "status": "ringing",
                 "createdAt": FieldValue.serverTimestamp(),
@@ -339,21 +701,23 @@ final class ChatRepository {
             [
                 "chatId": cleanConversationId,
                 "callerId": cleanCallerUid,
-                "receiverId": cleanReceiverUid,
+                "receiverId": receiverId,
+                "participantIds": participantIds,
+                "isGroupCall": isGroup,
+                "groupName": safeGroupName as Any,
                 "callType": finalCallType,
                 "status": "ringing",
-                "startedAt": FieldValue.serverTimestamp()
+                "durationSeconds": 0,
+                "startedAt": FieldValue.serverTimestamp(),
+                "createdAt": FieldValue.serverTimestamp(),
+                "updatedAt": FieldValue.serverTimestamp()
             ],
             forDocument: callLogRef,
             merge: true
         )
         batch.setData(
             [
-                "lastCallType": finalCallType,
-                "lastCallStatus": "ringing",
-                "lastCallTimestamp": FieldValue.serverTimestamp(),
-                "lastCallInitiatorId": cleanCallerUid,
-                "lastCallReceiverId": cleanReceiverUid
+                "updatedAt": FieldValue.serverTimestamp()
             ],
             forDocument: chatRef,
             merge: true
@@ -368,8 +732,13 @@ final class ChatRepository {
             .getDocuments()
 
         for doc in snapshot.documents {
-            let participants = doc.data()["participants"] as? [String] ?? []
-            if participants.contains(otherUid) {
+            let data = doc.data()
+            let chatType = data.firstNonEmptyString(keys: ["chatType"])?.lowercased() ?? "direct"
+            let participants = data.firstStringArray(keys: ["participants"])
+            let exited = Set(data.firstStringArray(keys: ["exitedParticipantIds"]))
+            if chatType != "group",
+               participants.contains(otherUid),
+               !exited.contains(currentUid) {
                 return doc.documentID
             }
         }
@@ -459,20 +828,30 @@ final class ChatRepository {
         if let decoded = try? doc.data(as: ChatConversationRecord.self) {
             return decoded
         }
-        let data = doc.data()
+        return parseConversation(documentId: doc.documentID, data: doc.data())
+    }
+
+    private func parseConversation(documentId: String, data: [String: Any]) -> ChatConversationRecord? {
         let lastMessage = data.firstNonEmptyString(keys: ["lastMessage", "lastMessageText", "message"])
         let lastMessageTimestamp = data.firstTimestamp(keys: ["lastMessageTimestamp", "timestamp", "updatedAt", "createdAt"])
         let lastCallTimestamp = data.firstTimestamp(keys: ["lastCallTimestamp"])
-        let participants = data["participants"] as? [String]
+        let participants = data.firstStringArray(keys: ["participants"])
+        let exitedParticipantIds = data.firstStringArray(keys: ["exitedParticipantIds"])
         return ChatConversationRecord(
-            id: doc.documentID,
+            id: documentId,
+            chatType: data.firstNonEmptyString(keys: ["chatType"]),
+            groupName: data.firstNonEmptyString(keys: ["groupName"]),
+            groupPhotoUrl: data.firstNonEmptyString(keys: ["groupPhotoUrl"]),
+            groupCreatorId: data.firstNonEmptyString(keys: ["groupCreatorId"]),
             participants: participants,
+            exitedParticipantIds: exitedParticipantIds,
             otherParticipantId: data.firstNonEmptyString(keys: ["otherParticipantId", "otherUserId"]),
             otherParticipantName: data.firstNonEmptyString(keys: ["otherParticipantName", "otherUserName"]),
             otherParticipantProfilePicUrl: data.firstNonEmptyString(keys: ["otherParticipantProfilePicUrl", "otherParticipantProfileImageUrl"]),
             lastMessage: lastMessage,
             lastMessageText: lastMessage,
             lastMessageTimestamp: lastMessageTimestamp,
+            updatedAt: data.firstTimestamp(keys: ["updatedAt", "lastMessageTimestamp", "createdAt"]),
             lastCallType: data.firstNonEmptyString(keys: ["lastCallType"]),
             lastCallStatus: data.firstNonEmptyString(keys: ["lastCallStatus"]),
             lastCallTimestamp: lastCallTimestamp,
@@ -487,13 +866,17 @@ final class ChatRepository {
         }
         let data = doc.data()
         let senderId = data.firstNonEmptyString(keys: ["senderId", "fromId", "userId"])
-        let text = data.firstNonEmptyString(keys: ["text", "message", "body"])
+        let senderDisplayName = data.firstNonEmptyString(keys: ["senderDisplayName", "senderName"])
+        let text = data.firstNonEmptyString(keys: ["messageText", "text", "message", "body"])
         let timestamp = data.firstTimestamp(keys: ["timestamp", "createdAt", "sentAt"])
         return ChatMessageRecord(
             id: doc.documentID,
             senderId: senderId,
+            senderDisplayName: senderDisplayName,
+            messageText: text,
             text: text,
-            timestamp: timestamp
+            timestamp: timestamp,
+            isRead: data["isRead"] as? Bool
         )
     }
 
@@ -557,6 +940,32 @@ final class ChatRepository {
         _ conversation: ChatConversationRecord,
         currentUid: String
     ) async throws -> ChatConversationRecord {
+        if conversation.isGroupChat {
+            return ChatConversationRecord(
+                id: conversation.id,
+                chatType: conversation.chatType,
+                groupName: conversation.groupName,
+                groupPhotoUrl: conversation.groupPhotoUrl,
+                groupCreatorId: conversation.groupCreatorId,
+                participants: conversation.participants,
+                exitedParticipantIds: conversation.exitedParticipantIds,
+                otherParticipantId: conversation.otherParticipantId,
+                otherParticipantName: (conversation.groupName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    ? conversation.groupName
+                    : (conversation.otherParticipantName ?? "Group chat"),
+                otherParticipantProfilePicUrl: conversation.groupPhotoUrl ?? conversation.otherParticipantProfilePicUrl,
+                lastMessage: conversation.lastMessage,
+                lastMessageText: conversation.lastMessageText,
+                lastMessageTimestamp: conversation.lastMessageTimestamp,
+                updatedAt: conversation.updatedAt,
+                lastCallType: conversation.lastCallType,
+                lastCallStatus: conversation.lastCallStatus,
+                lastCallTimestamp: conversation.lastCallTimestamp,
+                lastCallInitiatorId: conversation.lastCallInitiatorId,
+                lastCallReceiverId: conversation.lastCallReceiverId
+            )
+        }
+
         let participants = conversation.participants ?? []
         let otherId = conversation.otherParticipantId
             ?? participants.first(where: { $0 != currentUid })
@@ -565,13 +974,19 @@ final class ChatRepository {
         let summary = try await fetchUserSummary(uid: otherId)
         return ChatConversationRecord(
             id: conversation.id,
+            chatType: conversation.chatType,
+            groupName: conversation.groupName,
+            groupPhotoUrl: conversation.groupPhotoUrl,
+            groupCreatorId: conversation.groupCreatorId,
             participants: conversation.participants,
+            exitedParticipantIds: conversation.exitedParticipantIds,
             otherParticipantId: otherId,
             otherParticipantName: conversation.otherParticipantName ?? summary.name,
             otherParticipantProfilePicUrl: conversation.otherParticipantProfilePicUrl ?? summary.photoUrl,
             lastMessage: conversation.lastMessage,
             lastMessageText: conversation.lastMessageText,
             lastMessageTimestamp: conversation.lastMessageTimestamp,
+            updatedAt: conversation.updatedAt,
             lastCallType: conversation.lastCallType,
             lastCallStatus: conversation.lastCallStatus,
             lastCallTimestamp: conversation.lastCallTimestamp,
@@ -595,6 +1010,19 @@ final class ChatRepository {
         let summary = (name: name, photoUrl: photoUrl)
         userSummaryCache[cleanUid] = summary
         return summary
+    }
+
+    private func normalizedUnique(_ values: [String]) -> [String] {
+        var seen: Set<String> = []
+        var ordered: [String] = []
+        for value in values {
+            let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { continue }
+            if seen.insert(clean).inserted {
+                ordered.append(clean)
+            }
+        }
+        return ordered
     }
 
     private func parseChatId(from functionResult: Any?) -> String? {
@@ -656,5 +1084,23 @@ private extension Dictionary where Key == String, Value == Any {
             }
         }
         return nil
+    }
+
+    func firstStringArray(keys: [String]) -> [String] {
+        for key in keys {
+            if let array = self[key] as? [String] {
+                return array
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+            }
+            if let array = self[key] as? [Any] {
+                let mapped = array.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                if !mapped.isEmpty {
+                    return mapped
+                }
+            }
+        }
+        return []
     }
 }

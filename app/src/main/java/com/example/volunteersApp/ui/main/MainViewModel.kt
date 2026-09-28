@@ -1,10 +1,12 @@
 package com.example.volunteersApp.ui.main
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.volunteersApp.push.PushTokenRegistrar
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.firestore
-import com.google.firebase.messaging.FirebaseMessaging
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -78,15 +80,21 @@ class MainViewModel : ViewModel() {
     }
 
     private fun refreshFcmToken() {
-        val uid = auth.currentUser?.uid ?: return
-        FirebaseMessaging.getInstance().token
-            .addOnSuccessListener { token ->
-                db.collection("users").document(uid).update("fcmToken", token)
-            }
+        if (auth.currentUser == null) return
+        viewModelScope.launch {
+            // User profile writes cannot modify sensitive routing fields. The callable stores
+            // the token in `user_private/{uid}`, where call notification functions read it.
+            runCatching { PushTokenRegistrar.publishCurrentToken() }
+        }
     }
 
     fun signOut() {
-        auth.signOut()
-        _uiState.update { it.copy(isLoggedIn = false, isLoading = false) }
+        viewModelScope.launch {
+            // Do this while Auth/App Check are still valid so the next account on a shared
+            // device cannot receive the previous account's incoming calls.
+            runCatching { PushTokenRegistrar.clearBeforeSignOut() }
+            auth.signOut()
+            _uiState.update { it.copy(isLoggedIn = false, isLoading = false) }
+        }
     }
 }

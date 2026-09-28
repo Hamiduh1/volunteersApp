@@ -168,7 +168,7 @@ fun PaymentMethodsScreen(
                             ) {
                                 Text("Payout Setup", fontWeight = FontWeight.Bold)
                                 Text(
-                                    "Complete setup to receive wallet-to-card or wallet-to-bank payouts.",
+                                    "Complete setup only for supported wallet-to-card or wallet-to-bank withdrawals. Card deposits and US bank ACH deposits are linked separately.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color.Gray
                                 )
@@ -206,6 +206,26 @@ fun PaymentMethodsScreen(
                                         CircularProgressIndicator(color = Color.White)
                                     } else {
                                         Text(if (payoutSetupStatus?.hasAccount == true) "Continue Setup" else "Complete Payout Setup")
+                                    }
+                                }
+                                if (payoutSetupStatus?.hasAccount == true || payoutSetupStatus?.detailsSubmitted == true) {
+                                    TextButton(
+                                        onClick = {
+                                            scope.launch {
+                                                try {
+                                                    val message = viewModel.resetPayoutSetup()
+                                                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                                                } catch (e: Exception) {
+                                                    Toast.makeText(
+                                                        context,
+                                                        e.message ?: "Failed to reset payout setup.",
+                                                        Toast.LENGTH_LONG
+                                                    ).show()
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Text("Reset Payout Setup", color = MaterialTheme.colorScheme.error)
                                     }
                                 }
                             }
@@ -319,9 +339,10 @@ fun PaymentMethodsScreen(
 @Composable
 fun CreditCardItem(card: PaymentMethod.CreditCard, onDelete: () -> Unit, onSetDefault: () -> Unit) {
     val gradient = Brush.linearGradient(colors = listOf(Color(0xFF1A237E), Color(0xFF3F51B5)))
+    val setupStatus = cardSetupStatus(card)
     Card(modifier = Modifier
         .fillMaxWidth()
-        .height(190.dp), shape = RoundedCornerShape(20.dp), elevation = CardDefaults.cardElevation(8.dp)) {
+        .heightIn(min = 190.dp), shape = RoundedCornerShape(20.dp), elevation = CardDefaults.cardElevation(8.dp)) {
         Box(modifier = Modifier
             .fillMaxSize()
             .background(gradient)
@@ -350,6 +371,14 @@ fun CreditCardItem(card: PaymentMethod.CreditCard, onDelete: () -> Unit, onSetDe
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(card.cardHolderName.uppercase(), color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
+                if (!setupStatus.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = setupStatus,
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 11.sp
+                    )
+                }
             }
         }
     }
@@ -357,10 +386,22 @@ fun CreditCardItem(card: PaymentMethod.CreditCard, onDelete: () -> Unit, onSetDe
 
 @Composable
 fun BankAccountItem(bank: PaymentMethod.BankAccount, onDelete: () -> Unit, onSetDefault: () -> Unit) {
+    val setupStatus = bankSetupStatus(bank)
     ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
         ListItem(
             headlineContent = { Text(bank.bankName, fontWeight = FontWeight.Bold) },
-            supportingContent = { Text("Account: ${bank.accountNumber}") },
+            supportingContent = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Account: ${bank.accountNumber}")
+                    if (!setupStatus.isNullOrBlank()) {
+                        Text(
+                            text = setupStatus,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
             leadingContent = { Icon(Icons.Default.AccountBalance, null) },
             trailingContent = {
                 Row {
@@ -533,18 +574,44 @@ private fun normalizeVerificationStatus(rawStatus: String?, isVerified: Boolean)
     }
 }
 
+private fun cardSetupStatus(card: PaymentMethod.CreditCard): String? {
+    val hasChargeMethodId =
+        !card.chargePaymentMethodId.isNullOrBlank() ||
+            !card.stripePaymentMethodId.isNullOrBlank()
+    val chargeReady = hasChargeMethodId && !card.requiresRelinkForCharges
+    val payoutReady = !card.externalAccountId.isNullOrBlank()
+    return when {
+        chargeReady && payoutReady -> null
+        chargeReady -> "Deposit setup is ready. Complete payout setup only if you want card withdrawals."
+        payoutReady -> "Payout setup is ready. Re-link this card before using it for deposits."
+        else -> "Deposit setup is still required before this card can fund transfers."
+    }
+}
+
+private fun bankSetupStatus(bank: PaymentMethod.BankAccount): String? {
+    val payoutReady = !bank.externalAccountId.isNullOrBlank()
+    val sourceStatus = bank.chargeSourceStatus?.trim()?.lowercase(Locale.US) ?: ""
+    val achReady = !bank.chargeSourceId.isNullOrBlank() && sourceStatus == "verified"
+    return when {
+        payoutReady && achReady -> null
+        achReady -> "US ACH deposit setup is ready. Complete payout setup only if you want bank withdrawals."
+        payoutReady -> "Withdrawal payout setup is ready. Bank deposits are currently limited to US ACH."
+        else -> "Withdrawal payout setup is still required. Bank deposits are currently limited to US ACH."
+    }
+}
+
 @Composable
 private fun AddMethodSelectionDialog(onDismiss: () -> Unit, onCardSelected: () -> Unit, onBankSelected: () -> Unit, onMobileMoneySelected: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add Funding Source") },
+        title = { Text("Add Payment Method") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Choose the type of payment method you want to link.")
+                Text("Choose the payment method you want to save for deposits, withdrawals, or both.")
                 Spacer(Modifier.height(16.dp))
-                Button(onClick = onCardSelected, modifier = Modifier.fillMaxWidth()) { Text("LINK CARD") }
-                Button(onClick = onBankSelected, modifier = Modifier.fillMaxWidth()) { Text("LINK BANK") }
-                Button(onClick = onMobileMoneySelected, modifier = Modifier.fillMaxWidth()) { Text("LINK MOBILE MONEY") }
+                Button(onClick = onCardSelected, modifier = Modifier.fillMaxWidth()) { Text("ADD CARD") }
+                Button(onClick = onBankSelected, modifier = Modifier.fillMaxWidth()) { Text("ADD BANK") }
+                Button(onClick = onMobileMoneySelected, modifier = Modifier.fillMaxWidth()) { Text("ADD MOBILE MONEY") }
             }
         },
         confirmButton = { },
@@ -576,7 +643,7 @@ fun AddCardDialog(viewModel: PaymentsViewModel, onDismiss: () -> Unit, onSaved: 
     val scrollState = rememberScrollState()
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add New Card") },
+        title = { Text("Add Card") },
         text = {
             Column(
                 modifier = Modifier
@@ -586,6 +653,11 @@ fun AddCardDialog(viewModel: PaymentsViewModel, onDismiss: () -> Unit, onSaved: 
                     .imePadding(),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                Text(
+                    "Save a card for deposits first. Card withdrawals use separate payout setup.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -646,23 +718,45 @@ fun AddCardDialog(viewModel: PaymentsViewModel, onDismiss: () -> Unit, onSaved: 
                     stripeAccountId = null,
                     callback = object : ApiResultCallback<Token> {
                     override fun onSuccess(result: Token) {
-                        scope.launch {
-                            try {
-                                val saveResult = viewModel.addPaymentMethodWithExternalAccount(methodData, result.id)
-                                Toast.makeText(
-                                    context,
-                                    saveResult.message,
-                                    if (saveResult.success) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
-                                ).show()
-                                if (saveResult.success) {
-                                    onSaved()
+                        val payoutTokenId = result.id
+                        stripe.createCardToken(
+                            cardParams = params,
+                            stripeAccountId = null,
+                            callback = object : ApiResultCallback<Token> {
+                                override fun onSuccess(chargeToken: Token) {
+                                    scope.launch {
+                                        try {
+                                            val saveResult = viewModel.addPaymentMethodWithExternalAccount(
+                                                methodData = methodData,
+                                                externalAccountToken = payoutTokenId,
+                                                chargeExternalAccountToken = chargeToken.id
+                                            )
+                                            Toast.makeText(
+                                                context,
+                                                saveResult.message,
+                                                if (saveResult.success) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
+                                            ).show()
+                                            if (saveResult.success) {
+                                                onSaved()
+                                            }
+                                        } catch (e: Exception) {
+                                            Toast.makeText(context, e.message ?: "Failed to link card.", Toast.LENGTH_LONG).show()
+                                        } finally {
+                                            isSaving = false
+                                        }
+                                    }
                                 }
-                            } catch (e: Exception) {
-                                Toast.makeText(context, e.message ?: "Failed to link card.", Toast.LENGTH_LONG).show()
-                            } finally {
-                                isSaving = false
+
+                                override fun onError(e: Exception) {
+                                    Toast.makeText(
+                                        context,
+                                        e.message ?: "Failed to prepare card for deposits and payouts.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    isSaving = false
+                                }
                             }
-                        }
+                        )
                     }
 
                     override fun onError(e: Exception) {
@@ -679,7 +773,7 @@ fun AddCardDialog(viewModel: PaymentsViewModel, onDismiss: () -> Unit, onSaved: 
                         color = Color.White
                     )
                 } else {
-                    Text("Save")
+                    Text("Save Card")
                 }
             }
         },
@@ -821,7 +915,7 @@ fun AddBankDialog(viewModel: PaymentsViewModel, onDismiss: () -> Unit, onSaved: 
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Link Bank Account") },
+        title = { Text("Add Bank Account") },
         text = {
             Column(
                 modifier = Modifier
@@ -831,6 +925,11 @@ fun AddBankDialog(viewModel: PaymentsViewModel, onDismiss: () -> Unit, onSaved: 
                     .imePadding(),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                Text(
+                    "US banks can support ACH deposits. Non-US banks are saved for withdrawal payouts.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 OutlinedTextField(
                     value = bankName,
                     onValueChange = { bankName = it },
@@ -887,7 +986,7 @@ fun AddBankDialog(viewModel: PaymentsViewModel, onDismiss: () -> Unit, onSaved: 
                     onValueChange = {},
                     readOnly = true,
                     label = { Text("Currency") },
-                    supportingText = { Text("Availability depends on payout provider support.") },
+                    supportingText = { Text("Bank withdrawals depend on Stripe payout support. Bank deposits are currently limited to US ACH.") },
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -922,7 +1021,7 @@ fun AddBankDialog(viewModel: PaymentsViewModel, onDismiss: () -> Unit, onSaved: 
                     }
                     if (useInstantUsLink) {
                         Text(
-                            text = "Instant mode uses Stripe Financial Connections to securely verify your US bank account.",
+                            text = "Instant mode uses Stripe Financial Connections to link a US bank for ACH deposits. Withdrawal payout setup is tracked separately.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1180,7 +1279,7 @@ fun AddBankDialog(viewModel: PaymentsViewModel, onDismiss: () -> Unit, onSaved: 
                         color = Color.White
                     )
                 } else {
-                    Text("Link Account")
+                    Text("Save Bank")
                 }
             }
         },
@@ -1212,6 +1311,40 @@ private fun buildBankCountries(): List<BankCountryOption> {
     }.sortedBy { it.name }
 }
 
+// --- Mobile money phone normalization (parity with iOS PaymentMethodsViewModel + Firebase normalizeMobileMoneyPhoneE164) ---
+
+private fun normalizeDialCode(value: String): String {
+    val digits = value.filter { it.isDigit() }
+    return if (digits.isEmpty()) "+" else "+$digits"
+}
+
+private fun stripLeadingNationalTrunkZeros(nationalDigits: String, dialDigits: String): String {
+    val digits = nationalDigits
+    if (dialDigits.isEmpty()) return digits
+    if (digits.isEmpty() || digits.first() != '0' || digits.startsWith(dialDigits)) {
+        return digits
+    }
+    val stripped = digits.dropWhile { it == '0' }
+    return if (stripped.length in 8..15) stripped else digits
+}
+
+private fun normalizedMobileMoneyNational(phone: String, dialCode: String): String {
+    val raw = phone.filter { it.isDigit() }
+    val dialDigits = normalizeDialCode(dialCode).filter { it.isDigit() }
+    return stripLeadingNationalTrunkZeros(raw, dialDigits)
+}
+
+private fun canonicalMobileMoneyOtpKey(phone: String, dialCode: String): String {
+    return normalizeDialCode(dialCode) + normalizedMobileMoneyNational(phone, dialCode)
+}
+
+private fun validateMobileMoneyNationalLive(national: String): String? {
+    if (national.isEmpty()) return "Phone number is required."
+    if (national.length < 8) return "Phone number is too short."
+    if (national.length > 15) return "Phone number is too long."
+    return null
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddMobileMoneyDialog(
@@ -1237,11 +1370,13 @@ fun AddMobileMoneyDialog(
     val context = LocalContext.current
 
     val networks = remember(country) { countryNetworks(country) }
-    val dialCode = countryDialCode(country)
+    val rawDialFromCountry = countryDialCode(country)
+    val normalizedDial = normalizeDialCode(rawDialFromCountry)
+    val nationalDigits = normalizedMobileMoneyNational(phone, rawDialFromCountry)
+    val canonicalOtpKey = canonicalMobileMoneyOtpKey(phone, rawDialFromCountry)
     val currency = countryCurrency(country)
-    val fullPhone = "$dialCode$phone"
-    val otpSent = otpSentForPhone == fullPhone
-    val otpVerified = otpVerifiedForPhone == fullPhone
+    val otpSent = otpSentForPhone == canonicalOtpKey
+    val otpVerified = otpVerifiedForPhone == canonicalOtpKey
     val isBusy = isSendingOtp || isVerifyingOtp || isSaving
 
     AlertDialog(
@@ -1319,11 +1454,13 @@ fun AddMobileMoneyDialog(
                     value = phone,
                     onValueChange = {
                         phone = it.filter { ch -> ch.isDigit() }
-                        phoneError = validatePhoneNumberLive(phone)
+                        phoneError = validateMobileMoneyNationalLive(
+                            normalizedMobileMoneyNational(phone, rawDialFromCountry)
+                        )
                     },
                     label = { Text("Phone Number") },
                     isError = phoneError != null,
-                    prefix = { Text("$dialCode ") },
+                    prefix = { Text("$normalizedDial ") },
                     supportingText = { Text(phoneError ?: "Enter the local number without the country code.") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     singleLine = true,
@@ -1342,7 +1479,7 @@ fun AddMobileMoneyDialog(
                 ) {
                     OutlinedButton(
                         onClick = {
-                            val error = validatePhoneNumberLive(phone)
+                            val error = validateMobileMoneyNationalLive(nationalDigits)
                             if (error != null) {
                                 phoneError = error
                                 Toast.makeText(context, error, Toast.LENGTH_LONG).show()
@@ -1353,8 +1490,8 @@ fun AddMobileMoneyDialog(
                                 isSendingOtp = true
                                 try {
                                     val result = viewModel.requestMobileMoneyPhoneOtp(
-                                        phone = fullPhone,
-                                        dialCode = dialCode
+                                        phone = nationalDigits,
+                                        dialCode = normalizedDial
                                     )
                                     Toast.makeText(
                                         context,
@@ -1362,7 +1499,7 @@ fun AddMobileMoneyDialog(
                                         if (result.success) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
                                     ).show()
                                     if (result.success) {
-                                        otpSentForPhone = fullPhone
+                                        otpSentForPhone = canonicalOtpKey
                                         otpVerifiedForPhone = null
                                     }
                                 } finally {
@@ -1385,7 +1522,7 @@ fun AddMobileMoneyDialog(
 
                     OutlinedButton(
                         onClick = {
-                            val error = validatePhoneNumberLive(phone)
+                            val error = validateMobileMoneyNationalLive(nationalDigits)
                             if (error != null) {
                                 phoneError = error
                                 Toast.makeText(context, error, Toast.LENGTH_LONG).show()
@@ -1400,8 +1537,8 @@ fun AddMobileMoneyDialog(
                                 isVerifyingOtp = true
                                 try {
                                     val result = viewModel.verifyMobileMoneyPhoneOtp(
-                                        phone = fullPhone,
-                                        dialCode = dialCode,
+                                        phone = nationalDigits,
+                                        dialCode = normalizedDial,
                                         code = otpCode.trim()
                                     )
                                     Toast.makeText(
@@ -1410,8 +1547,8 @@ fun AddMobileMoneyDialog(
                                         if (result.success) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
                                     ).show()
                                     if (result.success) {
-                                        otpSentForPhone = fullPhone
-                                        otpVerifiedForPhone = fullPhone
+                                        otpSentForPhone = canonicalOtpKey
+                                        otpVerifiedForPhone = canonicalOtpKey
                                     }
                                 } finally {
                                     isVerifyingOtp = false
@@ -1462,7 +1599,8 @@ fun AddMobileMoneyDialog(
                 enabled = !isBusy && otpVerified,
                 onClick = {
                 if (isSaving) return@Button
-                val error = validatePhoneNumberLive(phone) ?: if (name.isBlank()) "Registered name is required." else null
+                val error = validateMobileMoneyNationalLive(nationalDigits)
+                    ?: if (name.isBlank()) "Registered name is required." else null
                 if (error != null) {
                     phoneError = error
                     Toast.makeText(context, error, Toast.LENGTH_LONG).show()
@@ -1476,11 +1614,11 @@ fun AddMobileMoneyDialog(
                     isSaving = true
                     try {
                         val result = viewModel.addMobileMoneyAccount(
-                            phone = fullPhone,
+                            phone = nationalDigits,
                             network = network,
                             registeredName = name,
                             country = country,
-                            dialCode = dialCode,
+                            dialCode = normalizedDial,
                             currency = currency
                         )
                         Toast.makeText(
@@ -1552,5 +1690,3 @@ private fun validatePhoneNumberLive(input: String): String? {
     if (input.length > 15) return "Phone number is too long."
     return null
 }
-
-

@@ -9,6 +9,18 @@ final class PrivacyPolicyViewModel: ObservableObject {
     @Published var errorMessage: String?
 
     private let repository = AppConfigRepository()
+    let publicPrivacyPolicyURLString = "https://volunteersapp-968b2.web.app/privacy.html"
+    let deleteAccountURLString = "mailto:support@softsolutionstech.com?subject=Account%20Deletion%20Request"
+    let deleteAccountContact = "support@softsolutionstech.com"
+    let supportEmail = "support@softsolutionstech.com"
+
+    var publicPrivacyPolicyURL: URL? {
+        URL(string: publicPrivacyPolicyURLString)
+    }
+
+    var deleteAccountURL: URL? {
+        URL(string: deleteAccountURLString)
+    }
 
     func refresh() async {
         isLoading = true
@@ -35,10 +47,11 @@ final class PrivacyPolicyViewModel: ObservableObject {
         AppConfigTextRecord(
             title: "Privacy Policy",
             content: """
-            Volunteers App collects only the data needed to provide account access, matching, messaging, and wallet features.
-            We use profile data, activity records, and transaction metadata to run core app functionality and support requests.
-            Sensitive operations such as payments and verification are handled through secure providers and role-based access controls.
-            We do not sell personal information, and users can request updates or deletion of profile data through support.
+            Volunteers App collects the information needed to provide account access, messaging, community activity, events, wallet tools, and role-based support.
+            Profile information, activity records, uploaded media, and transaction metadata are used to operate the app, improve safety, and respond to support requests.
+            When enabled by you, the app may use notifications for alerts, location for nearby marketplace activity, and camera or microphone access for live sessions and media sharing.
+            Payments, messaging, analytics, storage, and live infrastructure may be supported by secure third-party services that help deliver core app functionality.
+            We do not sell personal information, and users can request updates or deletion of profile data by contacting support@softsolutionstech.com.
             """,
             updatedAt: nil
         )

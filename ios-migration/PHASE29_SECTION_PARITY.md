@@ -12,6 +12,8 @@ Completed in this phase:
   - Storage folders: `gallery_uploads`
 - Updated `ios-migration/FIREBASE_CONTRACT.md` with the same legacy/active structure references.
 - Added audit script: `ios-migration/scripts/android_ios_contract_diff.ps1`
+- Added current Android implementation handoff: `ios-migration/ANDROID_UI_UX_HANDOFF.md`
+  covering recent iOS UI/UX decisions for Social Inbox media/reply/delete/calls, Wallet deposit quotes, Payment Methods copy, Send Money conversion validation, and role/error UX.
 - Hardened community create loops for iOS starter:
   - MindLoom now writes/reads Android-compatible paths (`users/{uid}/jokes` + `collectionGroup("jokes")`).
   - MindLoom create flow supports text, image, video, and document uploads.

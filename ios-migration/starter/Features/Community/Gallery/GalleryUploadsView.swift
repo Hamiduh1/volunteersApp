@@ -1,6 +1,7 @@
 import SwiftUI
 import PhotosUI
 import UIKit
+import FirebaseCore
 
 struct GalleryUploadsView: View {
     let user: AppSessionUser

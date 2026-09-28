@@ -1,7 +1,6 @@
 import Foundation
 import FirebaseAuth
 import FirebaseFirestore
-import FirebaseFirestoreSwift
 
 final class EventsRepository {
     private let db = Firestore.firestore()
@@ -64,37 +63,21 @@ final class EventsRepository {
     func applyToEvent(eventId: String, user: AppSessionUser, userName: String? = nil) async throws {
         let normalizedEventId = normalizeDocumentId(eventId)
         guard !normalizedEventId.isEmpty else { return }
+        let result = try await FunctionsService.shared.callMap(
+            function: .applyForEvent,
+            data: ["eventId": normalizedEventId]
+        )
 
-        let eventRef = db.collection(FirestoreCollection.events.rawValue).document(normalizedEventId)
-        let eventDoc = try await eventRef.getDocument()
-        let eventData = eventDoc.data() ?? [:]
+        let success = (result["success"] as? Bool) ?? false
+        if success { return }
 
-        let payload: [String: Any] = [
-            "applicationId": user.uid,
-            "eventId": normalizedEventId,
-            "eventTitle": (eventData["title"] as? String) ?? "",
-            "userId": user.uid,
-            "volunteerUid": user.uid,
-            "volunteerId": user.uid,
-            "volunteerName": userName ?? "",
-            "volunteerEmail": user.email ?? "",
-            "organizerId": (eventData["organizerId"] as? String) ?? "",
-            "organizerUid": (eventData["organizerUid"] as? String) ?? ((eventData["organizerId"] as? String) ?? ""),
-            "status": "PENDING",
-            "appliedAt": FieldValue.serverTimestamp(),
-            "appliedDate": FieldValue.serverTimestamp(),
-            "lastUpdatedAt": FieldValue.serverTimestamp()
-        ]
+        let explicitMessage = (result["message"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let explicitMessage, !explicitMessage.isEmpty {
+            throw EventApplyError(message: explicitMessage)
+        }
 
-        try await eventRef
-            .collection(FirestoreSubcollection.applications.rawValue)
-            .document(user.uid)
-            .setData(payload, merge: true)
-
-        let rootId = "\(normalizedEventId)_\(user.uid)"
-        try? await db.collection(FirestoreCollection.applications.rawValue)
-            .document(rootId)
-            .setData(payload, merge: true)
+        throw EventApplyError(message: "Event signup failed. Please try again.")
     }
 
     func fetchEventApplication(eventId: String, uid: String) async throws -> EventApplicationRecord? {
@@ -115,6 +98,7 @@ final class EventsRepository {
             id: snap.documentID,
             applicationId: data.firstNonEmptyString(keys: ["applicationId", "id"]) ?? snap.documentID,
             eventId: data.firstNonEmptyString(keys: ["eventId"]) ?? normalizedEventId,
+            eventTitle: data.firstNonEmptyString(keys: ["eventTitle", "title"]),
             volunteerId: data.firstNonEmptyString(keys: ["volunteerId", "userId", "volunteerUid"]),
             volunteerUid: data.firstNonEmptyString(keys: ["volunteerUid", "userId", "volunteerId"]),
             userId: data.firstNonEmptyString(keys: ["userId", "volunteerUid", "volunteerId"]),
@@ -123,8 +107,16 @@ final class EventsRepository {
             organizerId: data.firstNonEmptyString(keys: ["organizerId"]),
             organizerUid: data.firstNonEmptyString(keys: ["organizerUid", "organizerId"]),
             status: ApplicationStatus(rawValue: (data.firstNonEmptyString(keys: ["status"]) ?? "UNKNOWN").uppercased()) ?? .unknown,
+            transactionAmount: data.firstDouble(keys: ["transactionAmount", "organizerNetAmount", "amount"]),
+            ticketPrice: data.firstDouble(keys: ["ticketPrice", "eventFee", "payment", "amount"]),
+            ownerFeeRate: data.firstDouble(keys: ["ownerFeeRate"]),
+            ownerFeeAmount: data.firstDouble(keys: ["ownerFeeAmount"]),
+            organizerNetAmount: data.firstDouble(keys: ["organizerNetAmount", "transactionAmount"]),
+            paymentStatus: data.firstNonEmptyString(keys: ["paymentStatus"]),
+            currency: data.firstNonEmptyString(keys: ["currency"]),
             appliedAt: data.firstTimestamp(keys: ["appliedAt", "appliedDate", "createdAt", "timestamp"]),
             appliedDate: data.firstTimestamp(keys: ["appliedDate", "appliedAt", "createdAt", "timestamp"]),
+            paymentProcessedAt: data.firstTimestamp(keys: ["paymentProcessedAt", "paidAt"]),
             lastUpdatedAt: data.firstTimestamp(keys: ["lastUpdatedAt", "updatedAt"])
         )
     }
@@ -139,6 +131,11 @@ final class EventsRepository {
         }
         return segments.last ?? trimmed
     }
+}
+
+private struct EventApplyError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
 }
 
 private extension Dictionary where Key == String, Value == Any {
@@ -167,6 +164,21 @@ private extension Dictionary where Key == String, Value == Any {
                 }
                 if raw > 0 {
                     return Timestamp(date: Date(timeIntervalSince1970: raw))
+                }
+            }
+        }
+        return nil
+    }
+
+    func firstDouble(keys: [String]) -> Double? {
+        for key in keys {
+            if let number = self[key] as? NSNumber {
+                return number.doubleValue
+            }
+            if let text = self[key] as? String {
+                let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: "")
+                if let value = Double(cleaned) {
+                    return value
                 }
             }
         }

@@ -257,12 +257,28 @@ struct AdminRoleResponsibilitiesSection: View {
     let screenKey: String
     let fallbackGuide: AdminRoleResponsibilitiesGuide
     @StateObject private var configStore = AdminRoleResponsibilitiesConfigStore.shared
+    @State private var responsibilitiesExpanded = false
 
     var body: some View {
-        Section("Role Responsibilities") {
-            AdminRoleResponsibilitiesContent(
-                guide: configStore.guide(for: screenKey, fallback: fallbackGuide)
-            )
+        Section {
+            DisclosureGroup(isExpanded: $responsibilitiesExpanded) {
+                AdminRoleResponsibilitiesContent(
+                    guide: configStore.guide(for: screenKey, fallback: fallbackGuide)
+                )
+                .padding(.top, 6)
+            } label: {
+                rolesAndResponsibilitiesLabel
+            }
+        }
+    }
+
+    private var rolesAndResponsibilitiesLabel: some View {
+        Label {
+            Text("Roles & responsibilities")
+                .font(.subheadline.weight(.semibold))
+        } icon: {
+            Image(systemName: "person.2.wave.2")
+                .foregroundStyle(.secondary)
         }
     }
 }
@@ -271,13 +287,37 @@ struct AdminRoleResponsibilitiesCard: View {
     let screenKey: String
     let fallbackGuide: AdminRoleResponsibilitiesGuide
     @StateObject private var configStore = AdminRoleResponsibilitiesConfigStore.shared
+    @State private var responsibilitiesExpanded = false
 
     var body: some View {
-        GroupBox("Role Responsibilities") {
+        DisclosureGroup(isExpanded: $responsibilitiesExpanded) {
             AdminRoleResponsibilitiesContent(
                 guide: configStore.guide(for: screenKey, fallback: fallbackGuide)
             )
-            .padding(.top, 4)
+            .padding(.top, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            rolesAndResponsibilitiesLabel
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.primary.opacity(0.06), lineWidth: 1)
+        )
+    }
+
+    private var rolesAndResponsibilitiesLabel: some View {
+        Label {
+            Text("Roles & responsibilities")
+                .font(.headline.weight(.semibold))
+        } icon: {
+            Image(systemName: "person.text.rectangle")
+                .foregroundStyle(.secondary)
         }
     }
 }
@@ -286,22 +326,32 @@ private struct AdminRoleResponsibilitiesContent: View {
     let guide: AdminRoleResponsibilitiesGuide
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             Text(guide.roleTitle)
                 .font(.subheadline.weight(.semibold))
             Text(guide.mission)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            ForEach(Array(guide.responsibilities.enumerated()), id: \.offset) { _, item in
-                Text("- \(item)")
-                    .font(.caption)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(guide.responsibilities.enumerated()), id: \.offset) { _, item in
+                    HStack(alignment: .top, spacing: 6) {
+                        Text("•")
+                            .foregroundStyle(.secondary)
+                        Text(item)
+                            .font(.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
             if let escalation = guide.escalationRule, !escalation.isEmpty {
                 Text("Escalation: \(escalation)")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
+                    .padding(.top, 2)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

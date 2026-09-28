@@ -66,23 +66,6 @@ class PaymentsViewModel : ViewModel() {
                     return@addSnapshotListener
                 }
 
-                snapshot?.documents?.forEach { doc ->
-                    val last4 = doc.getString("last4")
-                    if (!last4.isNullOrBlank()) return@forEach
-
-                    val type = doc.getString("type") ?: return@forEach
-                    val masked = when (type) {
-                        "CARD" -> doc.getString("cardNumber")
-                        "BANK" -> doc.getString("accountNumber")
-                        else -> null
-                    }
-
-                    val derivedLast4 = extractLast4(masked)
-                    if (derivedLast4 != null) {
-                        doc.reference.update("last4", derivedLast4)
-                    }
-                }
-
                 val list = snapshot?.documents?.mapNotNull { doc ->
                     when (doc.getString("type")) {
                         "BANK" -> doc.toObject(PaymentMethod.BankAccount::class.java)?.copy(id = doc.id)
@@ -99,12 +82,28 @@ class PaymentsViewModel : ViewModel() {
 
     private fun normalizeMethodType(type: String?): String = type?.trim()?.uppercase() ?: ""
 
-    private fun defaultSavedMessage(type: String?): String {
+    private fun defaultSavedMessage(type: String?, countryCode: String? = null): String {
         return when (normalizeMethodType(type)) {
-            "CARD" -> "Card saved successfully."
-            "BANK" -> "Bank account saved successfully."
+            "CARD" -> "Card saved. Deposit setup is ready. Card withdrawals use separate payout setup."
+            "BANK" -> if (countryCode?.trim()?.uppercase() == "US") {
+                "US bank saved. ACH deposit setup is ready. Bank withdrawals use separate payout setup."
+            } else {
+                "Bank account saved. Non-US banks are saved for bank withdrawals. Bank deposits are currently limited to US ACH."
+            }
             "MOBILE_MONEY" -> "Mobile money number saved successfully."
             else -> "Payment method saved successfully."
+        }
+    }
+
+    private fun pendingLinkingMessage(type: String?, countryCode: String? = null, detail: String): String {
+        return when (normalizeMethodType(type)) {
+            "CARD" -> "Card saved for deposits. Withdrawal payout setup is still pending: $detail"
+            "BANK" -> if (countryCode?.trim()?.uppercase() == "US") {
+                "US bank saved. ACH deposit setup and withdrawal payout setup are completed separately, and Stripe still needs more linking: $detail"
+            } else {
+                "Bank account saved. Non-US banks are for bank withdrawals, and Stripe still needs to finish payout linking: $detail"
+            }
+            else -> detail
         }
     }
 
@@ -157,7 +156,11 @@ class PaymentsViewModel : ViewModel() {
         val paymentMethodId = resultMap["paymentMethodId"] as? String
             ?: throw IllegalStateException("Failed to save payment method.")
         val type = methodData["type"] as? String
-        val message = resultMap["message"] as? String ?: defaultSavedMessage(type)
+        val countryCode = methodData["country"] as? String
+        val message = when (normalizeMethodType(type)) {
+            "CARD", "BANK" -> defaultSavedMessage(type, countryCode)
+            else -> resultMap["message"] as? String ?: defaultSavedMessage(type, countryCode)
+        }
         return PaymentMethodActionResult(
             success = true,
             message = message,
@@ -182,6 +185,7 @@ class PaymentsViewModel : ViewModel() {
         chargeExternalAccountToken: String? = null
     ): PaymentMethodActionResult {
         val methodType = methodData["type"] as? String
+        val countryCode = methodData["country"] as? String
         var createdPaymentMethodId: String? = null
         return try {
             val addResult = addPaymentMethodInternal(methodData)
@@ -205,16 +209,17 @@ class PaymentsViewModel : ViewModel() {
             addResult
         } catch (e: Exception) {
             Log.e("PaymentsVM", "addPaymentMethodWithExternalAccount failed", e)
-            val isBank = methodType.equals("BANK", ignoreCase = true)
-            val bankSavedButAttachFailed = isBank && !createdPaymentMethodId.isNullOrBlank()
+            val savedButAttachFailed =
+                !createdPaymentMethodId.isNullOrBlank() &&
+                    (methodType.equals("BANK", ignoreCase = true) || methodType.equals("CARD", ignoreCase = true))
             val baseMessage = toUserMessage(e, "Failed to save payment method.")
-            val userMessage = if (bankSavedButAttachFailed) {
-                "Bank account saved. Additional Stripe linking is pending: $baseMessage"
+            val userMessage = if (savedButAttachFailed) {
+                pendingLinkingMessage(methodType, countryCode, baseMessage)
             } else {
                 baseMessage
             }
             PaymentMethodActionResult(
-                success = bankSavedButAttachFailed,
+                success = savedButAttachFailed,
                 message = userMessage,
                 paymentMethodId = createdPaymentMethodId
             )
@@ -250,7 +255,7 @@ class PaymentsViewModel : ViewModel() {
                 ?: throw IllegalStateException("No response from server.")
             val paymentMethodId = resultMap["paymentMethodId"] as? String
                 ?: throw IllegalStateException("Failed to save bank account.")
-            val message = resultMap["message"] as? String ?: "US bank account linked successfully."
+            val message = defaultSavedMessage("BANK", "US")
             PaymentMethodActionResult(
                 success = true,
                 message = message,
@@ -494,15 +499,17 @@ class PaymentsViewModel : ViewModel() {
 
     suspend fun getPayoutSetupLink(): String {
         val accountMap = FunctionsClient.callMap("createConnectAccount")
-        val accountId = accountMap?.get("accountId") as? String
-            ?: throw IllegalStateException("Payout account not available.")
-
-        val linkMap = FunctionsClient.callMap(
-            "createConnectOnboardingLink",
-            mapOf("accountId" to accountId)
-        )
+        val linkMap = FunctionsClient.callMap("createConnectOnboardingLink")
         return linkMap?.get("url") as? String
             ?: throw IllegalStateException("Payout setup link not available.")
+    }
+
+    suspend fun resetPayoutSetup(): String {
+        val result = FunctionsClient.callMap(
+            "resetPayoutSetup",
+            mapOf("resetStripeCustomer" to true)
+        ) ?: throw IllegalStateException("No response from server.")
+        return result["message"] as? String ?: "Payout setup was reset."
     }
 
     suspend fun getPayoutSetupStatus(): PayoutSetupStatus {
@@ -518,12 +525,6 @@ class PaymentsViewModel : ViewModel() {
     override fun onCleared() {
         super.onCleared()
         methodsListener?.remove()
-    }
-
-    private fun extractLast4(masked: String?): String? {
-        if (masked.isNullOrBlank()) return null
-        val digits = masked.filter { it.isDigit() }
-        return if (digits.length >= 4) digits.takeLast(4) else null
     }
 
     private fun validateAccountNumber(number: String): String? {

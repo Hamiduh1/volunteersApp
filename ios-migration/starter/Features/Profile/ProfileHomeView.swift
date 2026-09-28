@@ -3,281 +3,392 @@ import PhotosUI
 import UIKit
 
 struct ProfileHomeView: View {
-    private enum SectionAnchor {
-        static let dashboard = "profile_dashboard"
-        static let details = "profile_details"
-        static let privacy = "profile_privacy"
-        static let signout = "profile_signout"
-    }
-
     let user: AppSessionUser
+    private let embedded: Bool
     @StateObject private var viewModel = ProfileHomeViewModel()
     @State private var selectedPhotoItem: PhotosPickerItem?
 
+    init(user: AppSessionUser, embedded: Bool = false) {
+        self.user = user
+        self.embedded = embedded
+    }
+
     var body: some View {
-        NavigationStack {
-            ScrollViewReader { proxy in
-                Form {
-                    Section {
-                        dashboardHomeSection(proxy: proxy)
-                    }
-                    .id(SectionAnchor.dashboard)
-
-                    Section {
-                        HStack(spacing: 14) {
-                            avatarView
-                                .frame(width: 72, height: 72)
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(displayName)
-                                    .font(.headline)
-                                Text(viewModel.profile.email.isEmpty ? (user.email ?? "") : viewModel.profile.email)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text("Role: \(roleText)")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.vertical, 4)
-
-                        PhotosPicker(
-                            selection: $selectedPhotoItem,
-                            matching: .images,
-                            preferredItemEncoding: .automatic
-                        ) {
-                            if viewModel.isUploadingImage {
-                                HStack {
-                                    ProgressView()
-                                    Text("Uploading image...")
-                                }
-                            } else {
-                                Label("Change Profile Photo", systemImage: "photo")
-                            }
-                        }
-                    }
-
-                    if let status = viewModel.statusMessage, !status.isEmpty {
-                        Section {
-                            Text(status)
-                                .font(.subheadline)
-                                .foregroundStyle(.green)
-                        }
-                    }
-
-                    Section("Profile Details") {
-                        TextField("Name", text: $viewModel.name)
-                        TextField("Username", text: $viewModel.username)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        TextField("Phone Number", text: $viewModel.phoneNumber)
-                            .keyboardType(.phonePad)
-
-                        Button {
-                            Task { await viewModel.save(uid: user.uid) }
-                        } label: {
-                            if viewModel.isSaving {
-                                ProgressView()
-                            } else {
-                                Text("Save Profile")
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(viewModel.isSaving)
-                    }
-                    .id(SectionAnchor.details)
-
-                    Section("Privacy & Support") {
-                        NavigationLink("AI Assistant") {
-                            AIAssistantView()
-                        }
-                        NavigationLink("Notification Settings") {
-                            NotificationSettingsView(user: user)
-                        }
-                        NavigationLink("Community Alerts") {
-                            CommunityAlertsView(user: user)
-                        }
-                        NavigationLink("Privacy Policy") {
-                            PrivacyPolicyView()
-                        }
-                        NavigationLink("Terms & Conditions") {
-                            TermsAndConditionsView()
-                        }
-                        NavigationLink("Support Center") {
-                            SupportCenterView()
-                        }
-                        NavigationLink("Security Center") {
-                            AccountSecurityView(email: viewModel.profile.email.isEmpty ? (user.email ?? "") : viewModel.profile.email)
-                        }
-                    }
-                    .id(SectionAnchor.privacy)
-
-                    Section {
-                        Button("Sign Out", role: .destructive) {
-                            try? AuthService.shared.signOut()
-                        }
-                    }
-                    .id(SectionAnchor.signout)
-                }
-                .navigationTitle("Profile")
-                .task { await viewModel.refresh(uid: user.uid) }
-                .refreshable { await viewModel.refresh(uid: user.uid) }
-                .onChange(of: selectedPhotoItem) { newValue in
-                    guard let newValue else { return }
-                    Task {
-                        if let data = try? await newValue.loadTransferable(type: Data.self) {
-                            let imageData: Data
-                            if let uiImage = UIImage(data: data),
-                               let jpeg = uiImage.jpegData(compressionQuality: 0.85) {
-                                imageData = jpeg
-                            } else {
-                                imageData = data
-                            }
-                            await viewModel.uploadProfileImage(uid: user.uid, jpegData: imageData)
-                        }
-                    }
-                }
-                .alert("Error", isPresented: Binding(
-                    get: { viewModel.errorMessage != nil },
-                    set: { if !$0 { viewModel.errorMessage = nil } }
-                )) {
-                    Button("OK", role: .cancel) {}
-                } message: {
-                    Text(viewModel.errorMessage ?? "Unknown error")
+        Group {
+            if embedded {
+                profileContent
+            } else {
+                NavigationStack {
+                    profileContent
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func dashboardHomeSection(proxy: ScrollViewProxy) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Dashboard Home")
-                .font(.headline)
+    private var profileContent: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                heroCard
+                identityCard
 
-            Text("Android-style volunteer profile command center and quick navigation.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                if let status = viewModel.statusMessage, !status.isEmpty {
+                    statusBanner(status)
+                }
 
-            HStack(spacing: 8) {
-                dashboardMetric(value: roleText, label: "Role")
-                dashboardMetric(
-                    value: viewModel.profile.email.isEmpty ? (user.email ?? "--") : viewModel.profile.email,
-                    label: "Email"
-                )
-                dashboardMetric(
-                    value: viewModel.phoneNumber.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "--" : viewModel.phoneNumber,
-                    label: "Phone"
-                )
+                profileDetailsCard
+                privacySupportCard
             }
-
-            HStack(spacing: 10) {
-                NavigationLink {
-                    MyActivityView(user: user)
-                } label: {
-                    dashboardTileLabel(title: "My Activity", icon: "checklist")
-                }
-                .buttonStyle(.plain)
-
-                NavigationLink {
-                    GlobalWalletHomeView(user: user)
-                } label: {
-                    dashboardTileLabel(title: "Wallet", icon: "wallet.pass.fill")
-                }
-                .buttonStyle(.plain)
-
-                NavigationLink {
-                    CommunityHubView(user: user)
-                } label: {
-                    dashboardTileLabel(title: "Community", icon: "person.3.fill")
-                }
-                .buttonStyle(.plain)
-            }
-
-            HStack(spacing: 8) {
-                dashboardQuickButton("Details") {
-                    withAnimation { proxy.scrollTo(SectionAnchor.details, anchor: .top) }
-                }
-                dashboardQuickButton("Privacy") {
-                    withAnimation { proxy.scrollTo(SectionAnchor.privacy, anchor: .top) }
-                }
-                dashboardQuickButton("Sign out") {
-                    withAnimation { proxy.scrollTo(SectionAnchor.signout, anchor: .top) }
-                }
-            }
-
-            HStack(spacing: 8) {
-                NavigationLink {
-                    EventsListView(user: user)
-                } label: {
-                    Label("Events", systemImage: "calendar.badge.clock")
-                        .font(.caption.weight(.semibold))
-                }
-                .buttonStyle(.bordered)
-
-                NavigationLink {
-                    JobsListView(user: user)
-                } label: {
-                    Label("Jobs", systemImage: "briefcase.fill")
-                        .font(.caption.weight(.semibold))
-                }
-                .buttonStyle(.bordered)
-
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 28)
+        }
+        .background(
+            LinearGradient(
+                colors: [
+                    Color(.systemGroupedBackground),
+                    Color(.secondarySystemGroupedBackground).opacity(0.42)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+        )
+        .navigationTitle("Profile")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink {
                     AIAssistantView()
                 } label: {
-                    Label("AI Assistant", systemImage: "sparkles")
-                        .font(.caption.weight(.semibold))
+                    Image(systemName: "sparkles")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color.blue, Color.cyan],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                        )
                 }
-                .buttonStyle(.bordered)
+                .accessibilityLabel("AI Assistant")
+            }
+        }
+        .task { await viewModel.refresh(uid: user.uid) }
+        .refreshable { await viewModel.refresh(uid: user.uid) }
+        .onChange(of: selectedPhotoItem) { newValue in
+            guard let newValue else { return }
+            Task {
+                if let data = try? await newValue.loadTransferable(type: Data.self) {
+                    let imageData: Data
+                    if let uiImage = UIImage(data: data),
+                       let jpeg = uiImage.jpegData(compressionQuality: 0.85) {
+                        imageData = jpeg
+                    } else {
+                        imageData = data
+                    }
+                    await viewModel.uploadProfileImage(uid: user.uid, jpegData: imageData)
+                }
+            }
+        }
+        .alert("Error", isPresented: Binding(
+            get: { viewModel.errorMessage != nil },
+            set: { if !$0 { viewModel.errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(viewModel.errorMessage ?? "Unknown error")
+        }
+    }
+
+    @ViewBuilder
+    private var heroCard: some View {
+        ZStack(alignment: .topTrailing) {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.07, green: 0.19, blue: 0.33),
+                            Color(red: 0.12, green: 0.37, blue: 0.51),
+                            Color(red: 0.10, green: 0.49, blue: 0.67)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .stroke(Color.white.opacity(0.16), lineWidth: 1)
+                )
+
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Volunteer Profile")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.88))
+                Text("Manage your account")
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.white)
+                Text("Update your identity details and access privacy and support tools.")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.88))
+            }
+            .padding(18)
+
+            Text(roleText)
+                .font(.caption2.weight(.semibold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.ultraThinMaterial, in: Capsule())
+                .foregroundStyle(.white)
+                .padding(12)
+        }
+        .shadow(color: Color.black.opacity(0.12), radius: 14, x: 0, y: 8)
+    }
+
+    @ViewBuilder
+    private var identityCard: some View {
+        profileCard(tint: .blue) {
+            HStack(alignment: .top, spacing: 14) {
+                avatarView
+                    .frame(width: 78, height: 78)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(displayName)
+                        .font(.headline.weight(.semibold))
+                    Text(profileEmail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("Role: \(roleText)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer(minLength: 0)
+            }
+
+            PhotosPicker(
+                selection: $selectedPhotoItem,
+                matching: .images,
+                preferredItemEncoding: .automatic
+            ) {
+                if viewModel.isUploadingImage {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Uploading image...")
+                    }
+                    .frame(maxWidth: .infinity)
+                } else {
+                    Label("Change Profile Photo", systemImage: "photo")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .buttonStyle(.bordered)
+            .tint(.blue)
+        }
+    }
+
+    @ViewBuilder
+    private var profileDetailsCard: some View {
+        profileCard(tint: .teal) {
+            Text("Profile Details")
+                .font(.headline.weight(.semibold))
+
+            modernField("Name", text: $viewModel.name, icon: "person.fill")
+            modernField("Username", text: $viewModel.username, icon: "at")
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            modernField("Phone Number", text: $viewModel.phoneNumber, icon: "phone.fill")
+                .keyboardType(.phonePad)
+
+            Button {
+                Task { await viewModel.save(uid: user.uid) }
+            } label: {
+                if viewModel.isSaving {
+                    ProgressView()
+                        .tint(.white)
+                        .frame(maxWidth: .infinity)
+                } else {
+                    Text("Save Profile")
+                        .font(.subheadline.weight(.bold))
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.blue)
+            .disabled(viewModel.isSaving)
+        }
+    }
+
+    @ViewBuilder
+    private var privacySupportCard: some View {
+        profileCard(tint: .indigo) {
+            Text("Privacy & Support")
+                .font(.headline.weight(.semibold))
+
+            supportNavRow(
+                title: "Notification Settings",
+                subtitle: "Choose alerts you want to receive.",
+                icon: "bell.badge.fill",
+                tint: .indigo
+            ) {
+                NotificationSettingsView(user: user)
+            }
+
+            supportNavRow(
+                title: "Community Alerts",
+                subtitle: "Review platform and community notices.",
+                icon: "megaphone.fill",
+                tint: .teal
+            ) {
+                CommunityAlertsView(user: user)
+            }
+
+            supportNavRow(
+                title: "Blocked Users",
+                subtitle: "Review and unblock hidden members.",
+                icon: "hand.raised.slash.fill",
+                tint: .red
+            ) {
+                BlockedUsersView(user: user)
+            }
+
+            supportNavRow(
+                title: "Privacy Policy",
+                subtitle: "See how your information is managed.",
+                icon: "hand.raised.fill",
+                tint: .orange
+            ) {
+                PrivacyPolicyView()
+            }
+
+            supportNavRow(
+                title: "Terms & Conditions",
+                subtitle: "Read platform use rules and expectations.",
+                icon: "doc.text.fill",
+                tint: .purple
+            ) {
+                TermsAndConditionsView()
+            }
+
+            supportNavRow(
+                title: "Support Center",
+                subtitle: "Contact support by phone, email, or chat.",
+                icon: "person.2.badge.gearshape.fill",
+                tint: .blue
+            ) {
+                SupportCenterView()
+            }
+
+            supportNavRow(
+                title: "Security Center",
+                subtitle: "Password reset and account safety actions.",
+                icon: "lock.shield.fill",
+                tint: .pink
+            ) {
+                AccountSecurityView(email: profileEmail)
             }
         }
     }
 
     @ViewBuilder
-    private func dashboardMetric(value: String, label: String) -> some View {
-        VStack(spacing: 2) {
-            Text(value)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
-            Text(label)
-                .font(.caption2)
+    private func statusBanner(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark.seal.fill")
+                .foregroundStyle(.green)
+            Text(message)
+                .font(.footnote)
                 .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
-    }
-
-    @ViewBuilder
-    private func dashboardTileLabel(title: String, icon: String) -> some View {
-        VStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.subheadline)
-                .foregroundStyle(.blue)
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(
-            RoundedRectangle(cornerRadius: 10)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.green.opacity(0.10))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.green.opacity(0.20), lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private func profileCard<Content: View>(tint: Color, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            content()
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(.systemBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(tint.opacity(0.14), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.05), radius: 8, x: 0, y: 4)
+    }
+
+    @ViewBuilder
+    private func modernField(_ title: String, text: Binding<String>, icon: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.blue)
+                .frame(width: 20)
+            TextField(title, text: text)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Color(.secondarySystemGroupedBackground))
         )
     }
 
     @ViewBuilder
-    private func dashboardQuickButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .buttonStyle(.bordered)
-            .font(.caption.weight(.semibold))
+    private func supportNavRow<Destination: View>(
+        title: String,
+        subtitle: String,
+        icon: String,
+        tint: Color,
+        @ViewBuilder destination: () -> Destination
+    ) -> some View {
+        NavigationLink {
+            destination()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(tint.opacity(0.14)))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 4)
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -292,43 +403,32 @@ struct ProfileHomeView: View {
                         .resizable()
                         .scaledToFill()
                 case .failure:
-                    ZStack {
-                        Circle().fill(Color.gray.opacity(0.2))
-                        BrandSymbolView(
-                            assetName: BrandAsset.avatarPlaceholder,
-                            fallbackSystemName: "person.fill",
-                            size: 28,
-                            tint: .secondary
-                        )
-                    }
+                    avatarPlaceholder
                 case .empty:
                     ZStack {
                         Circle().fill(Color.gray.opacity(0.25))
                         ProgressView()
                     }
                 @unknown default:
-                    ZStack {
-                        Circle().fill(Color.gray.opacity(0.2))
-                        BrandSymbolView(
-                            assetName: BrandAsset.avatarPlaceholder,
-                            fallbackSystemName: "person.fill",
-                            size: 28,
-                            tint: .secondary
-                        )
-                    }
+                    avatarPlaceholder
                 }
             }
             .clipShape(Circle())
         } else {
-            ZStack {
-                Circle().fill(Color.gray.opacity(0.2))
-                BrandSymbolView(
-                    assetName: BrandAsset.avatarPlaceholder,
-                    fallbackSystemName: "person.fill",
-                    size: 28,
-                    tint: .secondary
-                )
-            }
+            avatarPlaceholder
+        }
+    }
+
+    @ViewBuilder
+    private var avatarPlaceholder: some View {
+        ZStack {
+            Circle().fill(Color.gray.opacity(0.2))
+            BrandSymbolView(
+                assetName: BrandAsset.avatarPlaceholder,
+                fallbackSystemName: "person.fill",
+                size: 28,
+                tint: .secondary
+            )
         }
     }
 
@@ -342,8 +442,20 @@ struct ProfileHomeView: View {
         return user.email ?? user.uid
     }
 
+    private var profileEmail: String {
+        if viewModel.profile.email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return user.email ?? ""
+        }
+        return viewModel.profile.email
+    }
+
+    private var effectiveRole: AppUserRole {
+        let source = viewModel.profile.role.isEmpty ? user.role.rawValue : viewModel.profile.role
+        return AppUserRole(rawRole: source)
+    }
+
     private var roleText: String {
-        let mapped = viewModel.profile.role.isEmpty ? user.role.rawValue : viewModel.profile.role
+        let mapped = effectiveRole == .unknown ? (viewModel.profile.role.isEmpty ? user.role.rawValue : viewModel.profile.role) : effectiveRole.rawValue
         return mapped.replacingOccurrences(of: "_", with: " ").capitalized
     }
 }

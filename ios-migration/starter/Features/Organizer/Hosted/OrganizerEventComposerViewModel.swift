@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import FirebaseCore
 
 @MainActor
 final class OrganizerEventComposerViewModel: ObservableObject {
@@ -102,4 +103,3 @@ final class OrganizerEventComposerViewModel: ObservableObject {
         }
     }
 }
-

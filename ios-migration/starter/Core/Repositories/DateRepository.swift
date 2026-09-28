@@ -1,4 +1,6 @@
 import Foundation
+import FirebaseAuth
+import FirebaseAppCheck
 import FirebaseFirestore
 import FirebaseStorage
 
@@ -9,6 +11,12 @@ struct BlindDateOverviewRecord {
     let receivedInvitations: [BlindDateInvitationRecord]
     let sentInvitations: [BlindDateInvitationRecord]
     let invitationTimeline: [BlindDateTimelineItemRecord]
+}
+
+struct BlindDatePaymentPreviewRecord {
+    let feeUsd: Double
+    let walletBalance: Double
+    let walletCurrency: String
 }
 
 struct DateMediaUpload {
@@ -24,13 +32,30 @@ final class DateRepository {
     private let staffRoles = Set(["owner", "admin", "associate", "support", "support_associate"])
 
     func fetchDatingProfiles(currentUid: String?) async throws -> ([DatingProfileRecord], DatingProfileRecord?) {
-        let snapshot = try await db.collection(FirestoreCollection.datingProfiles.rawValue)
-            .order(by: "createdAt", descending: true)
-            .limit(to: 200)
-            .getDocuments()
+        let snapshot: QuerySnapshot
+        do {
+            snapshot = try await db.collection(FirestoreCollection.datingProfiles.rawValue)
+                .order(by: "createdAt", descending: true)
+                .limit(to: 200)
+                .getDocuments()
+        } catch {
+            if isPermissionDenied(error) {
+                return ([], nil)
+            }
+            throw error
+        }
 
         let rawProfiles = snapshot.documents.compactMap(parseDatingProfile)
-        let activeIds = try await filterActiveRegisteredUserIds(userIds: rawProfiles.map(\.uid))
+        let activeIds: Set<String>
+        do {
+            activeIds = try await filterActiveRegisteredUserIds(userIds: rawProfiles.map(\.uid))
+        } catch {
+            if isPermissionDenied(error) {
+                activeIds = Set(rawProfiles.map(\.uid))
+            } else {
+                throw error
+            }
+        }
         let profiles = rawProfiles.filter { activeIds.contains($0.uid) }
         let myProfile = currentUid.flatMap { uid in
             profiles.first(where: { $0.uid == uid })
@@ -49,6 +74,9 @@ final class DateRepository {
         existingImageUrls: [String],
         newImageData: [Data]
     ) async throws {
+        try assertSessionUid(uid)
+        try await ensureAppCheckTokenReady()
+
         var uploadedUrls = existingImageUrls
         for data in newImageData {
             let path = "\(StorageFolder.datingImages.rawValue)/\(uid)/\(UUID().uuidString).jpg"
@@ -74,33 +102,60 @@ final class DateRepository {
     }
 
     func deleteDatingProfile(uid: String) async throws {
+        try assertSessionUid(uid)
         try await db.collection(FirestoreCollection.datingProfiles.rawValue)
             .document(uid)
             .delete()
     }
 
     func fetchBlindDateOverview(uid: String) async throws -> BlindDateOverviewRecord {
-        let userDoc = try await db.collection(FirestoreCollection.users.rawValue).document(uid).getDocument()
-        let role = (userDoc.get("role") as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased() ?? ""
-        let staffOnboardingStatus = (userDoc.get("staffOnboardingStatus") as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .uppercased()
-        let isStaffExempt = staffRoles.contains(role) && (staffOnboardingStatus == nil || staffOnboardingStatus == "ACTIVE")
+        var isStaffExempt = false
+        do {
+            let userDoc = try await db.collection(FirestoreCollection.users.rawValue).document(uid).getDocument()
+            let role = (userDoc.get("role") as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() ?? ""
+            let staffOnboardingStatus = (userDoc.get("staffOnboardingStatus") as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .uppercased()
+            isStaffExempt = staffRoles.contains(role) && (staffOnboardingStatus == nil || staffOnboardingStatus == "ACTIVE")
+        } catch {
+            if !isPermissionDenied(error) {
+                throw error
+            }
+        }
 
-        let blindProfileDoc = try await db.collection(FirestoreCollection.blindDateProfiles.rawValue)
-            .document(uid)
-            .getDocument()
-        let status = blindDateStatus(from: blindProfileDoc.get("status") as? String)
+        var status: BlindDateUserStatusRecord = .notJoined
+        do {
+            let blindProfileDoc = try await db.collection(FirestoreCollection.blindDateProfiles.rawValue)
+                .document(uid)
+                .getDocument()
+            status = blindDateStatus(from: blindProfileDoc.get("status") as? String)
+        } catch {
+            if !isPermissionDenied(error) {
+                throw error
+            }
+        }
 
-        async let activeProfilesTask = fetchActiveBlindDateProfiles(currentUid: uid)
-        async let receivedTask = fetchReceivedBlindDateInvitations(uid: uid)
-        async let sentTask = fetchSentBlindDateInvitations(uid: uid)
-
-        let activeProfiles = try await activeProfilesTask
-        let received = try await receivedTask
-        let sent = try await sentTask
+        var activeProfiles: [BlindDateProfileRecord] = []
+        var received: [BlindDateInvitationRecord] = []
+        // Android rules expose recipient-side invitation docs only.
+        // Keep sent list empty on iOS to mirror that contract.
+        let sent: [BlindDateInvitationRecord] = []
+        do {
+            activeProfiles = try await fetchActiveBlindDateProfiles(currentUid: uid)
+        } catch {
+            if !isPermissionDenied(error) {
+                throw error
+            }
+        }
+        do {
+            received = try await fetchReceivedBlindDateInvitations(uid: uid)
+        } catch {
+            if !isPermissionDenied(error) {
+                throw error
+            }
+        }
         let timeline = buildTimeline(received: received, sent: sent)
 
         return BlindDateOverviewRecord(
@@ -113,7 +168,37 @@ final class DateRepository {
         )
     }
 
+    func fetchBlindDatePaymentPreview(uid: String) async throws -> BlindDatePaymentPreviewRecord {
+        let feeSnapshot = try await db.collection(FirestoreCollection.appConfig.rawValue)
+            .document("fee_settings")
+            .getDocument()
+        let userSnapshot = try await db.collection(FirestoreCollection.users.rawValue)
+            .document(uid)
+            .getDocument()
+
+        let feeData = feeSnapshot.data() ?? [:]
+        let fee = numberValue(from: feeData["blindDateFeeUsd"])
+            ?? numberValue(from: feeData["blindDateFee"])
+            ?? 10.0
+
+        let userData = userSnapshot.data() ?? [:]
+        let wallet = userData["wallet"] as? [String: Any] ?? [:]
+        let walletBalance = numberValue(from: wallet["balance"]) ?? 0.0
+        let walletCurrency = ((wallet["currency"] as? String) ?? "USD")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+
+        return BlindDatePaymentPreviewRecord(
+            feeUsd: max(0, fee),
+            walletBalance: walletBalance,
+            walletCurrency: walletCurrency.isEmpty ? "USD" : walletCurrency
+        )
+    }
+
     func joinBlindDate(uid: String, mediaData: [DateMediaUpload], bio: String, gender: DatingGender) async throws -> Bool {
+        try assertSessionUid(uid)
+        try await ensureAppCheckTokenReady()
+
         var mediaUrls: [String] = []
         for media in mediaData {
             let path = "\(StorageFolder.blindDateMedia.rawValue)/\(uid)/\(UUID().uuidString).\(media.fileExtension)"
@@ -184,21 +269,6 @@ final class DateRepository {
             .document(recipientId)
             .collection(FirestoreSubcollection.blindDateInvitations.rawValue)
             .document(currentUid)
-        let sentRef = db.collection(FirestoreCollection.users.rawValue)
-            .document(currentUid)
-            .collection(FirestoreSubcollection.blindDateSentInvitations.rawValue)
-            .document(recipientId)
-
-        let existingIncoming = try await incomingRef.getDocument()
-        if existingIncoming.exists,
-           normalizeStatus(existingIncoming.get("status") as? String) == "pending" {
-            throw NSError(
-                domain: "DateRepository",
-                code: 5003,
-                userInfo: [NSLocalizedDescriptionKey: "Invitation already pending."]
-            )
-        }
-
         let payload: [String: Any] = [
             "senderId": currentUid,
             "senderName": senderName,
@@ -214,8 +284,18 @@ final class DateRepository {
 
         let batch = db.batch()
         batch.setData(payload, forDocument: incomingRef, merge: true)
-        batch.setData(payload, forDocument: sentRef, merge: true)
-        try await batch.commit()
+        do {
+            try await batch.commit()
+        } catch {
+            if isPermissionDenied(error) {
+                throw NSError(
+                    domain: "DateRepository",
+                    code: 5003,
+                    userInfo: [NSLocalizedDescriptionKey: "Invitation already pending or unavailable right now."]
+                )
+            }
+            throw error
+        }
     }
 
     func sendDatingChatInvitation(currentUid: String, recipientId: String) async throws {
@@ -287,17 +367,6 @@ final class DateRepository {
             .sorted(by: inviteSort)
     }
 
-    private func fetchSentBlindDateInvitations(uid: String) async throws -> [BlindDateInvitationRecord] {
-        let snapshot = try await db.collection(FirestoreCollection.users.rawValue)
-            .document(uid)
-            .collection(FirestoreSubcollection.blindDateSentInvitations.rawValue)
-            .limit(to: 200)
-            .getDocuments()
-
-        return snapshot.documents.compactMap { parseBlindDateInvitation($0, defaultSenderId: uid, defaultRecipientId: $0.documentID) }
-            .sorted(by: inviteSort)
-    }
-
     private func buildTimeline(
         received: [BlindDateInvitationRecord],
         sent: [BlindDateInvitationRecord]
@@ -337,6 +406,10 @@ final class DateRepository {
         let data = doc.data()
         let uid = (data["uid"] as? String)?.nonEmpty ?? doc.documentID
         guard !uid.isEmpty else { return nil }
+        let imageUrls = extractUrlArray(
+            from: data,
+            keys: ["imageUrls", "images", "mediaUrls", "media"]
+        )
         return DatingProfileRecord(
             id: doc.documentID,
             uid: uid,
@@ -346,7 +419,7 @@ final class DateRepository {
             lookingFor: (data["lookingFor"] as? String) ?? "",
             phone: (data["phone"] as? String) ?? "",
             country: (data["country"] as? String) ?? "",
-            imageUrls: (data["imageUrls"] as? [String]) ?? [],
+            imageUrls: imageUrls,
             createdAt: (data["createdAt"] as? Timestamp)?.dateValue()
         )
     }
@@ -355,18 +428,19 @@ final class DateRepository {
         let data = doc.data()
         let userId = (data["userId"] as? String)?.nonEmpty ?? doc.documentID
         guard !userId.isEmpty else { return nil }
-        let media = (data["media"] as? [String])
-            ?? (data["mediaUrls"] as? [String])
-            ?? []
+        let media = extractUrlArray(
+            from: data,
+            keys: ["media", "mediaUrls", "imageUrls", "images"]
+        )
         return BlindDateProfileRecord(
             id: doc.documentID,
             userId: userId,
             name: (data["name"] as? String) ?? "Unknown",
             gender: (data["gender"] as? String) ?? "OTHER",
-            profilePictureUrl: (data["profilePictureUrl"] as? String) ?? "",
+            profilePictureUrl: ((data["profilePictureUrl"] as? String) ?? (data["profileImageUrl"] as? String) ?? ""),
             media: media,
             bio: (data["bio"] as? String) ?? "",
-            postedAt: (data["postedAt"] as? Timestamp)?.dateValue(),
+            postedAt: ((data["postedAt"] as? Timestamp) ?? (data["createdAt"] as? Timestamp))?.dateValue(),
             status: (data["status"] as? String) ?? "active"
         )
     }
@@ -424,17 +498,17 @@ final class DateRepository {
         let metadata = StorageMetadata()
         metadata.contentType = "image/jpeg"
 
-        _ = try await withCheckedThrowingContinuation { continuation in
-            ref.putData(data, metadata: metadata) { meta, error in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            ref.putData(data, metadata: metadata) { _, error in
                 if let error {
                     continuation.resume(throwing: error)
                 } else {
-                    continuation.resume(returning: meta)
+                    continuation.resume(returning: ())
                 }
             }
         }
 
-        let url = try await withCheckedThrowingContinuation { continuation in
+        let url: URL = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
             ref.downloadURL { url, error in
                 if let error {
                     continuation.resume(throwing: error)
@@ -459,17 +533,17 @@ final class DateRepository {
         let metadata = StorageMetadata()
         metadata.contentType = contentType
 
-        _ = try await withCheckedThrowingContinuation { continuation in
-            ref.putData(data, metadata: metadata) { meta, error in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            ref.putData(data, metadata: metadata) { _, error in
                 if let error {
                     continuation.resume(throwing: error)
                 } else {
-                    continuation.resume(returning: meta)
+                    continuation.resume(returning: ())
                 }
             }
         }
 
-        let url = try await withCheckedThrowingContinuation { continuation in
+        let url: URL = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
             ref.downloadURL { url, error in
                 if let error {
                     continuation.resume(throwing: error)
@@ -487,6 +561,74 @@ final class DateRepository {
             }
         }
         return url.absoluteString
+    }
+
+    private func extractUrlArray(from data: [String: Any], keys: [String]) -> [String] {
+        for key in keys {
+            guard let value = data[key] else { continue }
+            let urls = normalizeUrlArray(value)
+            if !urls.isEmpty {
+                return urls
+            }
+        }
+        return []
+    }
+
+    private func normalizeUrlArray(_ value: Any) -> [String] {
+        if let urls = value as? [String] {
+            return urls
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+
+        if let items = value as? [Any] {
+            return items.compactMap { item in
+                if let url = item as? String {
+                    let cleaned = url.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return cleaned.isEmpty ? nil : cleaned
+                }
+                if let map = item as? [String: Any] {
+                    let raw = (map["url"] as? String) ?? (map["downloadUrl"] as? String) ?? (map["mediaUrl"] as? String)
+                    let cleaned = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    return cleaned.isEmpty ? nil : cleaned
+                }
+                return nil
+            }
+        }
+
+        if let items = value as? [[String: Any]] {
+            return items.compactMap { item in
+                let raw = (item["url"] as? String) ?? (item["downloadUrl"] as? String) ?? (item["mediaUrl"] as? String)
+                let cleaned = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return cleaned.isEmpty ? nil : cleaned
+            }
+        }
+
+        return []
+    }
+
+    private func assertSessionUid(_ uid: String) throws {
+        let currentUid = Auth.auth().currentUser?.uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expectedUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        if expectedUid.isEmpty || currentUid == nil || currentUid != expectedUid {
+            throw NSError(
+                domain: "DateRepository",
+                code: 5008,
+                userInfo: [NSLocalizedDescriptionKey: "Session mismatch detected. Sign out and sign in again before uploading media."]
+            )
+        }
+    }
+
+    private func ensureAppCheckTokenReady() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            AppCheck.appCheck().token(forcingRefresh: false) { _, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume(returning: ())
+                }
+            }
+        }
     }
 
     private func filterActiveRegisteredUserIds(userIds: [String]) async throws -> Set<String> {
@@ -518,6 +660,35 @@ final class DateRepository {
             }
         }
         return activeIds
+    }
+
+    private func isPermissionDenied(_ error: Error) -> Bool {
+        let message = (error as NSError).localizedDescription.lowercased()
+        return message.contains("permission_denied")
+            || message.contains("insufficient permissions")
+            || message.contains("missing or insufficient permissions")
+    }
+
+    private func numberValue(from value: Any?) -> Double? {
+        if let value = value as? Double {
+            return value
+        }
+        if let value = value as? Float {
+            return Double(value)
+        }
+        if let value = value as? Int {
+            return Double(value)
+        }
+        if let value = value as? Int64 {
+            return Double(value)
+        }
+        if let value = value as? NSNumber {
+            return value.doubleValue
+        }
+        if let value = value as? String {
+            return Double(value.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return nil
     }
 }
 

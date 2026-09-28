@@ -61,5 +61,84 @@ data class Beneficiary(
     // --- ADD THESE MISSING FIELDS ---
     val mobileNumber: String? = null,
     val accountNumber: String? = null,
-    val lastTransferAtMs: Long = 0L
+    val lastTransferAtMs: Long = 0L,
+    val afriexCustomerId: String? = null,
+    val providerCustomerId: String? = null,
+    val mobileMoneyProviderCustomerId: String? = null,
+    val afriexDestinationPaymentMethodId: String? = null,
+    val providerDestinationPaymentMethodId: String? = null,
+    val destinationId: String? = null,
+    val institutionCode: String? = null,
+    val providerInstitutionCode: String? = null,
+    val afriexInstitutionCode: String? = null,
+    val mobileMoneyInstitutionCode: String? = null,
+    val verificationStatus: String? = null,
+    // These route markers are written by the shared Functions backend. Keep
+    // them when decoding so a bank beneficiary can never enter the mobile-money picker.
+    val type: String? = null,
+    val route: String? = null,
+    val afriexPayoutRoute: String? = null,
+    val providerChannel: String? = null,
+    val afriexProviderChannel: String? = null,
+    val bankName: String? = null,
+    val institutionName: String? = null,
+    val swiftBic: String? = null
 )
+
+sealed class PaymentMethod {
+    abstract val id: String
+    abstract val label: String
+    abstract val isDefault: Boolean
+
+    data class CreditCard(
+        @DocumentId override val id: String = "",
+        override val label: String = "",
+        val cardHolderName: String = "",
+        val cardNumber: String = "",
+        val expiryDate: String = "",
+        val brand: String = "",
+        val last4: String = "",
+        override val isDefault: Boolean = false,
+        val externalAccountId: String? = null,
+        val chargePaymentMethodId: String? = null,
+        val stripePaymentMethodId: String? = null,
+        val requiresRelinkForCharges: Boolean = false
+    ) : PaymentMethod()
+
+    data class BankAccount(
+        @DocumentId override val id: String = "",
+        override val label: String = "",
+        val bankName: String = "",
+        val accountHolderName: String = "",
+        val accountNumber: String = "",
+        val last4: String = "",
+        val country: String = "",
+        val currency: String = "",
+        override val isDefault: Boolean = false,
+        val externalAccountId: String? = null,
+        val chargeSourceId: String? = null,
+        val chargeSourceStatus: String? = null
+    ) : PaymentMethod()
+
+    data class MobileMoney(
+        @DocumentId override val id: String = "",
+        override val label: String = "",
+        val phoneNumber: String = "",
+        val network: String = "",
+        val registeredName: String = "",
+        val country: String = "",
+        val dialCode: String = "",
+        val currency: String = "",
+        override val isDefault: Boolean = false,
+        val verificationStatus: String = "UNVERIFIED",
+        val phoneOwnershipVerified: Boolean = false,
+        val lastVerificationError: String? = null
+    ) : PaymentMethod()
+
+    data class Unknown(
+        @DocumentId override val id: String = "",
+        override val label: String = "Unknown payment method",
+        val type: String = "",
+        override val isDefault: Boolean = false
+    ) : PaymentMethod()
+}

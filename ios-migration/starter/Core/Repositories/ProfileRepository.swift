@@ -1,10 +1,37 @@
 import Foundation
+import FirebaseAuth
 import FirebaseFirestore
 import FirebaseStorage
 
 final class ProfileRepository {
     private let db = Firestore.firestore()
     private let storage = Storage.storage()
+
+    private func assertCurrentUser(uid: String) throws {
+        let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUid.isEmpty else {
+            throw NSError(
+                domain: "ProfileRepository",
+                code: 1000,
+                userInfo: [NSLocalizedDescriptionKey: "User session unavailable."]
+            )
+        }
+        let authed = (Auth.auth().currentUser?.uid ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !authed.isEmpty else {
+            throw NSError(
+                domain: "ProfileRepository",
+                code: 1001,
+                userInfo: [NSLocalizedDescriptionKey: "Please log in again."]
+            )
+        }
+        guard authed == cleanUid else {
+            throw NSError(
+                domain: "ProfileRepository",
+                code: 1002,
+                userInfo: [NSLocalizedDescriptionKey: "Session mismatch. Please sign in again."]
+            )
+        }
+    }
 
     func fetchProfile(uid: String) async throws -> UserProfileRecord {
         let snapshot = try await db.collection(FirestoreCollection.users.rawValue).document(uid).getDocument()
@@ -28,13 +55,47 @@ final class ProfileRepository {
         username: String,
         phoneNumber: String
     ) async throws {
+        try assertCurrentUser(uid: uid)
+
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanName.count > 60 {
+            throw NSError(
+                domain: "ProfileRepository",
+                code: 1004,
+                userInfo: [NSLocalizedDescriptionKey: "Name is too long."]
+            )
+        }
+
+        let cleanUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanUsername.count > 32 {
+            throw NSError(
+                domain: "ProfileRepository",
+                code: 1005,
+                userInfo: [NSLocalizedDescriptionKey: "Username is too long."]
+            )
+        }
+
+        let cleanPhone = phoneNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedPhone: String
+        if cleanPhone.isEmpty {
+            normalizedPhone = ""
+        } else if let normalized = AuthPhoneNumber.normalizeForStorage(cleanPhone) {
+            normalizedPhone = normalized
+        } else {
+            throw NSError(
+                domain: "ProfileRepository",
+                code: 1003,
+                userInfo: [NSLocalizedDescriptionKey: AuthPhoneNumber.validationMessage()]
+            )
+        }
+
         try await db.collection(FirestoreCollection.users.rawValue)
             .document(uid)
             .setData(
                 [
-                    "name": name.trimmingCharacters(in: .whitespacesAndNewlines),
-                    "username": username.trimmingCharacters(in: .whitespacesAndNewlines),
-                    "phoneNumber": phoneNumber.trimmingCharacters(in: .whitespacesAndNewlines),
+                    "name": cleanName,
+                    "username": cleanUsername,
+                    "phoneNumber": normalizedPhone,
                     "updatedAt": FieldValue.serverTimestamp()
                 ],
                 merge: true
@@ -42,22 +103,40 @@ final class ProfileRepository {
     }
 
     func uploadProfileImage(uid: String, jpegData: Data) async throws -> String {
+        try assertCurrentUser(uid: uid)
+
+        let maxBytes = 2_500_000 // ~2.5MB
+        guard !jpegData.isEmpty else {
+            throw NSError(
+                domain: "ProfileRepository",
+                code: 1006,
+                userInfo: [NSLocalizedDescriptionKey: "Selected image is empty."]
+            )
+        }
+        guard jpegData.count <= maxBytes else {
+            throw NSError(
+                domain: "ProfileRepository",
+                code: 1007,
+                userInfo: [NSLocalizedDescriptionKey: "Image is too large. Please choose a smaller photo."]
+            )
+        }
+
         let path = "\(StorageFolder.profileImages.rawValue)/\(uid)/\(UUID().uuidString).jpg"
         let ref = storage.reference().child(path)
 
         let metadata = StorageMetadata()
         metadata.contentType = "image/jpeg"
-        _ = try await withCheckedThrowingContinuation { continuation in
-            ref.putData(jpegData, metadata: metadata) { meta, error in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            ref.putData(jpegData, metadata: metadata) { _, error in
                 if let error {
                     continuation.resume(throwing: error)
                 } else {
-                    continuation.resume(returning: meta)
+                    continuation.resume(returning: ())
                 }
             }
         }
 
-        let downloadUrl = try await withCheckedThrowingContinuation { continuation in
+        let downloadUrl: URL = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
             ref.downloadURL { url, error in
                 if let error {
                     continuation.resume(throwing: error)

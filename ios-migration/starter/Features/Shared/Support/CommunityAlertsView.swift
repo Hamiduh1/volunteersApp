@@ -10,38 +10,75 @@ struct CommunityAlertsView: View {
     }
 
     var body: some View {
-        Group {
-            if viewModel.isLoading && viewModel.alerts.isEmpty {
-                ProgressView("Loading alerts...")
-            } else if viewModel.alerts.isEmpty {
-                ContentUnavailableView(
-                    "No Alerts",
-                    systemImage: "bell.slash",
-                    description: Text(viewModel.statusMessage ?? "You're all caught up.")
-                )
-            } else {
-                List(viewModel.alerts) { alert in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(alert.title)
-                            .font(.headline)
-                        Text(alert.description)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        HStack {
-                            Text(alert.source.replacingOccurrences(of: "_", with: " ").capitalized)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text(alert.timestamp, style: .relative)
-                                .font(.caption2)
+        ScrollView {
+            VStack(spacing: 16) {
+                heroCard
+
+                if viewModel.isLoading && viewModel.alerts.isEmpty {
+                    supportCard(tint: .teal) {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Loading community alerts...")
+                                .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(.vertical, 4)
+                } else if viewModel.alerts.isEmpty {
+                    supportCard(tint: .gray) {
+                        Label(
+                            viewModel.statusMessage ?? "You're all caught up.",
+                            systemImage: "bell.slash"
+                        )
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    }
+                } else {
+                    VStack(spacing: 10) {
+                        ForEach(viewModel.alerts) { alert in
+                            supportCard(tint: .teal) {
+                                Text(alert.title)
+                                    .font(.subheadline.weight(.semibold))
+
+                                Text(alert.description)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+
+                                HStack(spacing: 8) {
+                                    Text(alert.source.replacingOccurrences(of: "_", with: " ").capitalized)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.teal)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(Capsule().fill(Color.teal.opacity(0.12)))
+
+                                    Spacer()
+
+                                    Text(alert.timestamp, style: .relative)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 24)
         }
+        .background(
+            LinearGradient(
+                colors: [
+                    Color(.systemGroupedBackground),
+                    Color(.secondarySystemGroupedBackground).opacity(0.38)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+        )
         .navigationTitle("Community Alerts")
+        .navigationBarTitleDisplayMode(.inline)
         .task { await viewModel.refresh() }
         .refreshable { await viewModel.refresh() }
         .alert("Error", isPresented: Binding(
@@ -52,5 +89,43 @@ struct CommunityAlertsView: View {
         } message: {
             Text(viewModel.errorMessage ?? "Unknown error")
         }
+    }
+
+    @ViewBuilder
+    private var heroCard: some View {
+        supportCard(tint: .teal) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "megaphone.fill")
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(.teal)
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(Color.teal.opacity(0.14)))
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Community Alerts")
+                        .font(.headline.weight(.semibold))
+                    Text("Stay informed about invitation updates, stream notices, and community-level announcements.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func supportCard<Content: View>(tint: Color, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            content()
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color(.systemBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(tint.opacity(0.14), lineWidth: 1)
+        )
     }
 }

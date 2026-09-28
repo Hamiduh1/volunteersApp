@@ -6,6 +6,12 @@ final class AccountSecurityViewModel: ObservableObject {
     @Published var isSendingReset = false
     @Published var statusMessage: String?
     @Published var errorMessage: String?
+    let deleteAccountURLString = "mailto:support@softsolutionstech.com?subject=Account%20Deletion%20Request"
+    let deleteAccountContact = "support@softsolutionstech.com"
+
+    var deleteAccountURL: URL? {
+        URL(string: deleteAccountURLString)
+    }
 
     func sendPasswordReset(email: String) async {
         let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -26,4 +32,3 @@ final class AccountSecurityViewModel: ObservableObject {
         }
     }
 }
-

@@ -8,7 +8,14 @@ struct WalletTransactionHistoryView: View {
     }
 
     let user: AppSessionUser
+    let initialFilter: WalletTransactionFilter
     @StateObject private var viewModel = WalletTransactionHistoryViewModel()
+    @State private var didApplyInitialFilter = false
+
+    init(user: AppSessionUser, initialFilter: WalletTransactionFilter = .all) {
+        self.user = user
+        self.initialFilter = initialFilter
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -53,7 +60,7 @@ struct WalletTransactionHistoryView: View {
                                         .fontWeight(.semibold)
                                         .foregroundStyle(tx.amount >= 0 ? .green : .red)
                                 }
-                                Text("\(tx.type.uppercased()) - \(tx.status)")
+                                Text("\(tx.type.uppercased()) • \(tx.normalizedPayoutStatusLabel)")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                                 if let note = tx.note, !note.isEmpty {
@@ -73,7 +80,24 @@ struct WalletTransactionHistoryView: View {
                 }
                 .id(SectionAnchor.receipts)
             }
+            .scrollContentBackground(.hidden)
+            .background(
+                LinearGradient(
+                    colors: [
+                        Color(.systemGroupedBackground),
+                        Color(.secondarySystemGroupedBackground).opacity(0.38)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea()
+            )
             .navigationTitle("Receipts & Activity")
+            .onAppear {
+                guard !didApplyInitialFilter else { return }
+                viewModel.filter = initialFilter
+                didApplyInitialFilter = true
+            }
             .task { await viewModel.refresh(uid: user.uid) }
             .refreshable { await viewModel.refresh(uid: user.uid) }
             .alert("Error", isPresented: Binding(
@@ -93,7 +117,7 @@ struct WalletTransactionHistoryView: View {
             Text("Dashboard Home")
                 .font(.headline)
 
-            Text("Android-style transaction history navigation.")
+            Text("Trace transfers by lane and funding type.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -101,6 +125,7 @@ struct WalletTransactionHistoryView: View {
                 dashboardMetric(value: "\(viewModel.items.count)", label: "All")
                 dashboardMetric(value: "\(depositCount)", label: "Deposit")
                 dashboardMetric(value: "\(withdrawalCount)", label: "Withdraw")
+                dashboardMetric(value: "\(appUserCount)", label: "App User")
                 dashboardMetric(value: "\(mobileMoneyCount)", label: "Mobile")
             }
 
@@ -108,6 +133,7 @@ struct WalletTransactionHistoryView: View {
                 filterButton("All", filter: .all)
                 filterButton("Deposit", filter: .deposit)
                 filterButton("Withdraws", filter: .withdrawals)
+                filterButton("App User", filter: .appUserTransfers)
                 filterButton("Mobile", filter: .mobileMoney)
             }
 
@@ -138,6 +164,10 @@ struct WalletTransactionHistoryView: View {
         viewModel.items.filter(viewModel.isMobileMoney).count
     }
 
+    private var appUserCount: Int {
+        viewModel.items.filter(viewModel.isAppUserTransfer).count
+    }
+
     private var emptyStateMessage: String {
         switch viewModel.filter {
         case .all:
@@ -146,6 +176,8 @@ struct WalletTransactionHistoryView: View {
             return "No deposits yet."
         case .withdrawals:
             return "No withdrawals yet."
+        case .appUserTransfers:
+            return "No app-user transfer activity."
         case .mobileMoney:
             return "No mobile money activity."
         }
@@ -159,6 +191,8 @@ struct WalletTransactionHistoryView: View {
             return "Deposit (\(depositCount))"
         case .withdrawals:
             return "Withdraw (\(withdrawalCount))"
+        case .appUserTransfers:
+            return "App User (\(appUserCount))"
         case .mobileMoney:
             return "Mobile (\(mobileMoneyCount))"
         }

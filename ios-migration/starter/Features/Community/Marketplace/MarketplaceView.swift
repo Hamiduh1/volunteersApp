@@ -1,17 +1,12 @@
 import Foundation
+import Combine
 import SwiftUI
 import PhotosUI
 import UIKit
 import CoreLocation
+import FirebaseCore
 
 struct MarketplaceView: View {
-    private enum SectionAnchor {
-        static let dashboard = "marketplace_dashboard"
-        static let filter = "marketplace_filter"
-        static let search = "marketplace_search"
-        static let listings = "marketplace_listings"
-    }
-
     let user: AppSessionUser
     @StateObject private var viewModel = MarketplaceViewModel()
     @StateObject private var locationRequester = MarketplaceLocationRequester()
@@ -24,83 +19,78 @@ struct MarketplaceView: View {
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        ScrollViewReader { proxy in
-            List {
-                Section {
-                    dashboardHomeSection(proxy: proxy)
-                }
-                .id(SectionAnchor.dashboard)
+        ScrollView {
+            VStack(spacing: 16) {
+                heroCard
 
                 if let status = viewModel.statusMessage, !status.isEmpty {
-                    Section {
-                        Text(status)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
+                    statusBanner(status)
                 }
 
-                Section("Filter") {
-                    Picker("Category", selection: $viewModel.selectedCategory) {
-                        ForEach(viewModel.categories, id: \.self) { option in
-                            Text(option).tag(option)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                }
-                .id(SectionAnchor.filter)
-
-                Section("Search") {
-                    TextField("Search listings", text: $viewModel.searchQuery)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-                .id(SectionAnchor.search)
-
-                Section("Listings") {
-                    if viewModel.isLoading && viewModel.filteredItems.isEmpty {
-                        ProgressView("Loading marketplace...")
-                    } else if viewModel.filteredItems.isEmpty {
-                        Text("No listings yet.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(viewModel.filteredItems) { item in
-                            listingCard(item)
-                                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                                .listRowSeparator(.hidden)
-                        }
-                    }
-                }
-                .id(SectionAnchor.listings)
+                listingsCard
             }
-            .listStyle(.plain)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 82)
         }
+        .background(
+            LinearGradient(
+                colors: [
+                    Color(.systemGroupedBackground),
+                    Color(.secondarySystemGroupedBackground).opacity(0.45)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+        )
         .navigationTitle("Marketplace")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    locationRequester.requestLocation()
-                } label: {
-                    Image(systemName: "location")
-                }
-            }
             ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink {
                     AIAssistantView()
                 } label: {
                     Image(systemName: "sparkles")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color.blue, Color.cyan],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                        )
                 }
+                .accessibilityLabel("AI Assistant")
             }
         }
         .overlay(alignment: .bottomTrailing) {
             Button {
                 showCreateSheet = true
             } label: {
-                Label("Post Item", systemImage: "plus")
-                    .fontWeight(.semibold)
+                Label("Create Listing", systemImage: "plus")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .foregroundStyle(.white)
+                    .background(
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.blue, Color.cyan],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                    )
             }
-            .buttonStyle(.borderedProminent)
             .padding(.trailing, 16)
-            .padding(.bottom, 22)
+            .padding(.bottom, 20)
         }
         .sheet(isPresented: $showCreateSheet) {
             NavigationStack {
@@ -190,223 +180,372 @@ struct MarketplaceView: View {
     }
 
     @ViewBuilder
-    private func dashboardHomeSection(proxy: ScrollViewProxy) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Dashboard Home")
-                .font(.headline)
+    private var heroCard: some View {
+        ZStack(alignment: .topTrailing) {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.07, green: 0.19, blue: 0.33),
+                            Color(red: 0.12, green: 0.37, blue: 0.51),
+                            Color(red: 0.10, green: 0.49, blue: 0.67)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .stroke(Color.white.opacity(0.16), lineWidth: 1)
+                )
 
-            Text("Android-style marketplace control center and quick navigation.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Marketplace Exchange")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.88))
+                Text("Buy and sell with your community")
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.white)
+                Text("Find trusted listings, connect with sellers, and close deals quickly.")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.88))
 
-            HStack(spacing: 8) {
-                dashboardMetric(value: "\(viewModel.items.count)", label: "Total")
-                dashboardMetric(value: "\(viewModel.filteredItems.count)", label: "Visible")
-                dashboardMetric(value: "\(max(viewModel.categories.count - 1, 0))", label: "Categories")
+                HStack(spacing: 8) {
+                    metricPill(
+                        title: "Total",
+                        value: "\(viewModel.items.count)",
+                        icon: "shippingbox.fill"
+                    )
+                    metricPill(
+                        title: "Visible",
+                        value: "\(viewModel.filteredItems.count)",
+                        icon: "line.3.horizontal.decrease.circle.fill"
+                    )
+                    metricPill(
+                        title: "Categories",
+                        value: "\(max(viewModel.categories.count - 1, 0))",
+                        icon: "square.grid.2x2.fill"
+                    )
+                }
             }
-
-            HStack(spacing: 10) {
-                dashboardTile(title: "Post Item", icon: "plus.circle.fill") {
-                    showCreateSheet = true
-                }
-                dashboardTile(title: "Refresh", icon: "arrow.clockwise.circle.fill") {
-                    Task { await viewModel.refresh(user: user) }
-                }
-                dashboardTile(title: "Locate", icon: "location.circle.fill") {
-                    locationRequester.requestLocation()
-                }
-            }
-
-            HStack(spacing: 8) {
-                dashboardQuickButton("Filter") {
-                    withAnimation { proxy.scrollTo(SectionAnchor.filter, anchor: .top) }
-                }
-                dashboardQuickButton("Search") {
-                    withAnimation { proxy.scrollTo(SectionAnchor.search, anchor: .top) }
-                }
-                dashboardQuickButton("Listings") {
-                    withAnimation { proxy.scrollTo(SectionAnchor.listings, anchor: .top) }
-                }
-            }
-
-            HStack(spacing: 8) {
-                NavigationLink {
-                    CommunityHubView(user: user)
-                } label: {
-                    Label("Community Dashboard", systemImage: "square.grid.2x2.fill")
-                        .font(.caption.weight(.semibold))
-                }
-                .buttonStyle(.bordered)
-
-                NavigationLink {
-                    AIAssistantView()
-                } label: {
-                    Label("AI Assistant", systemImage: "sparkles")
-                        .font(.caption.weight(.semibold))
-                }
-                .buttonStyle(.bordered)
-            }
+            .padding(18)
         }
+        .shadow(color: Color.black.opacity(0.12), radius: 14, x: 0, y: 8)
     }
 
     @ViewBuilder
-    private func dashboardMetric(value: String, label: String) -> some View {
-        VStack(spacing: 2) {
-            Text(value)
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(.primary)
-            Text(label)
-                .font(.caption2)
+    private func statusBanner(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark.seal.fill")
+                .foregroundStyle(.green)
+            Text(message)
+                .font(.footnote)
                 .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Color(.secondarySystemGroupedBackground))
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.green.opacity(0.10))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.green.opacity(0.20), lineWidth: 1)
         )
     }
 
     @ViewBuilder
-    private func dashboardTile(title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.subheadline)
-                    .foregroundStyle(.blue)
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+    private var listingsCard: some View {
+        MarketplaceCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Market Picks")
+                        .font(.headline.weight(.semibold))
+                    Spacer(minLength: 0)
+                    Text("\(viewModel.filteredItems.count)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+
+                MarketplaceFilterBar(
+                    categories: viewModel.categories,
+                    selectedCategory: $viewModel.selectedCategory,
+                    searchQuery: $viewModel.searchQuery
+                )
+
+                if viewModel.isLoading && viewModel.filteredItems.isEmpty {
+                    MarketplaceSkeletonListView()
+                } else if viewModel.filteredItems.isEmpty {
+                    MarketplaceEmptyStateView(
+                        title: "No listings yet",
+                        subtitle: "Be the first to post an item your community can buy.",
+                        actionTitle: "Create Listing"
+                    ) {
+                        showCreateSheet = true
+                    }
+                } else {
+                    LazyVStack(spacing: 12) {
+                        ForEach(viewModel.filteredItems) { item in
+                            listingCard(item)
+                        }
+                    }
+                }
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(Color(.secondarySystemGroupedBackground))
-            )
         }
-        .buttonStyle(.plain)
     }
 
     @ViewBuilder
-    private func dashboardQuickButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .buttonStyle(.bordered)
-            .font(.caption.weight(.semibold))
+    private func metricPill(title: String, value: String, icon: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.caption.weight(.semibold))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.86))
+                Text(value)
+                    .font(.caption.weight(.semibold))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(.ultraThinMaterial, in: Capsule())
+        .foregroundStyle(.white)
     }
 
-    @ViewBuilder
-    private func listingCard(_ item: MarketplaceItemRecord) -> some View {
+    private func listingCard(_ item: MarketplaceItemRecord) -> AnyView {
         let itemId = item.id ?? "item-\(item.title ?? "untitled")-\(item.timestamp?.seconds ?? 0)"
         let isExpanded = expandedItemIds.contains(itemId)
         let isOwner = (item.sellerId ?? "") == user.uid
         let isBuying = viewModel.buyingItemIds.contains(item.id ?? "")
         let isDeleting = viewModel.deletingItemIds.contains(item.id ?? "")
+        let mapLink = mapURL(for: item)
+        let postedAt = item.timestamp?.dateValue().formatted(date: .abbreviated, time: .shortened)
+        let categoryLabel = (item.category ?? "Other").trimmingCharacters(in: .whitespacesAndNewlines)
 
-        VStack(alignment: .leading, spacing: 10) {
+        return AnyView(VStack(alignment: .leading, spacing: 12) {
             mediaPager(item: item)
-
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.title ?? "Untitled")
-                        .font(.headline)
-                        .lineLimit(1)
-                    Text("Sold by \(item.sellerName ?? "Seller")")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if let location = item.locationName, !location.isEmpty {
-                        let distance = viewModel.distanceText(for: item)
-                        if let distance {
-                            Text("\(location) • \(distance)")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Text(location)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                Spacer()
-                Text(currency(item.price ?? 0))
-                    .font(.headline.weight(.bold))
-                    .foregroundStyle(.primary)
-                Button {
-                    toggleExpanded(itemId: itemId)
-                } label: {
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.callout.weight(.semibold))
-                }
-                .buttonStyle(.plain)
-            }
-
-            if isExpanded {
-                if let description = item.description, !description.isEmpty {
-                    Text(description)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Category: \(item.category ?? "Other")")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if let location = item.locationName, !location.isEmpty {
-                        Text("Location: \(location)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    if let ts = item.timestamp?.dateValue() {
-                        Text(ts.formatted(date: .abbreviated, time: .shortened))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                if isOwner {
-                    HStack(spacing: 8) {
-                        Button("Edit") { editingItem = item }
-                            .buttonStyle(.bordered)
-                        Button("Delete", role: .destructive) { pendingDeleteItem = item }
-                            .buttonStyle(.bordered)
-                    }
-                } else {
-                    HStack(spacing: 8) {
-                        Button(isBuying ? "Processing..." : "Buy Now") {
-                            pendingBuyItem = item
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(isBuying)
-
-                        Button("Chat") {
-                            Task { await viewModel.sendChatInvitation(user: user, item: item) }
-                        }
-                        .buttonStyle(.bordered)
-
-                        if let phone = item.sellerPhone, let tel = telURL(from: phone) {
-                            Button("Call") { openURL(tel) }
-                                .buttonStyle(.bordered)
-                        }
-
-                        if let map = mapURL(for: item) {
-                            Button("Map") { openURL(map) }
-                                .buttonStyle(.bordered)
-                        }
-                    }
-                }
-            }
+            listingCardHeader(item: item, isExpanded: isExpanded, mapLink: mapLink, itemId: itemId)
+            listingMetaRow(categoryLabel: categoryLabel, postedAt: postedAt)
+            listingDescription(item: item, isExpanded: isExpanded)
+            Divider()
+            listingActionRow(item: item, isOwner: isOwner, isBuying: isBuying, mapLink: mapLink)
 
             if isDeleting {
                 ProgressView()
                     .controlSize(.small)
             }
         }
-        .padding(10)
+        .padding(12)
         .background(
-            RoundedRectangle(cornerRadius: 14)
-                .fill(Color(uiColor: .secondarySystemBackground))
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(.ultraThinMaterial)
         )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.white.opacity(0.18), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.06), radius: 10, x: 0, y: 6))
+    }
+
+    @ViewBuilder
+    private func listingCardHeader(
+        item: MarketplaceItemRecord,
+        isExpanded: Bool,
+        mapLink: URL?,
+        itemId: String
+    ) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(item.title ?? "Untitled")
+                    .font(.title3.weight(.bold))
+                    .lineLimit(2)
+
+                Label("Sold by \(item.sellerName ?? "Seller")", systemImage: "person.crop.circle")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+
+                if let location = item.locationName, !location.isEmpty {
+                    let distance = viewModel.distanceText(for: item)
+                    let locationLabel = distance.map { "\(location) • \($0)" } ?? location
+                    Label(locationLabel, systemImage: "mappin.and.ellipse")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer()
+
+            VStack(alignment: .trailing, spacing: 8) {
+                Text(currency(item.price ?? 0))
+                    .font(.title3.weight(.bold))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+
+                HStack(spacing: 8) {
+                    Button {
+                        if let mapLink { openURL(mapLink) }
+                    } label: {
+                        Image(systemName: "location.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(mapLink == nil ? .secondary : .blue)
+                            .opacity(mapLink == nil ? 0.4 : 1.0)
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(Color.blue.opacity(0.12)))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(mapLink == nil)
+                    .accessibilityLabel("Locate seller")
+
+                    Button {
+                        toggleExpanded(itemId: itemId)
+                    } label: {
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(.blue)
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(Color.blue.opacity(0.12)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func listingMetaRow(categoryLabel: String, postedAt: String?) -> some View {
+        HStack(spacing: 8) {
+            infoChip(categoryLabel.isEmpty ? "Other" : categoryLabel, icon: "tag.fill", tint: .indigo)
+            if let postedAt {
+                infoChip(postedAt, icon: "clock.fill", tint: .teal)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func listingActionRow(
+        item: MarketplaceItemRecord,
+        isOwner: Bool,
+        isBuying: Bool,
+        mapLink: URL?
+    ) -> some View {
+        if !isOwner {
+            let priceText = currency(item.price ?? 0)
+            let callURL = item.sellerPhone.flatMap(telURL(from:))
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Actions")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                Button {
+                    pendingBuyItem = item
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "cart.fill")
+                            .font(.callout.weight(.semibold))
+                        Text(isBuying ? "Processing..." : "Buy Now")
+                            .font(.subheadline.weight(.bold))
+                        Spacer(minLength: 8)
+                        Text(priceText)
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(Color.white.opacity(0.2))
+                            )
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 2)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.blue)
+                .disabled(isBuying)
+                .frame(maxWidth: .infinity)
+
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    Button {
+                        Task { await viewModel.sendChatInvitation(user: user, item: item) }
+                    } label: {
+                        Label("Chat Seller", systemImage: "paperplane.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.indigo)
+
+                    if let callURL {
+                        Button {
+                            openURL(callURL)
+                        } label: {
+                            Label("Call", systemImage: "phone.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.teal)
+                    }
+
+                    if let mapLink {
+                        Button {
+                            openURL(mapLink)
+                        } label: {
+                            Label("Locate", systemImage: "location.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.teal)
+                    }
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Owner Actions")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 8) {
+                    Button("Edit Listing") { editingItem = item }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.blue)
+                        .frame(maxWidth: .infinity)
+
+                    Button("Delete", role: .destructive) { pendingDeleteItem = item }
+                        .buttonStyle(.bordered)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func listingDescription(item: MarketplaceItemRecord, isExpanded: Bool) -> some View {
+        if isExpanded, let description = item.description, !description.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Description")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(description)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func infoChip(_ text: String, icon: String, tint: Color) -> some View {
+        Label(text, systemImage: icon)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(tint.opacity(0.12))
+            )
     }
 
     @ViewBuilder
@@ -421,29 +560,65 @@ struct MarketplaceView: View {
             }
             .frame(height: 180)
         } else {
-            TabView {
-                ForEach(Array(images.enumerated()), id: \.offset) { _, urlText in
-                    if let url = URL(string: urlText) {
-                        AsyncImage(url: url) { phase in
-                            switch phase {
-                            case .success(let image):
-                                image.resizable().scaledToFill()
-                            case .empty:
-                                ProgressView()
-                            default:
+            ZStack(alignment: .bottomLeading) {
+                TabView {
+                    ForEach(Array(images.enumerated()), id: \.offset) { _, urlText in
+                        if let url = URL(string: urlText) {
+                            AsyncImage(url: url) { phase in
+                                switch phase {
+                                case .success(let image):
+                                    image
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                        .clipped()
+                                case .empty:
+                                    ZStack {
+                                        Color.black.opacity(0.06)
+                                        ProgressView()
+                                    }
+                                default:
+                                    ZStack {
+                                        Color.black.opacity(0.05)
+                                        Image(systemName: "photo")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        } else {
+                            ZStack {
+                                Color.black.opacity(0.05)
                                 Image(systemName: "photo")
                                     .foregroundStyle(.secondary)
                             }
                         }
-                    } else {
-                        Image(systemName: "photo")
-                            .foregroundStyle(.secondary)
                     }
                 }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+
+                LinearGradient(
+                    colors: [Color.clear, Color.black.opacity(0.25)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .allowsHitTesting(false)
+
+                if images.count > 1 {
+                    Label("\(images.count) photos", systemImage: "photo.on.rectangle.angled")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(.ultraThinMaterial, in: Capsule(style: .continuous))
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .stroke(Color.white.opacity(0.18), lineWidth: 1)
+                        )
+                        .padding(10)
+                }
             }
-            .tabViewStyle(.page(indexDisplayMode: .automatic))
-            .frame(height: 200)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .frame(height: 210)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
 
@@ -479,6 +654,182 @@ struct MarketplaceView: View {
     }
 }
 
+private struct MarketplaceCard<Content: View>: View {
+    private let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            content
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(.ultraThinMaterial)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(Color.white.opacity(0.16), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.08), radius: 12, x: 0, y: 6)
+    }
+}
+
+private struct MarketplaceFilterBar: View {
+    let categories: [String]
+    @Binding var selectedCategory: String
+    @Binding var searchQuery: String
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField("Search listings…", text: $searchQuery)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
+            )
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(categories, id: \.self) { option in
+                        let isActive = option == selectedCategory
+                        Button {
+                            selectedCategory = option
+                        } label: {
+                            Text(option)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(isActive ? Color.black : Color.primary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(isActive ? Color.white : Color.white.opacity(0.10))
+                                )
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .stroke(Color.white.opacity(isActive ? 0.0 : 0.14), lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+}
+
+private struct MarketplaceEmptyStateView: View {
+    let title: String
+    let subtitle: String
+    let actionTitle: String
+    let action: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "storefront.fill")
+                .font(.title2.weight(.bold))
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 2)
+
+            Text(title)
+                .font(.headline.weight(.semibold))
+
+            Text(subtitle)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+
+            Button(actionTitle, action: action)
+                .buttonStyle(.borderedProminent)
+                .tint(.blue)
+        }
+        .frame(maxWidth: .infinity, minHeight: 180)
+        .padding(.vertical, 6)
+    }
+}
+
+private struct MarketplaceSkeletonListView: View {
+    @State private var isAnimating = false
+
+    var body: some View {
+        VStack(spacing: 12) {
+            ForEach(0..<3, id: \.self) { _ in
+                skeletonCard
+            }
+        }
+        .onAppear { isAnimating = true }
+        .accessibilityHidden(true)
+    }
+
+    private var skeletonCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.white.opacity(0.10))
+                .frame(height: 210)
+
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.white.opacity(0.12))
+                .frame(width: 220, height: 14)
+
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.white.opacity(0.10))
+                .frame(width: 160, height: 12)
+
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 999, style: .continuous)
+                    .fill(Color.white.opacity(0.10))
+                    .frame(width: 90, height: 24)
+                RoundedRectangle(cornerRadius: 999, style: .continuous)
+                    .fill(Color.white.opacity(0.10))
+                    .frame(width: 120, height: 24)
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(.ultraThinMaterial)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.white.opacity(0.18), lineWidth: 1)
+        )
+        .overlay(shimmerOverlay.mask(RoundedRectangle(cornerRadius: 16, style: .continuous)))
+    }
+
+    private var shimmerOverlay: some View {
+        GeometryReader { proxy in
+            let width = max(1, proxy.size.width)
+            LinearGradient(
+                colors: [
+                    Color.white.opacity(0.0),
+                    Color.white.opacity(0.18),
+                    Color.white.opacity(0.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .rotationEffect(.degrees(18))
+            .offset(x: isAnimating ? width * 1.2 : -width * 1.2)
+            .animation(.linear(duration: 1.15).repeatForever(autoreverses: false), value: isAnimating)
+        }
+        .allowsHitTesting(false)
+        .blendMode(.plusLighter)
+    }
+}
+
 private struct MarketplaceCreateSheet: View {
     let user: AppSessionUser
     @ObservedObject var viewModel: MarketplaceViewModel
@@ -504,58 +855,141 @@ private struct MarketplaceCreateSheet: View {
     }
 
     var body: some View {
-        Form {
-            Section("Item Details") {
-                TextField("Title", text: $title)
-                TextField("Description", text: $description, axis: .vertical)
-                    .lineLimit(3...6)
-                Picker("Category", selection: $category) {
-                    ForEach(viewModel.categories.filter { $0 != "All" }, id: \.self) { option in
-                        Text(option).tag(option)
+        ScrollView {
+            VStack(spacing: 16) {
+                MarketplaceCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Create a new listing")
+                            .font(.headline.weight(.semibold))
+                        Text("Add clean photos, clear pricing, and location details so buyers can contact you quickly.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
                     }
                 }
-                TextField("Price (USD)", text: $price)
-                    .keyboardType(.decimalPad)
-                TextField("Seller Phone", text: $sellerPhone)
-                    .keyboardType(.phonePad)
-            }
 
-            Section("Location") {
-                TextField("Location Name", text: $locationName)
-                TextField("Latitude (optional)", text: $latitude)
-                    .keyboardType(.decimalPad)
-                TextField("Longitude (optional)", text: $longitude)
-                    .keyboardType(.decimalPad)
-            }
+                MarketplaceCard {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Item Details")
+                            .font(.headline.weight(.semibold))
 
-            Section("Images (\(imageDrafts.count))") {
-                PhotosPicker(selection: $imageItems, maxSelectionCount: 10, matching: .images) {
-                    Label("Select Images", systemImage: "photo.on.rectangle")
+                        inputField("Title", text: $title, icon: "tag.fill")
+                        TextField("Description", text: $description, axis: .vertical)
+                            .lineLimit(3...6)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(.ultraThinMaterial)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                            )
+
+                        Picker("Category", selection: $category) {
+                            ForEach(viewModel.categories.filter { $0 != "All" }, id: \.self) { option in
+                                Text(option).tag(option)
+                            }
+                        }
+                        .pickerStyle(.menu)
+
+                        inputField("Price (USD)", text: $price, icon: "dollarsign.circle.fill")
+                            .keyboardType(.decimalPad)
+                        inputField("Seller Phone", text: $sellerPhone, icon: "phone.fill")
+                            .keyboardType(.phonePad)
+                    }
                 }
-                ForEach(imageDrafts) { draft in
-                    HStack {
-                        if let image = UIImage(data: draft.data) {
-                            Image(uiImage: image)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 48, height: 48)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                MarketplaceCard {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Location")
+                            .font(.headline.weight(.semibold))
+                        inputField("Location Name", text: $locationName, icon: "mappin.and.ellipse")
+                        inputField("Latitude (optional)", text: $latitude, icon: "location")
+                            .keyboardType(.decimalPad)
+                        inputField("Longitude (optional)", text: $longitude, icon: "location.north.line")
+                            .keyboardType(.decimalPad)
+                    }
+                }
+
+                MarketplaceCard {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("Images")
+                                .font(.headline.weight(.semibold))
+                            Spacer()
+                            Text("\(imageDrafts.count)/10")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        PhotosPicker(selection: $imageItems, maxSelectionCount: 10, matching: .images) {
+                            Label("Select Images", systemImage: "photo.on.rectangle.angled")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(.ultraThinMaterial)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+
+                        if imageDrafts.isEmpty {
+                            Text("At least one image is required.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         } else {
-                            Image(systemName: "photo")
-                        }
-                        Text(draft.fileName)
-                            .lineLimit(1)
-                        Spacer()
-                        Button(role: .destructive) {
-                            imageDrafts.removeAll { $0.id == draft.id }
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
+                            LazyVStack(spacing: 8) {
+                                ForEach(imageDrafts) { draft in
+                                    HStack(spacing: 10) {
+                                        if let image = UIImage(data: draft.data) {
+                                            Image(uiImage: image)
+                                                .resizable()
+                                                .scaledToFill()
+                                                .frame(width: 52, height: 52)
+                                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        } else {
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .fill(Color(.tertiarySystemFill))
+                                                .frame(width: 52, height: 52)
+                                                .overlay(Image(systemName: "photo"))
+                                        }
+                                        Text(draft.fileName)
+                                            .font(.caption)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Button(role: .destructive) {
+                                            imageDrafts.removeAll { $0.id == draft.id }
+                                        } label: {
+                                            Image(systemName: "trash")
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 24)
         }
-        .navigationTitle("Post Item")
+        .background(
+            LinearGradient(
+                colors: [Color(.systemGroupedBackground), Color(.secondarySystemGroupedBackground).opacity(0.35)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+        )
+        .navigationTitle("Create Listing")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -566,6 +1000,19 @@ private struct MarketplaceCreateSheet: View {
                     AIAssistantView()
                 } label: {
                     Image(systemName: "sparkles")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color.blue, Color.cyan],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                        )
                 }
                 Button(viewModel.isPosting ? "Posting..." : "Post") {
                     Task {
@@ -606,6 +1053,27 @@ private struct MarketplaceCreateSheet: View {
                 imageItems = []
             }
         }
+    }
+
+    private func inputField(_ title: String, text: Binding<String>, icon: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.blue)
+            TextField(title, text: text)
+                .textInputAutocapitalization(.sentences)
+                .autocorrectionDisabled()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(.ultraThinMaterial)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.white.opacity(0.14), lineWidth: 1)
+        )
     }
 }
 
@@ -652,87 +1120,188 @@ private struct MarketplaceEditSheet: View {
     }
 
     var body: some View {
-        Form {
-            Section("Item Details") {
-                TextField("Title", text: $title)
-                TextField("Description", text: $description, axis: .vertical)
-                    .lineLimit(3...6)
-                Picker("Category", selection: $category) {
-                    ForEach(viewModel.categories.filter { $0 != "All" }, id: \.self) { option in
-                        Text(option).tag(option)
+        ScrollView {
+            VStack(spacing: 16) {
+                MarketplaceCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Edit your listing")
+                            .font(.headline.weight(.semibold))
+                        Text("Keep your photos and pricing up to date so buyers can trust what they see.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
                     }
                 }
-                TextField("Price (USD)", text: $price)
-                    .keyboardType(.decimalPad)
-                TextField("Seller Phone", text: $sellerPhone)
-                    .keyboardType(.phonePad)
-            }
 
-            Section("Location") {
-                TextField("Location Name", text: $locationName)
-                TextField("Latitude (optional)", text: $latitude)
-                    .keyboardType(.decimalPad)
-                TextField("Longitude (optional)", text: $longitude)
-                    .keyboardType(.decimalPad)
-            }
+                MarketplaceCard {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Item Details")
+                            .font(.headline.weight(.semibold))
+                        inputField("Title", text: $title, icon: "tag.fill")
+                        TextField("Description", text: $description, axis: .vertical)
+                            .lineLimit(3...6)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(.ultraThinMaterial)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                            )
 
-            Section("Existing Images (\(existingImageUrls.count))") {
-                if existingImageUrls.isEmpty {
-                    Text("No existing images.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(Array(existingImageUrls.enumerated()), id: \.offset) { _, urlText in
+                        Picker("Category", selection: $category) {
+                            ForEach(viewModel.categories.filter { $0 != "All" }, id: \.self) { option in
+                                Text(option).tag(option)
+                            }
+                        }
+                        .pickerStyle(.menu)
+
+                        inputField("Price (USD)", text: $price, icon: "dollarsign.circle.fill")
+                            .keyboardType(.decimalPad)
+                        inputField("Seller Phone", text: $sellerPhone, icon: "phone.fill")
+                            .keyboardType(.phonePad)
+                    }
+                }
+
+                MarketplaceCard {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Location")
+                            .font(.headline.weight(.semibold))
+                        inputField("Location Name", text: $locationName, icon: "mappin.and.ellipse")
+                        inputField("Latitude (optional)", text: $latitude, icon: "location")
+                            .keyboardType(.decimalPad)
+                        inputField("Longitude (optional)", text: $longitude, icon: "location.north.line")
+                            .keyboardType(.decimalPad)
+                    }
+                }
+
+                MarketplaceCard {
+                    VStack(alignment: .leading, spacing: 12) {
                         HStack {
-                            AsyncImage(url: URL(string: urlText)) { phase in
-                                switch phase {
-                                case .success(let image):
-                                    image.resizable().scaledToFill()
-                                default:
-                                    Image(systemName: "photo")
+                            Text("Existing Images")
+                                .font(.headline.weight(.semibold))
+                            Spacer()
+                            Text("\(existingImageUrls.count)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        if existingImageUrls.isEmpty {
+                            Text("No existing images.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            LazyVStack(spacing: 8) {
+                                ForEach(Array(existingImageUrls.enumerated()), id: \.offset) { _, urlText in
+                                    HStack(spacing: 10) {
+                                        AsyncImage(url: URL(string: urlText)) { phase in
+                                            switch phase {
+                                            case .success(let image):
+                                                image.resizable().scaledToFill()
+                                            default:
+                                                ZStack {
+                                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                        .fill(Color(.tertiarySystemFill))
+                                                    Image(systemName: "photo")
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                            }
+                                        }
+                                        .frame(width: 52, height: 52)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                                        Text(urlText)
+                                            .font(.caption)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Button(role: .destructive) {
+                                            existingImageUrls.removeAll { $0 == urlText }
+                                        } label: {
+                                            Image(systemName: "trash")
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                    }
                                 }
                             }
-                            .frame(width: 48, height: 48)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                            Text(urlText)
-                                .lineLimit(1)
+                        }
+                    }
+                }
+
+                MarketplaceCard {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("New Images")
+                                .font(.headline.weight(.semibold))
                             Spacer()
-                            Button(role: .destructive) {
-                                existingImageUrls.removeAll { $0 == urlText }
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
+                            Text("\(newImageDrafts.count)/10")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        PhotosPicker(selection: $imageItems, maxSelectionCount: 10, matching: .images) {
+                            Label("Add More Images", systemImage: "photo.on.rectangle.angled")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(Color.blue.opacity(0.12))
+                                )
+                        }
+                        .buttonStyle(.plain)
+
+                        if newImageDrafts.isEmpty {
+                            Text("No new images selected yet.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            LazyVStack(spacing: 8) {
+                                ForEach(newImageDrafts) { draft in
+                                    HStack(spacing: 10) {
+                                        if let image = UIImage(data: draft.data) {
+                                            Image(uiImage: image)
+                                                .resizable()
+                                                .scaledToFill()
+                                                .frame(width: 52, height: 52)
+                                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        } else {
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .fill(Color(.tertiarySystemFill))
+                                                .frame(width: 52, height: 52)
+                                                .overlay(Image(systemName: "photo"))
+                                        }
+                                        Text(draft.fileName)
+                                            .font(.caption)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Button(role: .destructive) {
+                                            newImageDrafts.removeAll { $0.id == draft.id }
+                                        } label: {
+                                            Image(systemName: "trash")
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
-
-            Section("New Images (\(newImageDrafts.count))") {
-                PhotosPicker(selection: $imageItems, maxSelectionCount: 10, matching: .images) {
-                    Label("Add More Images", systemImage: "photo.on.rectangle")
-                }
-                ForEach(newImageDrafts) { draft in
-                    HStack {
-                        if let image = UIImage(data: draft.data) {
-                            Image(uiImage: image)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 48, height: 48)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                        } else {
-                            Image(systemName: "photo")
-                        }
-                        Text(draft.fileName)
-                            .lineLimit(1)
-                        Spacer()
-                        Button(role: .destructive) {
-                            newImageDrafts.removeAll { $0.id == draft.id }
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                        }
-                    }
-                }
-            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 24)
         }
+        .background(
+            LinearGradient(
+                colors: [Color(.systemGroupedBackground), Color(.secondarySystemGroupedBackground).opacity(0.35)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+        )
         .navigationTitle("Edit Listing")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -744,6 +1313,19 @@ private struct MarketplaceEditSheet: View {
                     AIAssistantView()
                 } label: {
                     Image(systemName: "sparkles")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color.blue, Color.cyan],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                        )
                 }
                 Button(viewModel.updatingItemIds.contains(item.id ?? "") ? "Saving..." : "Save") {
                     Task {
@@ -786,6 +1368,23 @@ private struct MarketplaceEditSheet: View {
                 imageItems = []
             }
         }
+    }
+
+    private func inputField(_ title: String, text: Binding<String>, icon: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.blue)
+            TextField(title, text: text)
+                .textInputAutocapitalization(.sentences)
+                .autocorrectionDisabled()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
     }
 }
 

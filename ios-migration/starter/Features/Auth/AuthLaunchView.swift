@@ -2,141 +2,137 @@ import SwiftUI
 
 struct AuthLaunchView: View {
     var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                heroCard
-                dashboardHomeCard
-                authActionsCard
-            }
-            .padding(16)
-        }
-        .background(Color(.systemGroupedBackground))
-        .navigationTitle("Welcome")
-    }
+        ZStack {
+            AuthModernBackground()
 
-    @ViewBuilder
-    private var heroCard: some View {
-        ZStack(alignment: .leading) {
-            LinearGradient(
-                colors: [
-                    Color(red: 0.07, green: 0.13, blue: 0.20),
-                    Color(red: 0.13, green: 0.22, blue: 0.33)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 14) {
+                    header
+                        .padding(.top, 10)
 
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    BrandSymbolView(
-                        assetName: BrandAsset.appLogo,
-                        fallbackSystemName: "person.3.sequence.fill",
-                        size: 48,
-                        useTemplate: false
-                    )
-                    BrandSymbolView(
-                        assetName: BrandAsset.companyMark,
-                        fallbackSystemName: "building.2.fill",
-                        size: 28,
-                        useTemplate: false
-                    )
+                    AuthModernCard {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("One sign-in, auto-routed")
+                                .font(.headline.weight(.semibold))
+                                .foregroundStyle(.white)
+                            Text("After you sign in, the app reads your saved profile role and opens the correct dashboard automatically.")
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.78))
+
+                            HStack(spacing: 8) {
+                                roleChip("Volunteer")
+                                roleChip("Organizer")
+                                roleChip("Employer")
+                            }
+                            .padding(.top, 4)
+                        }
+                    }
+
+                    VStack(spacing: 10) {
+                        NavigationLink {
+                            LoginView()
+                        } label: {
+                            AuthModernPrimaryButtonLabel(title: "Sign In")
+                        }
+                        .buttonStyle(.plain)
+
+                        NavigationLink {
+                            SignUpView()
+                        } label: {
+                            AuthModernSecondaryButtonLabel(title: "Create Account", systemImage: "person.badge.plus")
+                        }
+                        .buttonStyle(.plain)
+
+                        Text("Public sign up supports Volunteer, Organizer, and Employer accounts. Staff roles are assigned internally.")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.72))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        HStack(spacing: 12) {
+                            NavigationLink {
+                                EmailVerificationView()
+                            } label: {
+                                AuthModernTertiaryButtonLabel(title: "Verify Email", systemImage: "checkmark.seal")
+                            }
+                            .buttonStyle(.plain)
+
+                            NavigationLink {
+                                ForgotPasswordView()
+                            } label: {
+                                AuthModernTertiaryButtonLabel(title: "Forgot Password", systemImage: "key.fill")
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 2)
+                    }
+                    .padding(.top, 2)
+
+                    footer
+                        .padding(.top, 6)
                 }
-
-                Text("Volunteers App")
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(.white)
-                Text("SoftSolutions Technologies LLC")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.84))
-                Text("Connect volunteers, organizers, and employers in one loop.")
-                    .font(.footnote)
-                    .foregroundStyle(.white.opacity(0.86))
+                .padding(.horizontal, 16)
+                .padding(.bottom, 24)
             }
-            .padding(20)
         }
-        .frame(maxWidth: .infinity, minHeight: 180)
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     @ViewBuilder
-    private var dashboardHomeCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Dashboard Home")
-                .font(.headline)
-            Text("Authenticate to open the right dashboard for your account type.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    roleChip("Volunteer")
-                    roleChip("Organizer")
-                    roleChip("Employer")
-                    roleChip("Admin")
-                }
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 14)
-                .fill(Color(.secondarySystemBackground))
-        )
-    }
-
-    @ViewBuilder
-    private var authActionsCard: some View {
+    private var header: some View {
         VStack(spacing: 10) {
-            NavigationLink {
-                LoginView()
-            } label: {
-                Text("Sign In")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-            }
-            .buttonStyle(.borderedProminent)
+            BrandSymbolView(
+                assetName: BrandAsset.appLogo,
+                fallbackSystemName: "person.3.sequence.fill",
+                size: 84,
+                useTemplate: false
+            )
 
-            NavigationLink {
-                SignUpView()
-            } label: {
-                Text("Create Account")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-            }
-            .buttonStyle(.bordered)
+            Text("Volunteers App")
+                .font(.system(size: 30, weight: .black, design: .rounded))
+                .foregroundStyle(.white)
 
-            HStack(spacing: 8) {
-                NavigationLink("Verify Email") {
-                    EmailVerificationView()
-                }
-                .buttonStyle(.bordered)
+            Text("Local Volunteers Coordination Application (LVCA)")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.80))
+                .multilineTextAlignment(.center)
 
-                NavigationLink("Forgot Password") {
-                    ForgotPasswordView()
-                }
-                .buttonStyle(.bordered)
-            }
-            .font(.caption.weight(.semibold))
+            Text("Connect volunteers, organizers, and employers in one coordinated loop.")
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.74))
+                .multilineTextAlignment(.center)
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 14)
-                .fill(Color(.secondarySystemBackground))
-        )
+        .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder
     private func roleChip(_ title: String) -> some View {
         Text(title)
             .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
             .background(
-                Capsule()
-                    .fill(Color(.tertiarySystemFill))
+                Capsule(style: .continuous)
+                    .fill(Color.white.opacity(0.12))
             )
+            .overlay(
+                Capsule(style: .continuous)
+                    .stroke(Color.white.opacity(0.18), lineWidth: 1)
+            )
+            .foregroundStyle(.white.opacity(0.92))
+    }
+
+    @ViewBuilder
+    private var footer: some View {
+        VStack(spacing: 4) {
+            Text("SoftSolutions Technologies LLC")
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.60))
+            Text("Secure auth • Role-aware routing • One shared account")
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.50))
+        }
+        .frame(maxWidth: .infinity)
+        .multilineTextAlignment(.center)
     }
 }

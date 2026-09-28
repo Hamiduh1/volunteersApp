@@ -1,0 +1,530 @@
+import Foundation
+import Combine
+import FirebaseFirestore
+
+enum MarketplaceCheckoutFundingPreference: String {
+    case stripeCard = "STRIPE_CARD"
+    case afriexMobileMoney = "AFRIEX_MOBILE_MONEY"
+
+    var buttonTitle: String {
+        switch self {
+        case .stripeCard:
+            return "Pay by card"
+        case .afriexMobileMoney:
+            return "Pay by mobile money"
+        }
+    }
+
+    var submittedMessage: String {
+        switch self {
+        case .stripeCard:
+            return "Card checkout submitted. Stripe is processing your saved card."
+        case .afriexMobileMoney:
+            return "Mobile money collection started. Approve the prompt on your phone to complete this purchase."
+        }
+    }
+}
+
+@MainActor
+final class MarketplaceViewModel: ObservableObject {
+    @Published private(set) var items: [MarketplaceItemRecord] = []
+    @Published private(set) var blockedUserIds: Set<String> = []
+    @Published private(set) var sentInvitationUserIds: Set<String> = []
+    @Published var selectedCategory: String = "All"
+    @Published var searchQuery: String = ""
+    @Published var sortOption: MarketplaceSortOption = .newest
+    @Published private(set) var currentUserLocation: (Double, Double)?
+    private var currentUserId: String = ""
+    @Published private(set) var isLoading = false
+    @Published private(set) var isPosting = false
+    @Published private(set) var buyingItemIds: Set<String> = []
+    @Published private(set) var deletingItemIds: Set<String> = []
+    @Published private(set) var updatingItemIds: Set<String> = []
+    @Published private(set) var marketplacePlatformFeeRate: Double = 0.02
+    @Published private(set) var hasVerifiedMobileMoneyCheckoutMethod = false
+    @Published var statusMessage: String?
+    @Published var errorMessage: String?
+    /// Post / edit sheet validation or write failures (not the full-screen feed `errorMessage`).
+    @Published var listingFormError: String?
+
+    private let repository = CommunityRepository()
+    private let safetyRepository = UserSafetyRepository()
+    private let paymentsRepository = PaymentsRepository()
+    private var itemsListener: ListenerRegistration?
+    private var sentInvitationsListener: ListenerRegistration?
+    private var refreshInFlight = false
+    private var lastRefreshAt: Date?
+    private let minRefreshInterval: TimeInterval = 1.5
+
+    var categories: [String] {
+        ["All", "Electronics", "Furniture", "Clothing", "Books", "Home Goods", "Other"]
+    }
+
+    var filteredItems: [MarketplaceItemRecord] {
+        let categoryFiltered: [MarketplaceItemRecord]
+        if selectedCategory == "All" {
+            categoryFiltered = items
+        } else {
+            categoryFiltered = items.filter { ($0.category ?? "").caseInsensitiveCompare(selectedCategory) == .orderedSame }
+        }
+
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let searchFiltered: [MarketplaceItemRecord]
+        if query.isEmpty {
+            searchFiltered = categoryFiltered
+        } else {
+            searchFiltered = categoryFiltered.filter { item in
+                let fields = [
+                    item.title ?? "",
+                    item.description ?? "",
+                    item.sellerName ?? "",
+                    item.category ?? "",
+                    item.locationName ?? ""
+                ]
+                return fields.joined(separator: " ").lowercased().contains(query)
+            }
+        }
+
+        return searchFiltered.filter { item in
+            let sellerId = (item.sellerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !sellerId.isEmpty else { return true }
+            if sellerId == currentUserId { return true }
+            return !blockedUserIds.contains(sellerId)
+        }
+    }
+
+    var displayItems: [MarketplaceItemRecord] {
+        let location = currentUserLocation.map { (latitude: $0.0, longitude: $0.1) }
+        return MarketplaceListingSort.apply(sortOption, to: filteredItems, userLocation: location)
+    }
+
+    func itemsVisibleTo(viewerId: String) -> [MarketplaceItemRecord] {
+        let cleanViewerId = viewerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        return items.filter { item in
+            let sellerId = (item.sellerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !sellerId.isEmpty else { return true }
+            if !cleanViewerId.isEmpty, sellerId == cleanViewerId { return true }
+            return !blockedUserIds.contains(sellerId)
+        }
+    }
+
+    var hasActiveFilters: Bool {
+        selectedCategory != "All"
+            || !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || sortOption != .newest
+    }
+
+    var hasUserLocation: Bool {
+        currentUserLocation != nil
+    }
+
+    var needsLocationForNearestSort: Bool {
+        sortOption == .nearest && !hasUserLocation
+    }
+
+    static let maxActivePostsPerSeller = 3
+
+    var myListingCount: Int {
+        guard !currentUserId.isEmpty else { return 0 }
+        return items.filter { ($0.sellerId ?? "") == currentUserId }.count
+    }
+
+    var canCreateMarketplacePost: Bool {
+        myListingCount < Self.maxActivePostsPerSeller
+    }
+
+    var marketplacePostLimitMessage: String {
+        "Marketplace is limited to \(Self.maxActivePostsPerSeller) quick posts per seller. Open a Garage Shop in Sponsored for unlimited listings and richer galleries."
+    }
+
+    func isInvitationSent(to userId: String) -> Bool {
+        let cleanId = userId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return false }
+        return sentInvitationUserIds.contains(cleanId)
+    }
+
+    func clearFilters() {
+        selectedCategory = "All"
+        searchQuery = ""
+        sortOption = .newest
+    }
+
+    deinit {
+        itemsListener?.remove()
+        sentInvitationsListener?.remove()
+    }
+
+    func startListening(user: AppSessionUser) {
+        currentUserId = user.uid
+        itemsListener?.remove()
+        sentInvitationsListener?.remove()
+        isLoading = true
+        errorMessage = nil
+
+        itemsListener = repository.observeMarketplaceItems(limit: 120) { [weak self] result in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isLoading = false
+                switch result {
+                case .success(let rows):
+                    self.items = rows
+                case .failure(let err):
+                    self.errorMessage = AppErrorMapper.message(from: err)
+                }
+            }
+        }
+
+        sentInvitationsListener = repository.observeSentMarketplaceInvitations(senderUid: user.uid) { [weak self] result in
+            Task { @MainActor in
+                guard let self else { return }
+                switch result {
+                case .success(let recipientIds):
+                    self.sentInvitationUserIds = recipientIds
+                case .failure(let error):
+                    if !self.isPermissionDenied(error) {
+                        self.errorMessage = AppErrorMapper.message(from: error)
+                    }
+                }
+            }
+        }
+
+        Task {
+            await refresh(user: user)
+        }
+    }
+
+    func stopListening() {
+        itemsListener?.remove()
+        itemsListener = nil
+        sentInvitationsListener?.remove()
+        sentInvitationsListener = nil
+    }
+
+    func refreshUserLocation(user: AppSessionUser) async {
+        do {
+            if let location = try await repository.fetchUserLocation(uid: user.uid) {
+                currentUserLocation = location
+            }
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    /// Pull-to-refresh: profile/geo baseline + one-shot fetch so list updates even if the listener hiccups.
+    func refresh(user: AppSessionUser) async {
+        if refreshInFlight { return }
+        if let last = lastRefreshAt, Date().timeIntervalSince(last) < minRefreshInterval { return }
+        refreshInFlight = true
+        lastRefreshAt = Date()
+        currentUserId = user.uid
+        errorMessage = nil
+
+        defer { refreshInFlight = false }
+
+        await refreshUserLocation(user: user)
+        await refreshPublicFees()
+        await refreshCheckoutFundingAvailability(uid: user.uid)
+
+        if items.isEmpty {
+            do {
+                let latest = try await repository.fetchMarketplaceItems()
+                items = latest
+            } catch {
+                errorMessage = AppErrorMapper.message(from: error)
+            }
+        }
+
+        do {
+            blockedUserIds = try await safetyRepository.fetchBlockedUserIds(uid: user.uid)
+        } catch {
+            if !isPermissionDenied(error) {
+                errorMessage = AppErrorMapper.message(from: error)
+            }
+        }
+
+        do {
+            sentInvitationUserIds = try await repository.fetchSentMarketplaceInvitations(senderUid: user.uid)
+        } catch {
+            if !isPermissionDenied(error) {
+                errorMessage = AppErrorMapper.message(from: error)
+            }
+        }
+    }
+
+    func clearListingFormError() {
+        listingFormError = nil
+    }
+
+    func updateCurrentUserLocation(latitude: Double, longitude: Double) {
+        currentUserLocation = (latitude, longitude)
+    }
+
+    func post(
+        user: AppSessionUser,
+        title: String,
+        description: String,
+        category: String,
+        price: Double,
+        sellerPhone: String,
+        locationName: String,
+        latitude: Double,
+        longitude: Double,
+        media: [CommunityAttachmentDraft]
+    ) async -> Bool {
+        if let setupMessage = await commercePayoutSetupMessage(
+            uid: user.uid,
+            action: "posting a marketplace item"
+        ) {
+            listingFormError = setupMessage
+            return false
+        }
+        guard canCreateMarketplacePost else {
+            listingFormError = marketplacePostLimitMessage
+            return false
+        }
+
+        isPosting = true
+        listingFormError = nil
+        statusMessage = nil
+        defer { isPosting = false }
+
+        do {
+            try await repository.createMarketplaceItem(
+                user: user,
+                title: title,
+                description: description,
+                category: category,
+                price: price,
+                sellerPhone: sellerPhone,
+                locationName: locationName,
+                latitude: latitude,
+                longitude: longitude,
+                media: media
+            )
+            statusMessage = "Post published successfully."
+            return true
+        } catch {
+            listingFormError = AppErrorMapper.message(from: error)
+            return false
+        }
+    }
+
+    func update(
+        user: AppSessionUser,
+        itemId: String,
+        title: String,
+        description: String,
+        category: String,
+        price: Double,
+        sellerPhone: String,
+        locationName: String,
+        latitude: Double,
+        longitude: Double,
+        retainedExistingMedia: [GarageSaleMediaRecord],
+        newMedia: [CommunityAttachmentDraft]
+    ) async -> Bool {
+        let cleanItemId = itemId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanItemId.isEmpty else {
+            listingFormError = "Item ID is missing."
+            return false
+        }
+        guard !updatingItemIds.contains(cleanItemId) else { return false }
+        updatingItemIds.insert(cleanItemId)
+        defer { updatingItemIds.remove(cleanItemId) }
+
+        listingFormError = nil
+        statusMessage = nil
+
+        do {
+            try await repository.updateMarketplaceItem(
+                user: user,
+                itemId: cleanItemId,
+                title: title,
+                description: description,
+                category: category,
+                price: price,
+                sellerPhone: sellerPhone,
+                locationName: locationName,
+                latitude: latitude,
+                longitude: longitude,
+                retainedExistingMedia: retainedExistingMedia,
+                newMedia: newMedia
+            )
+            statusMessage = "Listing updated."
+            return true
+        } catch {
+            listingFormError = AppErrorMapper.message(from: error)
+            return false
+        }
+    }
+
+    func delete(itemId: String) async {
+        let cleanItemId = itemId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanItemId.isEmpty else { return }
+        guard !deletingItemIds.contains(cleanItemId) else { return }
+        deletingItemIds.insert(cleanItemId)
+        defer { deletingItemIds.remove(cleanItemId) }
+
+        errorMessage = nil
+        statusMessage = nil
+        do {
+            try await repository.deleteMarketplaceItem(itemId: cleanItemId)
+            items.removeAll { $0.id == cleanItemId }
+            statusMessage = "Item removed."
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    @discardableResult
+    func buy(
+        user: AppSessionUser,
+        item: MarketplaceItemRecord,
+        fundingPreference: MarketplaceCheckoutFundingPreference
+    ) async -> Bool {
+        let itemId = item.id ?? ""
+        guard !itemId.isEmpty else { return false }
+        guard !buyingItemIds.contains(itemId) else { return false }
+
+        let sellerId = (item.sellerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !sellerId.isEmpty, blockedUserIds.contains(sellerId) {
+            errorMessage = "Unblock this seller before purchasing."
+            return false
+        }
+
+        buyingItemIds.insert(itemId)
+        defer { buyingItemIds.remove(itemId) }
+
+        errorMessage = nil
+        statusMessage = nil
+        do {
+            try await repository.submitMarketplacePurchaseRequest(
+                buyerUid: user.uid,
+                item: item,
+                fundingPreference: fundingPreference.rawValue
+            )
+            statusMessage = fundingPreference.submittedMessage
+            return true
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+            return false
+        }
+    }
+
+    private func refreshCheckoutFundingAvailability(uid: String) async {
+        do {
+            let methods = try await paymentsRepository.fetchPaymentMethods(uid: uid)
+            hasVerifiedMobileMoneyCheckoutMethod = methods.contains { method in
+                guard (method.type ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .uppercased() == "MOBILE_MONEY",
+                      method.phoneOwnershipVerified == true,
+                      (method.verificationStatus ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .uppercased() == "VERIFIED",
+                      method.phoneNumber?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+                      method.network?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+                      let rawCountry = method.country?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !rawCountry.isEmpty else {
+                    return false
+                }
+
+                let country = CountryDirectory.canonicalGlobalCountry(from: rawCountry)
+                    ?? CountryDirectory.localizedCountryName(forRegionCode: rawCountry)
+                return country.map { MobileMoneyCountryProfile.mobileMoneyDepositCountries.contains($0) } ?? false
+            }
+        } catch {
+            // Card checkout remains available even if this optional method check cannot load.
+            hasVerifiedMobileMoneyCheckoutMethod = false
+        }
+    }
+
+    func sendChatInvitation(user: AppSessionUser, item: MarketplaceItemRecord) async {
+        errorMessage = nil
+        statusMessage = nil
+        let sellerId = (item.sellerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sellerId.isEmpty else {
+            errorMessage = "Seller info missing."
+            return
+        }
+        guard !isInvitationSent(to: sellerId) else {
+            statusMessage = "Invitation already sent."
+            return
+        }
+
+        do {
+            let message = try await repository.sendMarketplaceChatInvitation(sender: user, item: item)
+            sentInvitationUserIds.insert(sellerId)
+            statusMessage = message
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    func distanceText(for item: MarketplaceItemRecord) -> String? {
+        guard let userLocation = currentUserLocation else { return nil }
+        guard let lat = item.latitude, let lng = item.longitude else { return nil }
+        if lat == 0 && lng == 0 { return nil }
+
+        let distanceKm = calculateDistanceKm(
+            lat1: userLocation.0,
+            lon1: userLocation.1,
+            lat2: lat,
+            lon2: lng
+        )
+        if distanceKm < 1 {
+            return "<1 km away"
+        }
+        return "\(roundToOneDecimal(distanceKm)) km away"
+    }
+
+    private func calculateDistanceKm(
+        lat1: Double,
+        lon1: Double,
+        lat2: Double,
+        lon2: Double
+    ) -> Double {
+        let earthRadiusKm = 6371.0
+        let dLat = (lat2 - lat1) * Double.pi / 180.0
+        let dLon = (lon2 - lon1) * Double.pi / 180.0
+        let a =
+            sin(dLat / 2) * sin(dLat / 2) +
+            cos(lat1 * Double.pi / 180.0) * cos(lat2 * Double.pi / 180.0) *
+            sin(dLon / 2) * sin(dLon / 2)
+        let c = 2 * asin(sqrt(a))
+        return earthRadiusKm * c
+    }
+
+    private func roundToOneDecimal(_ value: Double) -> Double {
+        (value * 10).rounded() / 10
+    }
+
+    private func refreshPublicFees() async {
+        if let fees = try? await repository.fetchSponsoredHubPublicFees() {
+            marketplacePlatformFeeRate = fees.marketplacePlatinumFeeRate
+        }
+    }
+
+    private func commercePayoutSetupMessage(uid: String, action: String) async -> String? {
+        do {
+            let setupStatus = try await paymentsRepository.fetchCommerceSettlementSetupStatus(uid: uid)
+            if setupStatus.hasAnyLiveSettlementLane {
+                return nil
+            }
+            if setupStatus.stripeSupportedForProfile {
+                return "Finish a payout destination in Wallet > Payment Methods before \(action). In supported markets, card or bank earnings setup can stay active, and regional payout destinations can also be used where available."
+            }
+            return "Save a verified bank or mobile money payout destination in Wallet > Payment Methods before \(action). Your current market is using a regional settlement lane instead of card-based payouts."
+        } catch {
+            return "We couldn't verify your payout destination right now. Open Wallet > Payment Methods and confirm that you have a live bank, mobile money, or supported earnings destination before \(action)."
+        }
+    }
+
+    private func isPermissionDenied(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == FirestoreErrorDomain, nsError.code == FirestoreErrorCode.permissionDenied.rawValue {
+            return true
+        }
+        return nsError.localizedDescription.lowercased().contains("permission")
+    }
+}

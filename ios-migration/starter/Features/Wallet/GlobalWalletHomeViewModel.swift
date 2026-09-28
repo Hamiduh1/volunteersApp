@@ -18,14 +18,27 @@ final class GlobalWalletHomeViewModel: ObservableObject {
     @Published var selectedFundingMethodId = ""
     @Published var fundingAmountText = ""
     @Published var isSubmittingFunding = false
+    /// USD → method local currency (Option A); used for both mobile-money deposit and withdraw previews.
+    @Published private(set) var mobileMoneyFundingQuote: WalletQuoteRecord?
+    @Published private(set) var isMobileMoneyFundingQuoteLoading = false
 
     @Published var calculatorAmount = "10"
-    @Published var calculatorFromCountry = "United States"
+    @Published var calculatorFromCountry = CountryDirectory.defaultGlobalCountry
     @Published var calculatorToCountry = "Ghana"
     @Published var calculatorResult: Double = 10
     @Published var calculatorRate: Double = 1
     @Published var calculatorError: String?
     @Published var isCalculating = false
+
+    @Published private(set) var usdEquivalent: Double = 0
+    @Published private(set) var preferredCountry: String = CountryDirectory.defaultGlobalCountry
+    @Published private(set) var preferredCurrencyCode: String = "USD"
+    @Published private(set) var preferredCurrencySymbol: String = "$"
+    @Published private(set) var snapshotCountryOptions: [String] = []
+    @Published private(set) var localEquivalentAmount: Double?
+    @Published private(set) var localEquivalentRate: Double?
+    @Published private(set) var localEquivalentAsOf: Date?
+    @Published private(set) var isLocalEquivalentLoading = false
 
     @Published var isLoading = false
     @Published var statusMessage: String?
@@ -34,25 +47,25 @@ final class GlobalWalletHomeViewModel: ObservableObject {
     private let repository = GlobalWalletRepository()
     private var currentUid = ""
     private var calculatorTask: Task<Void, Never>?
-    private let countryCurrencyMap: [String: String] = [
-        "United States": "USD", "Euro Area": "EUR", "Japan": "JPY", "United Kingdom": "GBP",
-        "Australia": "AUD", "Canada": "CAD", "Switzerland": "CHF", "China": "CNY",
-        "Hong Kong": "HKD", "New Zealand": "NZD", "Sweden": "SEK", "South Korea": "KRW",
-        "Singapore": "SGD", "Norway": "NOK", "Mexico": "MXN", "India": "INR",
-        "Russia": "RUB", "Brazil": "BRL", "South Africa": "ZAR", "Turkey": "TRY",
-        "Indonesia": "IDR", "Poland": "PLN", "Philippines": "PHP", "Thailand": "THB",
-        "United Arab Emirates": "AED", "Saudi Arabia": "SAR", "Israel": "ILS",
-        "Nigeria": "NGN", "Egypt": "EGP", "Ghana": "GHS", "Kenya": "KES", "Uganda": "UGX",
-        "Tanzania": "TZS", "Algeria": "DZD", "Morocco": "MAD", "Ethiopia": "ETB",
-        "Zambia": "ZMW", "Botswana": "BWP", "Namibia": "NAD", "Rwanda": "RWF"
-    ]
+    private var mobileMoneyFundingQuoteTask: Task<Void, Never>?
+    private var hasUserSelectedSnapshotCountry = false
+    private var snapshotCountryCurrencyMap: [String: String] = [:]
 
     init() {
-        supportedCountries = countryCurrencyMap.keys.sorted()
+        snapshotCountryCurrencyMap = Self.buildSnapshotCountryCurrencyMap()
+        supportedCountries = snapshotCountryCurrencyMap.keys.sorted()
+        snapshotCountryOptions = snapshotCountryCurrencyMap.keys.sorted()
+
+        if let defaultCountry = snapshotCountryOptions.first(where: { $0 == "United States" }) ?? snapshotCountryOptions.first {
+            preferredCountry = defaultCountry
+        }
+        preferredCurrencyCode = snapshotCountryCurrencyMap[preferredCountry] ?? "USD"
+        preferredCurrencySymbol = currencySymbol(for: preferredCurrencyCode)
     }
 
     deinit {
         calculatorTask?.cancel()
+        mobileMoneyFundingQuoteTask?.cancel()
     }
 
     var parsedFundingAmount: Double {
@@ -75,13 +88,27 @@ final class GlobalWalletHomeViewModel: ObservableObject {
             let hasIdentifier = !methodIdentifier(method).isEmpty
             guard hasIdentifier else { return false }
             if isMobileMoneyMethod(method) { return true }
-            if isCardMethod(method) { return true }
+            if isCardMethod(method) {
+                switch direction {
+                case .deposit:
+                    return isCardLinkedForDeposits(method)
+                case .withdraw:
+                    // Show cards linked for deposits even before Connect payout (externalAccountId) exists,
+                    // so users see saved methods; submit still requires payout setup.
+                    return isExternalPayoutReady(method) || isCardLinkedForDeposits(method)
+                }
+            }
             if isBankMethod(method) {
                 switch direction {
                 case .deposit:
-                    return summary.currency.uppercased() == "USD" && isAchDepositEnabled(method)
+                    // US-linked ACH (Stripe `us_bank_account`) settles in USD; non-USD wallets should use cards
+                    // or switch wallet currency—see `depositReadinessHint`. Still list verified banks for transparency.
+                    return isAchDepositEnabled(method)
                 case .withdraw:
-                    return true
+                    let hasBankChargeSource = method.chargeSourceId?.trimmedNonEmpty != nil
+                    return isExternalPayoutReady(method)
+                        || isAchDepositEnabled(method)
+                        || hasBankChargeSource
                 }
             }
             return false
@@ -112,6 +139,8 @@ final class GlobalWalletHomeViewModel: ObservableObject {
                 selectedFundingMethodId = eligible.first.map(methodIdentifier) ?? ""
             }
 
+            refreshPreferredCurrencyContext()
+            await refreshLocalCurrencySnapshot()
             await recalculateCalculator(forceInstant: true)
             statusMessage = "Wallet loaded. \(transactions.count) recent transactions."
         } catch {
@@ -141,9 +170,36 @@ final class GlobalWalletHomeViewModel: ObservableObject {
             errorMessage = "This bank account is not enabled for ACH deposits."
             return
         }
-        if direction == .withdraw && isMobileMoneyMethod(method) && method.phoneOwnershipVerified == false {
-            errorMessage = "This mobile money number must be verified first."
+        if direction == .deposit && isCardMethod(method) && !isCardLinkedForDeposits(method) {
+            errorMessage =
+                "This card needs to be re-linked before it can fund transfers. Open Payment Methods and re-add it."
             return
+        }
+        if direction == .withdraw && isCardMethod(method) && !isExternalPayoutReady(method) {
+            errorMessage = "This card is not configured for wallet withdrawals yet. Use a payout-linked bank account or mobile money method."
+            return
+        }
+        if direction == .withdraw && isBankMethod(method) && !isExternalPayoutReady(method) {
+            errorMessage = "This bank account is not fully configured for withdrawals yet. Complete payout setup first."
+            return
+        }
+        if direction == .withdraw && isMobileMoneyMethod(method) {
+            let verificationStatus = (method.verificationStatus ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .uppercased()
+            if method.phoneOwnershipVerified == false || verificationStatus != "VERIFIED" {
+                errorMessage = "This mobile money method must complete OTP ownership verification and provider verification first."
+                return
+            }
+        }
+        if direction == .deposit && isMobileMoneyMethod(method) {
+            let verificationStatus = (method.verificationStatus ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .uppercased()
+            if method.phoneOwnershipVerified == false || verificationStatus != "VERIFIED" {
+                errorMessage = "This mobile money method must complete OTP ownership verification and provider verification first."
+                return
+            }
         }
 
         isSubmittingFunding = true
@@ -154,39 +210,56 @@ final class GlobalWalletHomeViewModel: ObservableObject {
         do {
             let message: String
             if isMobileMoneyMethod(method) {
+                guard let methodId = method.id?.trimmedNonEmpty else {
+                    errorMessage = "Select a saved mobile money method."
+                    return
+                }
+
                 let phone = method.phoneNumber?.trimmedNonEmpty ?? ""
-                let network = method.network?.trimmedNonEmpty ?? method.brand?.trimmedNonEmpty ?? "MobileMoney"
-                let country = method.country?.trimmedNonEmpty ?? "United States"
-                let dialCode = inferredDialCode(from: phone)
-                let localCurrency = summary.currency
-                let methodId = method.id?.trimmedNonEmpty
+                let network = method.network?.trimmedNonEmpty ?? method.brand?.trimmedNonEmpty ?? ""
+                let country = method.country?.trimmedNonEmpty ?? ""
+                let dialCode = method.dialCode?.trimmedNonEmpty ?? inferredDialCode(from: phone)
+                let methodCurrency = mobileMoneyLocalCurrencyCode(for: method)
+
+                guard !phone.isEmpty else {
+                    errorMessage = "This mobile money method is missing a phone number."
+                    return
+                }
+                guard !network.isEmpty else {
+                    errorMessage = "This mobile money method is missing a network."
+                    return
+                }
+                guard !country.isEmpty else {
+                    errorMessage = "This mobile money method is missing a country."
+                    return
+                }
 
                 switch direction {
                 case .deposit:
+                    mobileMoneyFundingQuote = nil
                     message = try await repository.depositWithMobileMoney(
                         uid: currentUid,
                         amount: amount,
-                        currency: summary.currency,
                         phone: phone,
                         network: network,
                         country: country,
                         dialCode: dialCode,
-                        localCurrency: localCurrency,
+                        localCurrency: methodCurrency.isEmpty ? "USD" : methodCurrency,
                         paymentMethodId: methodId,
-                        localAmount: amount
+                        localAmount: nil
                     )
                 case .withdraw:
+                    mobileMoneyFundingQuote = nil
                     message = try await repository.withdrawToMobileMoney(
                         uid: currentUid,
                         amount: amount,
-                        currency: summary.currency,
                         phone: phone,
                         network: network,
                         country: country,
                         dialCode: dialCode,
-                        localCurrency: localCurrency,
+                        localCurrency: methodCurrency.isEmpty ? "USD" : methodCurrency,
                         paymentMethodId: methodId,
-                        localAmount: amount
+                        localAmount: nil
                     )
                 }
             } else {
@@ -200,13 +273,19 @@ final class GlobalWalletHomeViewModel: ObservableObject {
                         walletCurrency: summary.currency
                     )
                 case .withdraw:
-                    message = try await repository.sendToPaymentMethod(
+                    mobileMoneyFundingQuote = nil
+                    let transferResult = try await repository.sendToPaymentMethod(
                         senderUserId: currentUid,
                         paymentMethod: method,
                         amount: amount,
                         currency: summary.currency,
                         note: "Wallet withdrawal"
                     )
+                    if isCardMethod(method) || isBankMethod(method) {
+                        message = "Withdrawal submitted. Card/bank payout is processing and may take time to settle."
+                    } else {
+                        message = transferResult.message
+                    }
                 }
             }
 
@@ -226,6 +305,88 @@ final class GlobalWalletHomeViewModel: ObservableObject {
         fundingAmountText = ""
         statusMessage = nil
         errorMessage = nil
+        mobileMoneyFundingQuote = nil
+    }
+
+    /// Shown on deposit UI when a listed method cannot complete without extra steps (e.g. USD-only ACH).
+    func depositReadinessHint(for method: PaymentMethodRecord) -> String? {
+        let walletCurrency = summary.currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if isBankMethod(method), isAchDepositEnabled(method), walletCurrency != "USD" {
+            return "Linked bank uses US ACH (USD). Switch wallet to USD for this deposit, or use a card—card charges settle in \(walletCurrency)."
+        }
+        if isCardMethod(method), !isCardLinkedForDeposits(method) {
+            return "Complete or re-link this card in Payment Methods to deposit."
+        }
+        if isMobileMoneyMethod(method) {
+            let verificationStatus = (method.verificationStatus ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .uppercased()
+            if method.phoneOwnershipVerified == false || verificationStatus != "VERIFIED" {
+                return "Complete verification in Payment Methods before depositing with this number."
+            }
+        }
+        return nil
+    }
+
+    /// Shown on withdraw UI when a listed method still needs verification or Connect payout setup.
+    func withdrawReadinessHint(for method: PaymentMethodRecord) -> String? {
+        if isMobileMoneyMethod(method) {
+            let verificationStatus = (method.verificationStatus ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .uppercased()
+            if method.phoneOwnershipVerified == false || verificationStatus != "VERIFIED" {
+                return "Complete verification in Payment Methods before withdrawing to this number."
+            }
+            return nil
+        }
+        if isCardMethod(method) || isBankMethod(method) {
+            if isExternalPayoutReady(method) { return nil }
+            return "Complete payout setup in Payment Methods to withdraw to this account."
+        }
+        return nil
+    }
+
+    func scheduleMobileMoneyFundingQuoteIfNeeded() {
+        mobileMoneyFundingQuoteTask?.cancel()
+        mobileMoneyFundingQuote = nil
+
+        guard let method = selectedFundingMethod, isMobileMoneyMethod(method) else { return }
+
+        let localCurrency = mobileMoneyLocalCurrencyCode(for: method)
+        guard !localCurrency.isEmpty, localCurrency != "USD" else { return }
+
+        let amount = parsedFundingAmount
+        guard amount > 0 else { return }
+
+        isMobileMoneyFundingQuoteLoading = true
+
+        mobileMoneyFundingQuoteTask = Task { [weak self] in
+            guard let self else { return }
+            // Small debounce while user is typing.
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            if Task.isCancelled { return }
+
+            do {
+                let quote = try await self.repository.getQuote(
+                    amount: amount,
+                    fromCurrency: "USD",
+                    toCurrency: localCurrency
+                )
+                if Task.isCancelled { return }
+                self.mobileMoneyFundingQuote = quote
+                self.isMobileMoneyFundingQuoteLoading = false
+            } catch {
+                if Task.isCancelled { return }
+                self.mobileMoneyFundingQuote = nil
+                self.isMobileMoneyFundingQuoteLoading = false
+            }
+        }
+    }
+
+    private func mobileMoneyLocalCurrencyCode(for method: PaymentMethodRecord) -> String {
+        (method.currency ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
     }
 
     func deleteBeneficiary(_ beneficiary: BeneficiaryRecord) async {
@@ -262,10 +423,10 @@ final class GlobalWalletHomeViewModel: ObservableObject {
         if let amount {
             calculatorAmount = amount
         }
-        if let fromCountry, countryCurrencyMap[fromCountry] != nil {
+        if let fromCountry, snapshotCountryCurrencyMap[fromCountry] != nil {
             calculatorFromCountry = fromCountry
         }
-        if let toCountry, countryCurrencyMap[toCountry] != nil {
+        if let toCountry, snapshotCountryCurrencyMap[toCountry] != nil {
             calculatorToCountry = toCountry
         }
         Task { await recalculateCalculator(forceInstant: false) }
@@ -294,8 +455,21 @@ final class GlobalWalletHomeViewModel: ObservableObject {
     }
 
     func countryCodeLabel(_ country: String) -> String {
-        let code = countryCurrencyMap[country] ?? ""
+        let code = snapshotCountryCurrencyMap[country] ?? ""
         return code.isEmpty ? country : code
+    }
+
+    func snapshotCurrencyCode(for country: String) -> String {
+        snapshotCountryCurrencyMap[country] ?? "USD"
+    }
+
+    func selectSnapshotCountry(_ country: String) async {
+        guard let canonical = canonicalSnapshotCountry(from: country) else { return }
+        hasUserSelectedSnapshotCountry = true
+        preferredCountry = canonical
+        preferredCurrencyCode = snapshotCountryCurrencyMap[canonical] ?? "USD"
+        preferredCurrencySymbol = currencySymbol(for: preferredCurrencyCode)
+        await refreshLocalCurrencySnapshot()
     }
 
     private func refreshWalletSnapshot() async throws {
@@ -305,6 +479,7 @@ final class GlobalWalletHomeViewModel: ObservableObject {
         summary = try await summaryTask
         transactions = try await txTask
         pendingDepositCount = try await pendingTask
+        await refreshLocalCurrencySnapshot()
     }
 
     private func recalculateCalculator(forceInstant: Bool) async {
@@ -336,8 +511,8 @@ final class GlobalWalletHomeViewModel: ObservableObject {
             return
         }
 
-        guard let fromCurrency = countryCurrencyMap[calculatorFromCountry],
-              let toCurrency = countryCurrencyMap[calculatorToCountry] else {
+        guard let fromCurrency = snapshotCountryCurrencyMap[calculatorFromCountry],
+              let toCurrency = snapshotCountryCurrencyMap[calculatorToCountry] else {
             calculatorError = "Select valid countries."
             isCalculating = false
             return
@@ -364,6 +539,112 @@ final class GlobalWalletHomeViewModel: ObservableObject {
         } catch {
             calculatorError = AppErrorMapper.message(from: error)
         }
+    }
+
+    private func refreshPreferredCurrencyContext() {
+        if hasUserSelectedSnapshotCountry,
+           snapshotCountryCurrencyMap[preferredCountry] != nil {
+            preferredCurrencyCode = snapshotCountryCurrencyMap[preferredCountry] ?? "USD"
+            preferredCurrencySymbol = currencySymbol(for: preferredCurrencyCode)
+            return
+        }
+
+        let methodCountry = paymentMethods
+            .compactMap { canonicalSnapshotCountry(from: $0.country) }
+            .first
+
+        let beneficiaryCountry = beneficiaries
+            .compactMap { canonicalSnapshotCountry(from: $0.country) }
+            .first
+
+        let fallbackCountry = canonicalSnapshotCountry(from: calculatorToCountry) ?? "United States"
+        let currentIsValid = snapshotCountryCurrencyMap[preferredCountry] != nil
+
+        preferredCountry = methodCountry
+            ?? beneficiaryCountry
+            ?? (currentIsValid ? preferredCountry : fallbackCountry)
+
+        preferredCurrencyCode = snapshotCountryCurrencyMap[preferredCountry] ?? "USD"
+        preferredCurrencySymbol = currencySymbol(for: preferredCurrencyCode)
+    }
+
+    private func refreshLocalCurrencySnapshot() async {
+        isLocalEquivalentLoading = true
+        defer { isLocalEquivalentLoading = false }
+
+        let walletCurrency = summary.currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        var resolvedUsdEquivalent = summary.balance
+
+        if walletCurrency != "USD" {
+            do {
+                let usdQuote = try await repository.getQuote(
+                    amount: summary.balance,
+                    fromCurrency: walletCurrency,
+                    toCurrency: "USD"
+                )
+                resolvedUsdEquivalent = usdQuote.recipientAmount
+            } catch {
+                // Keep a best-effort fallback while local conversion remains unavailable.
+                resolvedUsdEquivalent = summary.balance
+            }
+        }
+
+        usdEquivalent = resolvedUsdEquivalent
+
+        guard preferredCurrencyCode.uppercased() != "USD" else {
+            localEquivalentAmount = nil
+            localEquivalentRate = nil
+            localEquivalentAsOf = Date()
+            return
+        }
+
+        do {
+            let quoteAmount = max(resolvedUsdEquivalent, 1)
+            let localQuote = try await repository.getQuote(
+                amount: quoteAmount,
+                fromCurrency: "USD",
+                toCurrency: preferredCurrencyCode
+            )
+
+            localEquivalentRate = localQuote.rate
+            localEquivalentAmount = resolvedUsdEquivalent * localQuote.rate
+            localEquivalentAsOf = Date()
+        } catch {
+            localEquivalentAmount = nil
+            localEquivalentRate = nil
+            localEquivalentAsOf = nil
+        }
+    }
+
+    private func currencySymbol(for code: String) -> String {
+        let normalized = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !normalized.isEmpty else { return "$" }
+
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .currency
+        formatter.currencyCode = normalized
+        if let symbol = formatter.currencySymbol, !symbol.isEmpty {
+            return symbol
+        }
+        return normalized
+    }
+
+    private func canonicalSnapshotCountry(from rawCountry: String?) -> String? {
+        guard let raw = rawCountry?.trimmedNonEmpty else { return nil }
+        if snapshotCountryCurrencyMap[raw] != nil {
+            return raw
+        }
+
+        if let canonical = CountryDirectory.canonicalGlobalCountry(from: raw),
+           snapshotCountryCurrencyMap[canonical] != nil {
+            return canonical
+        }
+
+        return nil
+    }
+
+    private static func buildSnapshotCountryCurrencyMap() -> [String: String] {
+        CountryDirectory.countryCurrencyMap
     }
 
     private func normalizedMethodType(_ method: PaymentMethodRecord) -> String {
@@ -393,7 +674,32 @@ final class GlobalWalletHomeViewModel: ObservableObject {
 
     private func isAchDepositEnabled(_ method: PaymentMethodRecord) -> Bool {
         guard isBankMethod(method) else { return false }
-        return method.achDebitEnabled == true || method.chargeSourceId?.trimmedNonEmpty != nil
+        let status = (method.chargeSourceStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return method.chargeSourceId?.trimmedNonEmpty != nil && status == "verified"
+    }
+
+    /// Android `TransactViewModel.isChargeReadyCard` / `TransactScreen.canFundWithCard`.
+    private func isCardLinkedForDeposits(_ method: PaymentMethodRecord) -> Bool {
+        let hasStripePm =
+            method.chargePaymentMethodId?.trimmedNonEmpty != nil
+            || method.stripePaymentMethodId?.trimmedNonEmpty != nil
+        guard hasStripePm else { return false }
+        if method.requiresRelinkForCharges == true { return false }
+        return true
+    }
+
+    private func isExternalPayoutReady(_ method: PaymentMethodRecord) -> Bool {
+        let status = (method.status ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if status.contains("DISABLED") || status.contains("REVOKED") {
+            return false
+        }
+        guard method.externalAccountId?.trimmedNonEmpty != nil else {
+            return false
+        }
+        if isBankMethod(method), let achCreditEnabled = method.achCreditEnabled, achCreditEnabled == false {
+            return false
+        }
+        return true
     }
 
     private func inferredDialCode(from phone: String) -> String {
@@ -411,4 +717,3 @@ private extension String {
         return cleaned.isEmpty ? nil : cleaned
     }
 }
-

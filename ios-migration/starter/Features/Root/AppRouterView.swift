@@ -11,16 +11,22 @@ struct AppRouterView: View {
             NavigationStack {
                 AuthLaunchView()
             }
+        case .verificationRequired(let pendingVerification):
+            NavigationStack {
+                EmailVerificationView(prefilledEmail: pendingVerification.email ?? "")
+            }
         case .signedIn(let user):
             switch user.role {
             case .volunteer, .user, .agent:
+                VolunteerHomeTabView(user: user)
+            case .owner, .admin, .associate:
                 VolunteerHomeTabView(user: user)
             case .organizer:
                 OrganizerHomeTabView(user: user)
             case .employer:
                 EmployerHomeTabView(user: user)
-            case .owner, .admin, .associate, .support, .supportAssociate:
-                AdminHomeTabView(user: user)
+            case .support, .supportAssociate:
+                VolunteerHomeTabView(user: user)
             case .unknown:
                 Text("Role is unknown. Please contact support.")
                     .padding()
@@ -59,13 +65,7 @@ private struct BrandedLaunchLoadingView: View {
                 BrandSymbolView(
                     assetName: BrandAsset.appLogo,
                     fallbackSystemName: "person.3.sequence.fill",
-                    size: 78,
-                    useTemplate: false
-                )
-                BrandSymbolView(
-                    assetName: BrandAsset.companyMark,
-                    fallbackSystemName: "building.2.fill",
-                    size: 38,
+                    size: 108,
                     useTemplate: false
                 )
                 Text("Volunteers App")
@@ -74,12 +74,8 @@ private struct BrandedLaunchLoadingView: View {
                 ProgressView("Loading dashboard...")
                     .tint(.white)
             }
-            .padding(22)
-            .background(
-                RoundedRectangle(cornerRadius: 20)
-                    .fill(Color.white.opacity(0.12))
-            )
-            .padding(20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            .padding(24)
         }
     }
 }

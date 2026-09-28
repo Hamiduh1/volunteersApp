@@ -1,0 +1,706 @@
+﻿import Foundation
+import FirebaseFirestore
+
+struct MobileMoneyOtpResult {
+    let message: String
+    let alreadyVerified: Bool
+}
+
+struct AttachExternalAccountResult {
+    let externalAccountId: String?
+    let walletTopUpReady: Bool
+    let payoutAttachWarning: String?
+}
+
+struct AfriexPayoutMethodSyncResult {
+    let success: Bool
+    let syncedCount: Int
+    let failedCount: Int
+    let skippedCount: Int
+    let message: String
+}
+
+struct CommerceSettlementSetupStatus {
+    let stripePayoutReady: Bool
+    let regionalDestinationReady: Bool
+    let stripeSupportedForProfile: Bool
+
+    var hasAnyLiveSettlementLane: Bool {
+        stripePayoutReady || regionalDestinationReady
+    }
+}
+
+final class PaymentsRepository {
+    private let db = Firestore.firestore()
+
+    func fetchPaymentMethods(uid: String, limit: Int = 50) async throws -> [PaymentMethodRecord] {
+        let collection = db.collection(FirestoreCollection.users.rawValue)
+            .document(uid)
+            .collection(FirestoreSubcollection.paymentMethods.rawValue)
+
+        let queries: [Query] = [
+            collection.order(by: "createdAt", descending: true).limit(to: limit),
+            collection.order(by: "timestamp", descending: true).limit(to: limit),
+            collection.limit(to: limit)
+        ]
+
+        var docsByPath: [String: QueryDocumentSnapshot] = [:]
+        var lastError: Error?
+        for query in queries {
+            do {
+                let snapshot = try await query.getDocuments()
+                for doc in snapshot.documents {
+                    docsByPath[doc.reference.path] = doc
+                }
+            } catch {
+                lastError = error
+            }
+        }
+
+        if docsByPath.isEmpty, let lastError {
+            throw lastError
+        }
+
+        return docsByPath.values
+            .compactMap(parsePaymentMethod)
+            .sorted { ($0.brand ?? $0.type ?? "").localizedCaseInsensitiveCompare($1.brand ?? $1.type ?? "") == .orderedAscending }
+    }
+
+    func fetchUserProfileCountry(uid: String) async throws -> String? {
+        let snapshot = try await db.collection(FirestoreCollection.users.rawValue)
+            .document(uid)
+            .getDocument()
+        guard snapshot.exists else { return nil }
+        let data = snapshot.data() ?? [:]
+        return data.string(keys: ["country", "countryCode"])
+    }
+
+    func fetchPayoutStatus() async throws -> PayoutSetupStatusRecord {
+        let map = try await FunctionsService.shared.callMap(
+            function: .getConnectAccountStatus,
+            requiresAppCheck: true
+        )
+        let data = (map["data"] as? [String: Any]) ?? map
+
+        return PayoutSetupStatusRecord(
+            hasAccount: data.bool(keys: ["hasAccount", "hasStripeAccount", "accountExists"], fallback: false),
+            detailsSubmitted: data.bool(keys: ["detailsSubmitted", "isDetailsSubmitted"], fallback: false),
+            payoutsEnabled: data.bool(keys: ["payoutsEnabled", "isPayoutsEnabled"], fallback: false),
+            chargesEnabled: data.bool(keys: ["chargesEnabled", "isChargesEnabled"], fallback: false),
+            currentlyDue: (data["currentlyDue"] as? [String]) ?? [],
+            eventuallyDue: (data["eventuallyDue"] as? [String]) ?? []
+        )
+    }
+
+    func fetchCommerceSettlementSetupStatus(uid: String) async throws -> CommerceSettlementSetupStatus {
+        async let methodsTask = fetchPaymentMethods(uid: uid)
+        async let payoutStatusTask = fetchPayoutStatus()
+        async let profileCountryTask = fetchUserProfileCountry(uid: uid)
+
+        let methods = try await methodsTask
+        let payoutStatus = try? await payoutStatusTask
+        let profileCountry = try? await profileCountryTask
+
+        let stripePayoutReady = (payoutStatus?.hasAccount == true)
+            && (payoutStatus?.detailsSubmitted == true)
+            && (payoutStatus?.chargesEnabled == true)
+            && (payoutStatus?.payoutsEnabled == true)
+
+        let regionalDestinationReady = methods.contains(where: isVerifiedProviderMobileMoneyMethod)
+            || methods.contains(where: providerDestinationLooksReady)
+
+        let stripeSupportedForProfile: Bool = {
+            if let profileCountry, CountryDirectory.isStripeSupportedPayoutCountry(profileCountry) {
+                return true
+            }
+            return methods.contains { method in
+                let type = normalizedPaymentType(method)
+                guard type == "CARD" || type == "BANK" else { return false }
+                return CountryDirectory.isStripeSupportedPayoutCountry(method.country)
+            }
+        }()
+
+        return CommerceSettlementSetupStatus(
+            stripePayoutReady: stripePayoutReady,
+            regionalDestinationReady: regionalDestinationReady,
+            stripeSupportedForProfile: stripeSupportedForProfile
+        )
+    }
+
+    func createConnectAccount() async throws {
+        _ = try await FunctionsService.shared.call(function: .createConnectAccount, requiresAppCheck: true)
+    }
+
+    func createOnboardingLink() async throws -> String {
+        let map = try await FunctionsService.shared.callMap(
+            function: .createConnectOnboardingLink,
+            requiresAppCheck: true
+        )
+        let data = (map["data"] as? [String: Any]) ?? map
+        return data.string(keys: ["url", "onboardingUrl", "accountLinkUrl", "link"]) ?? ""
+    }
+
+    func syncConnectPayoutMethods() async throws -> Int {
+        let map = try await FunctionsService.shared.callMap(
+            function: .syncConnectPayoutMethods,
+            requiresAppCheck: true
+        )
+        let data = (map["data"] as? [String: Any]) ?? map
+        let count = data["syncedCount"] ?? data["paymentMethodCount"]
+        if let number = count as? NSNumber {
+            return number.intValue
+        }
+        if let string = count as? String, let value = Int(string) {
+            return value
+        }
+        return 0
+    }
+
+    func syncAfriexPayoutMethods(paymentMethodId: String? = nil) async throws -> AfriexPayoutMethodSyncResult {
+        var payload: [String: Any] = [:]
+        if let paymentMethodId = paymentMethodId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !paymentMethodId.isEmpty {
+            payload["paymentMethodId"] = paymentMethodId
+        }
+        let map = try await FunctionsService.shared.callMap(
+            function: .syncAfriexPayoutMethods,
+            data: payload,
+            requiresAppCheck: true
+        )
+        let data = (map["data"] as? [String: Any]) ?? map
+        return AfriexPayoutMethodSyncResult(
+            success: data.bool(keys: ["success"], fallback: false),
+            syncedCount: data.intValue(keys: ["syncedCount"]),
+            failedCount: data.intValue(keys: ["failedCount"]),
+            skippedCount: data.intValue(keys: ["skippedCount"]),
+            message: data.string(keys: ["message"]) ?? "Payout route sync completed."
+        )
+    }
+
+    func resetPayoutSetup(resetStripeCustomer: Bool = true) async throws -> String {
+        let payload: [String: Any] = ["resetStripeCustomer": resetStripeCustomer]
+        let map = try await FunctionsService.shared.callMap(
+            function: .resetPayoutSetup,
+            data: payload,
+            requiresAppCheck: true
+        )
+        let data = (map["data"] as? [String: Any]) ?? map
+        return data.string(keys: ["message"]) ?? "Payout setup was reset."
+    }
+
+    func createUsBankAccountSetupIntent(
+        accountHolderName: String,
+        email: String?
+    ) async throws -> String {
+        let payload: [String: Any] = [
+            "accountHolderName": accountHolderName.trimmingCharacters(in: .whitespacesAndNewlines),
+            "email": email?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        ]
+        let map = try await FunctionsService.shared.callMap(
+            function: .createUsBankAccountSetupIntent,
+            data: payload,
+            requiresAppCheck: true
+        )
+        let data = (map["data"] as? [String: Any]) ?? map
+        guard let clientSecret = data.string(keys: ["clientSecret"]), !clientSecret.isEmpty else {
+            throw PaymentMethodsError.invalidResponse("Bank setup client secret was not returned.")
+        }
+        return clientSecret
+    }
+
+    func addUsBankAccountFromFinancialConnections(
+        stripePaymentMethodId: String,
+        label: String,
+        accountHolderName: String,
+        isDefault: Bool
+    ) async throws -> (paymentMethodId: String, message: String) {
+        let payload: [String: Any] = [
+            "stripePaymentMethodId": stripePaymentMethodId.trimmingCharacters(in: .whitespacesAndNewlines),
+            "label": label.trimmingCharacters(in: .whitespacesAndNewlines),
+            "accountHolderName": accountHolderName.trimmingCharacters(in: .whitespacesAndNewlines),
+            "isDefault": isDefault
+        ]
+        let map = try await FunctionsService.shared.callMap(
+            function: .addUsBankAccountFromFinancialConnections,
+            data: payload,
+            requiresAppCheck: true
+        )
+        let data = (map["data"] as? [String: Any]) ?? map
+        guard let paymentMethodId = data.string(keys: ["paymentMethodId"]), !paymentMethodId.isEmpty else {
+            throw PaymentMethodsError.invalidResponse("Failed to save linked US bank account.")
+        }
+        return (
+            paymentMethodId: paymentMethodId,
+            message: data.string(keys: ["message"]) ?? "US bank account linked successfully."
+        )
+    }
+
+    func createCardRecord(
+        cardHolderName: String,
+        brand: String,
+        last4: String,
+        expiryDate: String,
+        isDefault: Bool
+    ) async throws -> (paymentMethodId: String, message: String) {
+        let payload: [String: Any] = [
+            "type": "CARD",
+            "label": "Card ending in \(last4)",
+            "cardHolderName": cardHolderName,
+            "cardNumber": "**** **** **** \(last4)",
+            "expiryDate": expiryDate,
+            "brand": brand,
+            "last4": last4,
+            "isDefault": isDefault
+        ]
+        return try await addPaymentMethod(payload: payload)
+    }
+
+    func createBankAccountRecord(
+        bankName: String,
+        accountHolderName: String,
+        accountNumber: String,
+        routingNumber: String?,
+        countryCode: String,
+        currency: String,
+        isDefault: Bool
+    ) async throws -> (paymentMethodId: String, message: String) {
+        let compact = accountNumber.replacingOccurrences(of: " ", with: "")
+        let last4 = String(compact.suffix(4))
+        let payload: [String: Any] = [
+            "type": "BANK",
+            "label": bankName,
+            "bankName": bankName,
+            "accountHolderName": accountHolderName,
+            "accountNumber": compact,
+            "last4": last4,
+            "routingNumber": routingNumber ?? "",
+            "country": countryCode,
+            "currency": currency,
+            "isDefault": isDefault
+        ]
+        return try await addPaymentMethod(payload: payload)
+    }
+
+    func addMobileMoneyAccount(
+        phone: String,
+        network: String,
+        registeredName: String,
+        country: String,
+        dialCode: String,
+        currency: String,
+        isDefault: Bool
+    ) async throws -> (paymentMethodId: String, message: String) {
+        let payload: [String: Any] = [
+            "type": "MOBILE_MONEY",
+            "label": "\(network) (\(phone))",
+            "phoneNumber": phone,
+            "network": network,
+            "registeredName": registeredName,
+            "country": country,
+            "dialCode": dialCode,
+            "currency": currency,
+            "isDefault": isDefault
+        ]
+        return try await addPaymentMethod(payload: payload)
+    }
+
+    func requestMobileMoneyVerification(
+        paymentMethodId: String,
+        verificationLocalAmount: Double? = nil
+    ) async throws -> String {
+        guard !paymentMethodId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw PaymentMethodsError.invalidInput("Payment method id is required.")
+        }
+        var payload: [String: Any] = ["paymentMethodId": paymentMethodId]
+        if let verificationLocalAmount, verificationLocalAmount > 0 {
+            payload["verificationLocalAmount"] = verificationLocalAmount
+            // Keep sending the legacy field until every backend environment is updated.
+            payload["amountUsd"] = verificationLocalAmount
+        }
+        let map = try await FunctionsService.shared.callMap(
+            function: .requestMobileMoneyMethodVerification,
+            data: payload,
+            requiresAppCheck: true
+        )
+        let data = (map["data"] as? [String: Any]) ?? map
+        return data.string(keys: ["message"]) ?? "Verification request sent. Approve on your phone."
+    }
+
+    func requestMobileMoneyPhoneOtp(
+        phone: String,
+        dialCode: String
+    ) async throws -> MobileMoneyOtpResult {
+        let cleanPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanDialCode = dialCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanPhone.isEmpty else {
+            throw PaymentMethodsError.invalidInput("Phone number is required.")
+        }
+
+        let payload: [String: Any] = [
+            "phoneNumber": cleanPhone,
+            "dialCode": cleanDialCode,
+            "purpose": "MOBILE_MONEY_METHOD"
+        ]
+        let map = try await FunctionsService.shared.callMap(
+            function: .requestMobileMoneyPhoneOtp,
+            data: payload,
+            requiresAppCheck: true
+        )
+        let data = (map["data"] as? [String: Any]) ?? map
+        let alreadyVerified = data.bool(keys: ["alreadyVerified"], fallback: false)
+        if let message = data.string(keys: ["message"]), !message.isEmpty {
+            return MobileMoneyOtpResult(message: message, alreadyVerified: alreadyVerified)
+        }
+        if alreadyVerified {
+            return MobileMoneyOtpResult(message: "Phone number already verified.", alreadyVerified: true)
+        }
+        return MobileMoneyOtpResult(message: "Verification code sent.", alreadyVerified: false)
+    }
+
+    func verifyMobileMoneyPhoneOtp(
+        phone: String,
+        dialCode: String,
+        code: String
+    ) async throws -> MobileMoneyOtpResult {
+        let cleanPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanDialCode = dialCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanPhone.isEmpty else {
+            throw PaymentMethodsError.invalidInput("Phone number is required.")
+        }
+        guard !cleanCode.isEmpty else {
+            throw PaymentMethodsError.invalidInput("Verification code is required.")
+        }
+
+        let payload: [String: Any] = [
+            "phoneNumber": cleanPhone,
+            "dialCode": cleanDialCode,
+            "code": cleanCode,
+            "purpose": "MOBILE_MONEY_METHOD"
+        ]
+        let map = try await FunctionsService.shared.callMap(
+            function: .verifyMobileMoneyPhoneOtp,
+            data: payload,
+            requiresAppCheck: true
+        )
+        let data = (map["data"] as? [String: Any]) ?? map
+        let alreadyVerified = data.bool(keys: ["alreadyVerified"], fallback: false)
+        if let message = data.string(keys: ["message"]), !message.isEmpty {
+            return MobileMoneyOtpResult(message: message, alreadyVerified: alreadyVerified)
+        }
+        if alreadyVerified {
+            return MobileMoneyOtpResult(message: "Phone number already verified.", alreadyVerified: true)
+        }
+        return MobileMoneyOtpResult(message: "Phone number verified. You can now save this method.", alreadyVerified: false)
+    }
+
+    /// Deletes through the backend so private fields and provider links are cleaned together.
+    func deletePaymentMethod(uid: String, methodId: String) async throws {
+        let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanMethodId = methodId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUid.isEmpty, !cleanMethodId.isEmpty else {
+            throw PaymentMethodsError.invalidInput("Payment method identifier is required.")
+        }
+        _ = try await FunctionsService.shared.callMap(
+            function: .deletePaymentMethod,
+            data: ["paymentMethodId": cleanMethodId],
+            requiresAppCheck: true
+        )
+    }
+
+    /// Updates `isDefault` across the caller's payment methods via Firestore batch.
+    /// Parity note: in-repo Android `PaymentsViewModel.setAsDefault` uses the same batch pattern.
+    func setDefaultPaymentMethod(uid: String, methodId: String) async throws {
+        let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanMethodId = methodId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUid.isEmpty, !cleanMethodId.isEmpty else {
+            throw PaymentMethodsError.invalidInput("Payment method identifier is required.")
+        }
+        let collection = db.collection(FirestoreCollection.users.rawValue)
+            .document(cleanUid)
+            .collection(FirestoreSubcollection.paymentMethods.rawValue)
+        let snapshot = try await collection.getDocuments()
+        let batch = db.batch()
+        for doc in snapshot.documents {
+            batch.updateData(["isDefault": doc.documentID == cleanMethodId], forDocument: doc.reference)
+        }
+        try await batch.commit()
+    }
+
+    func attachExternalAccount(
+        paymentMethodId: String,
+        externalAccountToken: String,
+        methodType: String,
+        chargeExternalAccountToken: String? = nil,
+        bankName: String? = nil,
+        accountHolderName: String? = nil,
+        accountNumber: String? = nil,
+        routingNumber: String? = nil,
+        country: String? = nil,
+        currency: String? = nil
+    ) async throws -> AttachExternalAccountResult {
+        let cleanPaymentMethodId = paymentMethodId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanExternalAccountToken = externalAccountToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanMethodType = methodType.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+
+        guard !cleanPaymentMethodId.isEmpty else {
+            throw PaymentMethodsError.invalidInput("Payment method identifier is required.")
+        }
+        guard !cleanExternalAccountToken.isEmpty else {
+            throw PaymentMethodsError.invalidInput("External account token is required.")
+        }
+        guard !cleanMethodType.isEmpty else {
+            throw PaymentMethodsError.invalidInput("Payment method type is required.")
+        }
+
+        var payload: [String: Any] = [
+            "paymentMethodId": cleanPaymentMethodId,
+            "externalAccountToken": cleanExternalAccountToken,
+            "methodType": cleanMethodType
+        ]
+        if let chargeExternalAccountToken,
+           !chargeExternalAccountToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["chargeExternalAccountToken"] = chargeExternalAccountToken
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let bankName, !bankName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["bankName"] = bankName.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let accountHolderName, !accountHolderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["accountHolderName"] = accountHolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let accountNumber, !accountNumber.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["accountNumber"] = accountNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let routingNumber, !routingNumber.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["routingNumber"] = routingNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let country, !country.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["country"] = country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        }
+        if let currency, !currency.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["currency"] = currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        }
+
+        let map = try await FunctionsService.shared.callMap(
+            function: .attachExternalAccount,
+            data: payload,
+            requiresAppCheck: true
+        )
+        let externalAccountId = map.string(keys: ["externalAccountId"])?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let walletTopUpReady = map.bool(keys: ["walletTopUpReady"], fallback: false)
+        let payoutAttachWarning = map.string(keys: ["payoutAttachWarning"])?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return AttachExternalAccountResult(
+            externalAccountId: externalAccountId?.isEmpty == false ? externalAccountId : nil,
+            walletTopUpReady: walletTopUpReady,
+            payoutAttachWarning: payoutAttachWarning?.isEmpty == false ? payoutAttachWarning : nil
+        )
+    }
+
+    private func addPaymentMethod(payload: [String: Any]) async throws -> (paymentMethodId: String, message: String) {
+        let map = try await FunctionsService.shared.callMap(
+            function: .addPaymentMethod,
+            data: payload,
+            requiresAppCheck: true
+        )
+        let data = (map["data"] as? [String: Any]) ?? map
+        guard let paymentMethodId = data.string(keys: ["paymentMethodId", "id"]), !paymentMethodId.isEmpty else {
+            throw PaymentMethodsError.invalidResponse("Failed to save payment method.")
+        }
+        let message = data.string(keys: ["message"]) ?? "Payment method saved successfully."
+        return (paymentMethodId, message)
+    }
+
+    private func parsePaymentMethod(_ doc: QueryDocumentSnapshot) -> PaymentMethodRecord? {
+        if var decoded = try? doc.data(as: PaymentMethodRecord.self) {
+            if decoded.id == nil || decoded.id?.isEmpty == true {
+                decoded.id = doc.documentID
+            }
+            return decoded
+        }
+
+        let data = doc.data()
+        return PaymentMethodRecord(
+            id: doc.documentID,
+            type: data.string(keys: ["type", "methodType"]),
+            label: data.string(keys: ["label"]),
+            isDefault: data.bool(keys: ["isDefault"], fallback: false),
+            brand: data.string(keys: ["brand", "network", "provider"]),
+            last4: data.string(keys: ["last4", "accountLast4", "maskedLast4"]) ?? extractLast4(from: data.string(keys: ["cardNumber", "accountNumber"])),
+            holderName: data.string(keys: ["holderName", "accountHolderName", "name"]),
+            cardHolderName: data.string(keys: ["cardHolderName", "holderName"]),
+            cardNumber: data.string(keys: ["cardNumber"]),
+            cardCountry: data.string(keys: ["cardCountry", "cardCountryCode", "cardIssuerCountry", "issuerCountry"]),
+            expiryDate: data.string(keys: ["expiryDate"]),
+            status: data.string(keys: ["status"]),
+            accountHolderName: data.string(keys: ["accountHolderName"]),
+            bankName: data.string(keys: ["bankName", "bank", "institutionName"]),
+            accountNumber: data.string(keys: ["accountNumber"]),
+            routingNumber: data.string(keys: ["routingNumber"]),
+            network: data.string(keys: ["network", "provider"]),
+            country: data.string(keys: ["country", "countryCode"]),
+            dialCode: data.string(keys: ["dialCode"]),
+            currency: data.string(keys: ["currency"]),
+            registeredName: data.string(keys: ["registeredName"]),
+            phoneNumber: data.string(keys: ["phoneNumber", "phone", "mobileNumber"]),
+            verificationStatus: data.string(keys: ["verificationStatus"]),
+            verificationMethod: data.string(keys: ["verificationMethod"]),
+            lastVerificationError: data.string(keys: ["lastVerificationError"]),
+            providerDestinationVerified: data.optionalBool(keys: ["providerDestinationVerified"]),
+            providerDestinationSyncStatus: data.string(keys: ["providerDestinationSyncStatus"]),
+            lastProviderDestinationSyncError: data.string(keys: ["lastProviderDestinationSyncError"]),
+            externalAccountId: data.string(keys: ["externalAccountId", "stripeExternalAccountId"]),
+            chargePaymentMethodId: data.string(keys: ["chargePaymentMethodId"]),
+            stripePaymentMethodId: data.string(keys: ["stripePaymentMethodId"]),
+            chargeSourceId: data.string(keys: ["chargeSourceId"]),
+            providerSourcePaymentMethodId: data.string(keys: ["providerSourcePaymentMethodId", "afriexSourcePaymentMethodId", "sourceId"]),
+            sourceId: data.string(keys: ["sourceId", "providerSourcePaymentMethodId", "afriexSourcePaymentMethodId"]),
+            afriexCustomerId: data.string(keys: ["afriexCustomerId", "customerId"]),
+            providerCustomerId: data.string(keys: ["providerCustomerId"]),
+            afriexDestinationPaymentMethodId: data.string(keys: ["afriexDestinationPaymentMethodId"]),
+            providerDestinationPaymentMethodId: data.string(keys: ["providerDestinationPaymentMethodId"]),
+            destinationId: data.string(keys: ["destinationId"]),
+            institutionCode: data.string(keys: ["institutionCode"]),
+            providerInstitutionCode: data.string(keys: ["providerInstitutionCode", "providerCode", "networkCode"]),
+            afriexInstitutionCode: data.string(keys: ["afriexInstitutionCode"]),
+            mobileMoneyInstitutionCode: data.string(keys: ["mobileMoneyInstitutionCode"]),
+            chargeCustomerId: data.string(keys: ["chargeCustomerId"]),
+            chargeSourceStatus: data.string(keys: ["chargeSourceStatus"]),
+            achDebitEnabled: data.bool(keys: ["achDebitEnabled"], fallback: false),
+            achCreditEnabled: data.bool(keys: ["achCreditEnabled"], fallback: false),
+            requiresRelinkForCharges: data.bool(keys: ["requiresRelinkForCharges"], fallback: false),
+            requiresPayoutSetup: data.bool(keys: ["requiresPayoutSetup"], fallback: false),
+            lastPayoutAttachError: data.string(keys: ["lastPayoutAttachError"]),
+            phoneOwnershipVerified: data.bool(keys: ["phoneOwnershipVerified", "isPhoneVerified"], fallback: false),
+            payoutReady: data.optionalBool(keys: ["payoutReady"])
+        )
+    }
+
+    private func extractLast4(from maskedValue: String?) -> String? {
+        guard let maskedValue else { return nil }
+        let digits = maskedValue.filter(\.isNumber)
+        guard !digits.isEmpty else { return nil }
+        return String(digits.suffix(4))
+    }
+
+    private func normalizedPaymentType(_ method: PaymentMethodRecord) -> String {
+        (method.type ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+    }
+
+    private func normalizedVerificationStatus(_ method: PaymentMethodRecord) -> String {
+        let status = (method.verificationStatus ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        if !status.isEmpty {
+            return status
+        }
+        return method.phoneOwnershipVerified == true ? "VERIFIED" : "UNVERIFIED"
+    }
+
+    private func providerDestinationLooksReady(_ method: PaymentMethodRecord) -> Bool {
+        guard normalizedPaymentType(method) == "BANK" else { return false }
+        let hasDestination = method.providerDestinationPaymentMethodId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            || method.afriexDestinationPaymentMethodId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            || method.destinationId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        return hasDestination && method.providerDestinationVerified != false
+    }
+
+    private func isVerifiedProviderMobileMoneyMethod(_ method: PaymentMethodRecord) -> Bool {
+        normalizedPaymentType(method) == "MOBILE_MONEY"
+            && method.phoneOwnershipVerified == true
+            && normalizedVerificationStatus(method) == "VERIFIED"
+            && method.providerDestinationVerified != false
+            && (method.providerDestinationPaymentMethodId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                || method.afriexDestinationPaymentMethodId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                || method.destinationId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+    }
+}
+
+private extension Dictionary where Key == String, Value == Any {
+    func string(keys: [String]) -> String? {
+        for key in keys {
+            if let value = self[key] as? String {
+                let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleaned.isEmpty { return cleaned }
+            }
+            if let number = self[key] as? NSNumber {
+                let cleaned = number.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleaned.isEmpty { return cleaned }
+            }
+        }
+        return nil
+    }
+
+    func bool(keys: [String], fallback: Bool = false) -> Bool {
+        for key in keys {
+            if let value = self[key] as? Bool {
+                return value
+            }
+            if let number = self[key] as? NSNumber {
+                return number.intValue != 0
+            }
+            if let text = self[key] as? String {
+                let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if ["true", "yes", "1"].contains(normalized) {
+                    return true
+                }
+                if ["false", "no", "0"].contains(normalized) {
+                    return false
+                }
+            }
+        }
+        return fallback
+    }
+
+    func optionalBool(keys: [String]) -> Bool? {
+        for key in keys {
+            if let value = self[key] as? Bool {
+                return value
+            }
+            if let number = self[key] as? NSNumber {
+                return number.intValue != 0
+            }
+            if let text = self[key] as? String {
+                let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if ["true", "yes", "1"].contains(normalized) {
+                    return true
+                }
+                if ["false", "no", "0"].contains(normalized) {
+                    return false
+                }
+            }
+        }
+        return nil
+    }
+
+    func intValue(keys: [String]) -> Int {
+        for key in keys {
+            if let number = self[key] as? NSNumber {
+                return number.intValue
+            }
+            if let text = self[key] as? String,
+               let value = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                return value
+            }
+        }
+        return 0
+    }
+}
+
+enum PaymentMethodsError: LocalizedError {
+    case invalidInput(String)
+    case invalidResponse(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidInput(let message):
+            return message
+        case .invalidResponse(let message):
+            return message
+        }
+    }
+}

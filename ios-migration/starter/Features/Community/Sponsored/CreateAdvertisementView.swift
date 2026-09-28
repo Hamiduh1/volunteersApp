@@ -53,14 +53,32 @@ struct CreateAdvertisementView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                Text("Visuals & Attachments")
-                    .font(.title3.weight(.bold))
-                mediaSection
+            VStack(alignment: .leading, spacing: 16) {
+                SponsoredComposerCard {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(existingAd == nil ? "Create Sponsored Ad" : "Edit Sponsored Ad")
+                            .font(.headline.weight(.semibold))
+                        Text("Upload your media and craft a clear message with a strong call to action.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
 
-                Text("Ad Content")
-                    .font(.title3.weight(.bold))
-                contentSection
+                SponsoredComposerCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Visuals & Attachments")
+                            .font(.headline.weight(.semibold))
+                        mediaSection
+                    }
+                }
+
+                SponsoredComposerCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Ad Content")
+                            .font(.headline.weight(.semibold))
+                        contentSection
+                    }
+                }
 
                 Button {
                     Task {
@@ -88,25 +106,71 @@ struct CreateAdvertisementView: View {
                         if success { onClose() }
                     }
                 } label: {
-                    if viewModel.isSubmittingAd {
-                        ProgressView()
-                    } else {
-                        Text(existingAd == nil ? "PUBLISH AD" : "UPDATE AD")
-                            .fontWeight(.black)
+                    HStack(spacing: 8) {
+                        if viewModel.isSubmittingAd {
+                            ProgressView()
+                                .tint(.white)
+                        } else {
+                            Image(systemName: existingAd == nil ? "megaphone.fill" : "square.and.pencil")
+                            Text(existingAd == nil ? "Publish Ad" : "Save Changes")
+                                .fontWeight(.semibold)
+                        }
                     }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .foregroundStyle(.white)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.blue, Color.cyan],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                    )
                 }
-                .buttonStyle(.borderedProminent)
-                .frame(maxWidth: .infinity)
-                .frame(height: 56)
+                .buttonStyle(.plain)
                 .disabled(!isFormValid || viewModel.isSubmittingAd)
             }
-            .padding(20)
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 24)
         }
+        .background(
+            LinearGradient(
+                colors: [Color(.systemGroupedBackground), Color(.secondarySystemGroupedBackground).opacity(0.35)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+        )
         .navigationTitle(existingAd == nil ? "Create Ad" : "Edit Ad")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button("Close") { onClose() }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    AIAssistantView()
+                } label: {
+                    Image(systemName: "sparkles")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color.blue, Color.cyan],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                        )
+                }
+                .accessibilityLabel("AI Assistant")
             }
         }
         .onChange(of: imageItems) { _, items in
@@ -292,18 +356,37 @@ struct CreateAdvertisementView: View {
     @ViewBuilder
     private var contentSection: some View {
         VStack(spacing: 14) {
-            TextField("Ad Title", text: $title)
-                .textFieldStyle(.roundedBorder)
+            formField("Ad Title", text: $title, icon: "text.bubble.fill")
             TextField("Detailed Description", text: $description, axis: .vertical)
                 .lineLimit(4...6)
-                .textFieldStyle(.roundedBorder)
-            TextField("Target URL / Link", text: $targetUrl)
-                .textFieldStyle(.roundedBorder)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color(.secondarySystemGroupedBackground))
+                )
+            formField("Target URL / Link", text: $targetUrl, icon: "link")
                 .keyboardType(.URL)
-            TextField("Contact Phone Number", text: $ownerPhone)
-                .textFieldStyle(.roundedBorder)
+                .textInputAutocapitalization(.never)
+            formField("Contact Phone Number", text: $ownerPhone, icon: "phone.fill")
                 .keyboardType(.phonePad)
         }
+    }
+
+    private func formField(_ title: String, text: Binding<String>, icon: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.blue)
+            TextField(title, text: text)
+                .autocorrectionDisabled()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
     }
 
     private func appendPhotoAttachments(from items: [PhotosPickerItem], type: CommunityAttachmentType) async {
@@ -322,5 +405,29 @@ struct CreateAdvertisementView: View {
                 )
             )
         }
+    }
+}
+
+private struct SponsoredComposerCard<Content: View>: View {
+    private let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            content
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(.ultraThinMaterial)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(Color.white.opacity(0.16), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.08), radius: 12, x: 0, y: 6)
     }
 }

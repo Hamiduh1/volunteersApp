@@ -1,6 +1,5 @@
 import Foundation
 import FirebaseFirestore
-import FirebaseFirestoreSwift
 
 enum AppUserRole: String, Codable {
     case user
@@ -24,7 +23,18 @@ enum AppUserRole: String, Codable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
             .replacingOccurrences(of: "-", with: "_")
-        self = AppUserRole(rawValue: normalized) ?? .unknown
+            .replacingOccurrences(of: " ", with: "_")
+
+        switch normalized {
+        case "supportassociate", "support_associate":
+            self = .supportAssociate
+        case "organisation", "organization", "organiser", "event_organizer", "eventorganizer":
+            self = .organizer
+        case "business", "company", "company_user", "job_provider":
+            self = .employer
+        default:
+            self = AppUserRole(rawValue: normalized) ?? .unknown
+        }
     }
 }
 
@@ -89,6 +99,7 @@ struct AppUser: Codable, Identifiable {
     var email: String?
     var phoneNumber: String?
     var profileImageUrl: String?
+    var userType: String?
     var userRole: String?
     var role: String?
     var fcmToken: String?
@@ -150,6 +161,7 @@ struct EventApplicationRecord: Codable, Identifiable {
     @DocumentID var id: String?
     var applicationId: String?
     var eventId: String?
+    var eventTitle: String?
     var volunteerId: String?
     var volunteerUid: String?
     var userId: String?
@@ -158,8 +170,16 @@ struct EventApplicationRecord: Codable, Identifiable {
     var organizerId: String?
     var organizerUid: String?
     var status: ApplicationStatus?
+    var transactionAmount: Double?
+    var ticketPrice: Double?
+    var ownerFeeRate: Double?
+    var ownerFeeAmount: Double?
+    var organizerNetAmount: Double?
+    var paymentStatus: String?
+    var currency: String?
     var appliedAt: Timestamp?
     var appliedDate: Timestamp?
+    var paymentProcessedAt: Timestamp?
     var lastUpdatedAt: Timestamp?
 }
 
@@ -194,6 +214,26 @@ struct WalletTransactionRecord: Identifiable {
     let source: String?
     let createdAt: Date?
     let note: String?
+    let recipientUserId: String?
+    let recipientName: String?
+    let beneficiaryId: String?
+    let beneficiaryPhone: String?
+}
+
+extension WalletTransactionRecord {
+    var normalizedPayoutStatusLabel: String {
+        let normalized = status.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        switch normalized {
+        case "PENDING_PROVIDER", "PROCESSING_PROVIDER", "PENDING", "PROCESSING":
+            return "pending"
+        case "FAILED", "REFUNDED":
+            return "failed + reversed"
+        case "COMPLETED":
+            return "delivered"
+        default:
+            return normalized.isEmpty ? "unknown" : normalized.lowercased()
+        }
+    }
 }
 
 struct OrganizerDashboardSnapshot {
@@ -239,13 +279,19 @@ struct EmployerProfileSetupRecord {
 
 struct ChatConversationRecord: Codable, Identifiable {
     @DocumentID var id: String?
+    var chatType: String?
+    var groupName: String?
+    var groupPhotoUrl: String?
+    var groupCreatorId: String?
     var participants: [String]?
+    var exitedParticipantIds: [String]?
     var otherParticipantId: String?
     var otherParticipantName: String?
     var otherParticipantProfilePicUrl: String?
     var lastMessage: String?
     var lastMessageText: String?
     var lastMessageTimestamp: Timestamp?
+    var updatedAt: Timestamp?
     var lastCallType: String?
     var lastCallStatus: String?
     var lastCallTimestamp: Timestamp?
@@ -254,10 +300,30 @@ struct ChatConversationRecord: Codable, Identifiable {
 }
 
 struct ChatMessageRecord: Codable, Identifiable {
-    @DocumentID var id: String?
+    /// Firestore document id for the message.
+    /// Kept as a plain field so fallback/manual ids do not trigger @DocumentID warnings.
+    var id: String?
     var senderId: String?
+    var senderDisplayName: String?
+    var messageText: String?
     var text: String?
     var timestamp: Timestamp?
+    var isRead: Bool?
+    /// Per-recipient delivery receipts. Keys are user ids; values are server timestamps.
+    var deliveredTo: [String: Timestamp]?
+    /// Per-recipient read receipts. Keys are user ids; values are server timestamps.
+    var readBy: [String: Timestamp]?
+    var mediaUrl: String?
+    /// "image" | "video"
+    var mediaType: String?
+    var mediaStoragePath: String?
+    var replyToMessageId: String?
+    var replyToText: String?
+    var replyToSenderId: String?
+    var replyToSenderName: String?
+    var isDeleted: Bool?
+    var deletedAt: Timestamp?
+    var deletedBy: String?
 }
 
 struct DirectoryUserRecord: Identifiable, Hashable {
@@ -268,6 +334,17 @@ struct DirectoryUserRecord: Identifiable, Hashable {
     let username: String
     let phoneNumber: String
     let profileImageUrl: String?
+}
+
+struct BlockedUserRecord: Identifiable, Hashable {
+    let id: String
+    let blockedUid: String
+    let name: String
+    let email: String
+    let username: String
+    let phoneNumber: String
+    let profileImageUrl: String?
+    let createdAt: Timestamp?
 }
 
 struct UserInvitationRecord: Codable, Identifiable {
@@ -291,6 +368,14 @@ struct LiveSessionRecord: Codable, Identifiable {
     var title: String?
     var status: String?
     var createdAt: Timestamp?
+}
+
+struct LiveRoomCommentRecord: Identifiable, Hashable {
+    let id: String
+    let authorId: String
+    let authorName: String
+    let text: String
+    let createdAt: Date?
 }
 
 struct PaymentMethodRecord: Codable, Identifiable {
@@ -328,6 +413,7 @@ struct PaymentMethodRecord: Codable, Identifiable {
     var achCreditEnabled: Bool? = nil
     var payoutReady: Bool? = nil
     var requiresRelinkForCharges: Bool? = nil
+    var requiresPayoutSetup: Bool? = nil
     var phoneOwnershipVerified: Bool? = nil
 }
 
@@ -336,6 +422,8 @@ struct PayoutSetupStatusRecord {
     let detailsSubmitted: Bool
     let payoutsEnabled: Bool
     let chargesEnabled: Bool
+    let currentlyDue: [String]
+    let eventuallyDue: [String]
 }
 
 struct CallLogRecord: Codable, Identifiable {
@@ -343,8 +431,12 @@ struct CallLogRecord: Codable, Identifiable {
     var chatId: String?
     var callerId: String?
     var receiverId: String?
+    var participantIds: [String]?
     var peerUid: String?
     var peerName: String?
+    var groupName: String?
+    var isGroupCall: Bool?
+    var isGroup: Bool?
     var type: String? // audio | video
     var callType: String?
     var direction: String? // incoming | outgoing
@@ -353,6 +445,21 @@ struct CallLogRecord: Codable, Identifiable {
     var endedAt: Timestamp?
     var durationSec: Int?
     var durationSeconds: Int?
+}
+
+extension ChatConversationRecord {
+    var isGroupChat: Bool {
+        let normalizedType = (chatType ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return normalizedType == "group"
+    }
+
+    var activeParticipantIds: [String] {
+        let all = participants ?? []
+        let exited = Set(exitedParticipantIds ?? [])
+        return all.filter { !exited.contains($0) }
+    }
 }
 
 struct AppConfigTextRecord: Codable {
@@ -582,8 +689,11 @@ struct OwnerRevenueSummaryRecord {
     let stripeForexEarnings: Double
     let mobileMoneyHiddenFee: Double
     let blindDateFees: Double
+    let eventTicketOwnerFee: Double
     let agentAuthorizationFees: Double
     let agentCashoutOwnerShare: Double
+    let marketplacePlatinumFee: Double
+    let garageSaleFee: Double
     let otherIncome: Double
     let transactionCount: Int
     let lastUpdate: Date?
@@ -607,6 +717,22 @@ struct AdminPayoutRequestRecord: Identifiable {
     let status: String
     let destinationLabel: String?
     let createdAt: Date?
+}
+
+struct AdminDepositRequestRecord: Identifiable {
+    let id: String
+    let requesterId: String
+    let requesterName: String
+    let paymentMethodId: String
+    let methodType: String
+    let sourceLabel: String?
+    let amount: Double
+    let currency: String
+    let status: String
+    let walletCredited: Bool
+    let detailMessage: String?
+    let createdAt: Date?
+    let processedAt: Date?
 }
 
 struct SupportUserSummaryRecord: Identifiable {

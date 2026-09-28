@@ -1,0 +1,25 @@
+# Local API keys (see Config/ClientKeys.xcconfig.example)
+VolunteersAppiOS/Config/ClientKeys.xcconfig
+
+# Xcode / SwiftPM build artifacts (never commit)
+.derivedData/
+spm-packages/
+
+# Cloud Functions local secrets
+my-firebase-project/my-firebase-functions/.env
+my-firebase-project/my-firebase-functions/.env.*
+
+# Local dependencies, build output, deployment cache, and editor state.
+node_modules/
+my-firebase-project/my-firebase-functions/node_modules/
+my-firebase-project/my-firebase-functions/lib/
+.firebase/
+.vscode/
+firebase-debug.log
+my-firebase-project/firebase-debug.log
+.DS_Store
+**/xcuserdata/
+*.xcuserstate
+
+# Local payment configuration is environment-specific and may contain keys.
+StripeClientInfo.plist

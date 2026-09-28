@@ -1,67 +1,89 @@
 import Foundation
 import FirebaseFirestore
-import FirebaseFirestoreSwift
 
 final class CallsRepository {
     private let db = Firestore.firestore()
     private var userNameCache: [String: String] = [:]
 
     func fetchCallLogs(uid: String, limit: Int = 150) async throws -> [CallLogRecord] {
-        let userSnapshot = try await db.collection(FirestoreCollection.users.rawValue)
+        async let feedLogs = fetchUserCallHistoryFeed(uid: uid, limit: limit)
+        let fromFeed = try await feedLogs
+        if fromFeed.count >= limit {
+            return Array(dedupeAndSort(fromFeed).prefix(limit))
+        }
+
+        let remaining = max(0, limit - fromFeed.count)
+        let legacy = try await fetchCallLogsFromChats(
+            uid: uid,
+            chatLimit: 90,
+            perChatLogLimit: min(40, max(remaining, 12))
+        )
+        return Array(dedupeAndSort(fromFeed + legacy).prefix(limit))
+    }
+
+    /// Server-maintained denormalized feed (`users/{uid}/call_history/*`) populated by Cloud Functions.
+    private func fetchUserCallHistoryFeed(uid: String, limit: Int) async throws -> [CallLogRecord] {
+        let snapshot = try await db.collection(FirestoreCollection.users.rawValue)
             .document(uid)
-            .collection(FirestoreSubcollection.callLogs.rawValue)
+            .collection(FirestoreSubcollection.callHistory.rawValue)
+            .order(by: "startedAt", descending: true)
             .limit(to: limit)
             .getDocuments()
 
-        var userLogs: [CallLogRecord] = []
-        for doc in userSnapshot.documents {
-            if let decoded = try? doc.data(as: CallLogRecord.self) {
-                userLogs.append(decoded)
-                continue
-            }
-
-            if let fallback = await parseCallLog(
+        var records: [CallLogRecord] = []
+        records.reserveCapacity(snapshot.documents.count)
+        for doc in snapshot.documents {
+            if let parsed = await parseCallLog(
                 data: doc.data(),
                 docId: doc.documentID,
                 currentUid: uid,
                 chatId: nil
             ) {
-                userLogs.append(fallback)
+                records.append(parsed)
             }
         }
-
-        if !userLogs.isEmpty {
-            return dedupeAndSort(userLogs)
-        }
-
-        return try await fetchCallLogsFromChats(uid: uid, limit: limit)
+        return records
     }
 
-    private func fetchCallLogsFromChats(uid: String, limit: Int) async throws -> [CallLogRecord] {
+    /// Legacy path: scan chats the user participates in. Kept as a fallback until the per-user feed is fully backfilled.
+    private func fetchCallLogsFromChats(uid: String, chatLimit: Int, perChatLogLimit: Int) async throws -> [CallLogRecord] {
         let chatsSnapshot = try await db.collection(FirestoreCollection.chats.rawValue)
             .whereField("participants", arrayContains: uid)
-            .limit(to: 100)
+            .limit(to: chatLimit)
             .getDocuments()
 
+        let chatIds = chatsSnapshot.documents.map(\.documentID)
         var logs: [CallLogRecord] = []
+        logs.reserveCapacity(chatIds.count * min(perChatLogLimit, 25))
 
-        for chatDoc in chatsSnapshot.documents {
-            let chatId = chatDoc.documentID
-            let callLogsSnapshot = try await db.collection(FirestoreCollection.chats.rawValue)
-                .document(chatId)
-                .collection(FirestoreSubcollection.callLogs.rawValue)
-                .limit(to: limit)
-                .getDocuments()
+        try await withThrowingTaskGroup(of: [CallLogRecord].self) { group in
+            for chatId in chatIds {
+                group.addTask { [db] in
+                    let callLogsSnapshot = try await db.collection(FirestoreCollection.chats.rawValue)
+                        .document(chatId)
+                        .collection(FirestoreSubcollection.callLogs.rawValue)
+                        .order(by: "startedAt", descending: true)
+                        .limit(to: perChatLogLimit)
+                        .getDocuments()
 
-            for doc in callLogsSnapshot.documents {
-                if let parsed = await parseCallLog(
-                    data: doc.data(),
-                    docId: doc.documentID,
-                    currentUid: uid,
-                    chatId: chatId
-                ) {
-                    logs.append(parsed)
+                    var local: [CallLogRecord] = []
+                    local.reserveCapacity(callLogsSnapshot.documents.count)
+                    for doc in callLogsSnapshot.documents {
+                        if let parsed = await self.parseCallLog(
+                            data: doc.data(),
+                            docId: doc.documentID,
+                            currentUid: uid,
+                            chatId: chatId
+                        ) {
+                            local.append(parsed)
+                        }
+                    }
+                    return local
                 }
+            }
+
+            for try await batch in group {
+                logs.append(contentsOf: batch)
             }
         }
 
@@ -107,8 +129,15 @@ final class CallsRepository {
         currentUid: String,
         chatId: String?
     ) async -> CallLogRecord? {
+        let resolvedChatId = chatId ?? data.firstNonEmptyString(keys: ["chatId", "conversationId"])
         let callerId = data.firstNonEmptyString(keys: ["callerId", "fromUid", "initiatorUid"])
         let receiverId = data.firstNonEmptyString(keys: ["receiverId", "toUid", "targetUid"])
+        let participantIds = data.firstStringArray(keys: ["participantIds", "participants"])
+        let groupName = data.firstNonEmptyString(keys: ["groupName"])
+        let isGroupFlag = data["isGroupCall"] as? Bool
+            ?? data["isGroup"] as? Bool
+            ?? (data.firstNonEmptyString(keys: ["chatType"])?.lowercased() == "group")
+        let isGroup = isGroupFlag || participantIds.count > 2
         let type = (data.firstNonEmptyString(keys: ["type", "callType"]) ?? "audio").lowercased()
         let status = (data.firstNonEmptyString(keys: ["status"]) ?? "unknown").lowercased()
         let rawDirection = data.firstNonEmptyString(keys: ["direction"])?.lowercased()
@@ -127,7 +156,11 @@ final class CallsRepository {
 
         let peerNameFromPayload = data.firstNonEmptyString(keys: ["peerName", "calleeName", "callerName"])
         let peerName: String
-        if let peerNameFromPayload, !peerNameFromPayload.isEmpty {
+        if isGroup {
+            peerName = groupName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                ? (groupName ?? "Group Call")
+                : "Group Call"
+        } else if let peerNameFromPayload, !peerNameFromPayload.isEmpty {
             peerName = peerNameFromPayload
         } else {
             peerName = (try? await resolvePeerName(uid: peerUid)) ?? "Unknown user"
@@ -139,11 +172,15 @@ final class CallsRepository {
 
         return CallLogRecord(
             id: docId,
-            chatId: chatId,
+            chatId: resolvedChatId,
             callerId: callerId,
             receiverId: receiverId,
-            peerUid: peerUid,
+            participantIds: participantIds,
+            peerUid: isGroup ? nil : peerUid,
             peerName: peerName,
+            groupName: isGroup ? groupName : nil,
+            isGroupCall: isGroup,
+            isGroup: isGroup,
             type: type,
             callType: type,
             direction: direction,
@@ -236,5 +273,23 @@ private extension Dictionary where Key == String, Value == Any {
             }
         }
         return nil
+    }
+
+    func firstStringArray(keys: [String]) -> [String] {
+        for key in keys {
+            if let value = self[key] as? [String] {
+                return value
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+            }
+            if let value = self[key] as? [Any] {
+                let mapped = value.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                if !mapped.isEmpty {
+                    return mapped
+                }
+            }
+        }
+        return []
     }
 }

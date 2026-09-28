@@ -1,6 +1,5 @@
 import Foundation
 import FirebaseFirestore
-import FirebaseFirestoreSwift
 
 final class AppConfigRepository {
     private let db = Firestore.firestore()

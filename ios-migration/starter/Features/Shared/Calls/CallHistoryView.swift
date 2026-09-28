@@ -1,4 +1,5 @@
 import SwiftUI
+import FirebaseCore
 
 struct CallHistoryView: View {
     let user: AppSessionUser
@@ -77,19 +78,21 @@ struct CallHistoryView: View {
     }
 
     private func iconName(for call: CallLogRecord) -> String {
-        let isVideo = (call.type ?? "").lowercased() == "video"
+        let isVideo = (call.type ?? call.callType ?? "").lowercased() == "video"
         let isMissed = (call.status ?? "").lowercased() == "missed"
         if isVideo { return isMissed ? "video.slash" : "video" }
         return isMissed ? "phone.down.fill" : "phone"
     }
 
     private func summary(for call: CallLogRecord) -> String {
+        let scope = (call.isGroupCall ?? call.isGroup ?? false) ? "Group" : "Direct"
         let direction = (call.direction ?? "unknown")
             .replacingOccurrences(of: "_", with: " ")
             .capitalized
         let status = (call.status ?? "unknown")
             .replacingOccurrences(of: "_", with: " ")
             .capitalized
-        return "\(direction) - \(status)"
+        let type = ((call.type ?? call.callType ?? "").lowercased() == "video") ? "Video" : "Voice"
+        return "\(scope) \(direction) \(type) - \(status)"
     }
 }

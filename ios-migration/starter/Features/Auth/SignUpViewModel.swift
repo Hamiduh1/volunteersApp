@@ -1,11 +1,12 @@
 import Foundation
+import Combine
 
 @MainActor
 final class SignUpViewModel: ObservableObject {
     @Published var name = ""
     @Published var email = ""
     @Published var selectedRole = "volunteer"
-    @Published var country = "United States"
+    @Published var country = CountryDirectory.defaultGlobalCountry
     @Published var phoneNumber = ""
     @Published var companyName = ""
     @Published var birthDate = Calendar.current.date(byAdding: .year, value: -18, to: Date()) ?? Date()
@@ -22,23 +23,7 @@ final class SignUpViewModel: ObservableObject {
         LoginRoleOption(id: "employer", label: "Employer", value: "employer")
     ]
 
-    let countryOptions: [String] = [
-        "United States",
-        "Canada",
-        "United Kingdom",
-        "Germany",
-        "France",
-        "Spain",
-        "Italy",
-        "Australia",
-        "India",
-        "Mexico",
-        "Brazil",
-        "Japan",
-        "China",
-        "Nigeria",
-        "South Africa"
-    ]
+    let countryOptions: [String] = CountryDirectory.globalCountries
 
     var requiresCompanyName: Bool {
         selectedRole == "organizer" || selectedRole == "employer"
@@ -68,6 +53,14 @@ final class SignUpViewModel: ObservableObject {
         }
         guard !cleanPhone.isEmpty else {
             errorMessage = "Phone number is required."
+            return
+        }
+        guard let normalizedPhone = AuthPhoneNumber.normalizeForStorage(cleanPhone) else {
+            errorMessage = AuthPhoneNumber.validationMessage()
+            return
+        }
+        guard let canonicalCountry = CountryDirectory.canonicalGlobalCountry(from: country) else {
+            errorMessage = "Select a valid country."
             return
         }
         guard password.count >= 6 else {
@@ -116,15 +109,17 @@ final class SignUpViewModel: ObservableObject {
                 password: password,
                 name: cleanName,
                 username: username,
-                phoneNumber: cleanPhone,
-                country: country,
+                phoneNumber: normalizedPhone,
+                country: canonicalCountry,
                 companyName: requiresCompanyName ? cleanCompany : nil,
                 birthDate: requiresAgeVerification ? birthDate : nil,
                 role: role
             )
 
-            try? AuthService.shared.signOut()
-            statusMessage = "Account created. Enter the latest verification code from your email, then log in."
+            email = cleanEmail
+            country = canonicalCountry
+            phoneNumber = normalizedPhone
+            statusMessage = "Account created. Finish email or phone verification to continue."
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }

@@ -1,0 +1,26 @@
+{
+  "name": "my-firebase-functions",
+  "private": true,
+  "engines": {
+    "node": "20"
+  },
+  "main": "lib/index.js",
+  "scripts": {
+    "lint": "echo \"Lint skipped (no ESLint config in repo yet)\"",
+    "build": "tsc",
+    "serve": "npm run build && firebase emulators:start --only functions"
+  },
+  "dependencies": {
+    "agora-token": "^2.0.4",
+    "axios": "^1.7.9",
+    "firebase-admin": "^12.7.0",
+    "firebase-functions": "^4.9.0",
+    "jsonwebtoken": "^9.0.2",
+    "stripe": "^16.12.0"
+  },
+  "devDependencies": {
+    "@types/jsonwebtoken": "^9.0.7",
+    "@types/node": "^20.17.10",
+    "typescript": "^5.7.2"
+  }
+}

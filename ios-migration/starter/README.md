@@ -9,12 +9,14 @@ Copy these files into your iOS target:
 - `Core/Services/FunctionsService.swift`
 - `Core/Services/AppErrorMapper.swift`
 - `Core/Services/BrandAssets.swift`
+- `Core/Services/CountryDirectory.swift`
+- `Core/Services/StripePaymentsService.swift`
+- `Core/Models/MobileMoneyCountryProfile.swift`
 - `Core/Repositories/EventsRepository.swift`
 - `Core/Repositories/JobsRepository.swift`
 - `Core/Repositories/MyActivityRepository.swift`
 - `Core/Repositories/OrganizerRepository.swift`
 - `Core/Repositories/EmployerRepository.swift`
-- `Core/Repositories/OrganizerWalletRepository.swift`
 - `Core/Repositories/ChatRepository.swift`
 - `Core/Repositories/CallsRepository.swift`
 - `Core/Repositories/LiveRepository.swift`
@@ -27,6 +29,8 @@ Copy these files into your iOS target:
 - `Core/Repositories/GalleryRepository.swift`
 - `Core/Repositories/GlobalWalletRepository.swift`
 - `Core/Repositories/ProfileRepository.swift`
+- `Core/Repositories/UserSafetyRepository.swift`
+- `Core/Repositories/SupportSubmissionsRepository.swift`
 - `App/ContentView.swift`
 - `App/VolunteersAppiOSApp.swift`
 - `Features/Auth/LoginView.swift`
@@ -58,7 +62,6 @@ Copy these files into your iOS target:
 - `Features/Organizer/Applications/OrganizerApplicationsReviewView.swift`
 - `Features/Organizer/Applications/OrganizerApplicationsReviewViewModel.swift`
 - `Features/Organizer/Wallet/OrganizerWalletView.swift`
-- `Features/Organizer/Wallet/OrganizerWalletViewModel.swift`
 - `Features/Employer/EmployerHomeTabView.swift`
 - `Features/Employer/PostedJobs/EmployerPostedJobsView.swift`
 - `Features/Employer/PostedJobs/EmployerPostedJobsViewModel.swift`
@@ -67,6 +70,7 @@ Copy these files into your iOS target:
 - `Features/Employer/Applications/EmployerApplicationsReviewView.swift`
 - `Features/Employer/Applications/EmployerApplicationsReviewViewModel.swift`
 - `Features/Shared/Advanced/AdvancedToolsHomeView.swift`
+- `Features/Shared/CountrySelectionField.swift`
 - `Features/Shared/Date/DateHubView.swift`
 - `Features/Shared/Date/DateHubViewModel.swift`
 - `Features/Shared/Chat/ConversationsListView.swift`
@@ -129,6 +133,10 @@ Copy these files into your iOS target:
 - `Features/Profile/AccountSecurityViewModel.swift`
 - `Features/Shared/Support/SupportCenterView.swift`
 - `Features/Shared/Support/SupportCenterViewModel.swift`
+- `Features/Shared/Support/BlockedUsersView.swift`
+- `Features/Shared/Support/BlockedUsersViewModel.swift`
+- `Features/Wallet/WalletOperationsView.swift`
+- `Features/Wallet/WalletOperationsViewModel.swift`
 - `Assets.xcassets/`
 - `IOS_ASSET_PACK_MAP.md`
 

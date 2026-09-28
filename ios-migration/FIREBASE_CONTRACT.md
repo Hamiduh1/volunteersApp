@@ -84,6 +84,12 @@ Collection group queries used:
 - `ads/{userId}/{fileName}`
 - `garage_sales/{userId}/{fileName}`
 - `marketplace_images/{userId}/{fileName}`
+- `chat_attachments/{chatId}/{messageId}.{ext}`
+
+Chat attachment requirements:
+- Metadata must include `chatId`, `messageId`, and `uploaderUid`.
+- Images are limited to 8 MB and supported image MIME types.
+- Videos are limited to 20 MB and supported video MIME types.
 
 ## 4. Callable Functions Used By Mobile
 Functions currently called from client side:
@@ -107,6 +113,12 @@ Functions currently called from client side:
 - `createUsBankAccountSetupIntent`
 - `addUsBankAccountFromFinancialConnections`
 - `requestMobileMoneyMethodVerification`
+- `requestExternalDeposit`
+- `requestMobileMoneyCashIn`
+- `requestMobileMoneyCashOut`
+- `listRecipientPayoutMethods`
+- `requestMobileMoneyPhoneOtp`
+- `verifyMobileMoneyPhoneOtp`
 - `createConnectAccount`
 - `createConnectOnboardingLink`
 - `getConnectAccountStatus`
@@ -114,9 +126,22 @@ Functions currently called from client side:
 - `supportListUsers`
 - `supportGetUserAccountDetails`
 - `adminListPayoutRequests`
+- `adminListDepositRequests`
 - `adminReversePayoutRequestsCallable`
 
-## 5. Status/Enum Normalization Requirement
+## 5. Chat Message UX Fields
+Recent Social Inbox behavior expects Android and iOS to read/write these optional message fields:
+- `deliveredTo`: map of recipient uid to timestamp.
+- `readBy`: map of recipient uid to timestamp.
+- `mediaUrl`: Firebase Storage download URL.
+- `mediaType`: `"image"` or `"video"`.
+- `mediaStoragePath`: Storage object path, expected under `chat_attachments/{chatId}/`.
+- `replyToMessageId`, `replyToText`, `replyToSenderId`, `replyToSenderName`.
+- `isDeleted`, `deletedAt`, `deletedBy`.
+
+For media messages, clients should render from realtime message snapshots and should not require a screen refresh after upload. Delete is soft-delete first, with best-effort Storage object deletion.
+
+## 6. Status/Enum Normalization Requirement
 Android already had status-case issues (`"approved"` vs enum uppercase).  
 iOS should normalize incoming status values before enum mapping:
 - uppercase
@@ -127,7 +152,7 @@ This applies to:
 - Application status
 - Job status/opportunity status fields
 
-## 6. Known Query/Index Sensitivity
+## 7. Known Query/Index Sensitivity
 Historically sensitive queries:
 - Collection-group `applications` with organizer/employer filters.
 - Filtered/sorted organizer and employer application lists.
@@ -136,7 +161,7 @@ Recommendation:
 - Keep current query shapes for parity.
 - If iOS adds new where/order combinations, add composite indexes in `firestore.indexes.json` before release.
 
-## 7. Backward Compatibility Rules For iOS
+## 8. Backward Compatibility Rules For iOS
 - Do not rename existing collections.
 - Do not remove legacy alias fields (`organizerId` and `organizerUid`, etc.) until both clients are migrated.
 - For write operations, preserve current keys expected by rules/functions.

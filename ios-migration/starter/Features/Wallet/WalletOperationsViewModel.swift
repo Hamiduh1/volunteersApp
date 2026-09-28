@@ -35,29 +35,38 @@ final class WalletOperationsViewModel: ObservableObject {
     @Published var mobileMoneyFlow: MobileMoneyFlowType = .cashIn
     @Published var mobileAmountText = ""
     @Published var selectedMobileMethodId = ""
+    @Published var agentCashInAmountText = ""
+    @Published var selectedAgentCashInRecipientId = ""
     @Published var agentAmountText = ""
     @Published var payoutSecretCode = ""
 
     @Published private(set) var summary = WalletSummary(balance: 0, currency: "USD")
     @Published private(set) var allMethods: [PaymentMethodRecord] = []
+    @Published private(set) var agentRecipients: [DirectoryUserRecord] = []
     @Published private(set) var statusMessage: String?
     @Published private(set) var errorMessage: String?
     @Published private(set) var isLoading = false
     @Published private(set) var isWorking = false
     @Published private(set) var generatedCodeRecord: AgentWithdrawalCodeRecord?
+    /// USD → method local currency (Option A); preview for mobile-money cash-in and cash-out.
+    @Published private(set) var mobileMoneyFundingQuote: WalletQuoteRecord?
+    @Published private(set) var isMobileMoneyFundingQuoteLoading = false
 
     private let repository = GlobalWalletRepository()
+    private let chatRepository = ChatRepository()
     private var currentUserId = ""
+    private var mobileMoneyFundingQuoteTask: Task<Void, Never>?
 
     init(initialTab: WalletOperationsTab = .mobileMoney) {
         selectedTab = initialTab
     }
 
+    deinit {
+        mobileMoneyFundingQuoteTask?.cancel()
+    }
+
     var mobileMoneyMethods: [PaymentMethodRecord] {
-        allMethods.filter { method in
-            let type = (method.type ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            return type.contains("MOBILE_MONEY")
-        }
+        allMethods.filter(isMobileMoneyMethod)
     }
 
     var selectedMobileMethod: PaymentMethodRecord? {
@@ -78,6 +87,13 @@ final class WalletOperationsViewModel: ObservableObject {
         return Double(cleaned) ?? 0
     }
 
+    var parsedAgentCashInAmount: Double {
+        let cleaned = agentCashInAmountText
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: "")
+        return Double(cleaned) ?? 0
+    }
+
     var currentAgentFeePreview: AgentCashOutFeeRecord? {
         let amount = parsedAgentAmount
         guard amount > 0 else { return nil }
@@ -92,8 +108,22 @@ final class WalletOperationsViewModel: ObservableObject {
         parsedAgentAmount > 0 && !isWorking
     }
 
+    var selectedAgentCashInRecipient: DirectoryUserRecord? {
+        agentRecipients.first { $0.uid == selectedAgentCashInRecipientId }
+    }
+
+    var canSubmitAgentCashIn: Bool {
+        parsedAgentCashInAmount > 0 &&
+            selectedAgentCashInRecipient != nil &&
+            !isWorking
+    }
+
     var canCompletePayout: Bool {
-        payoutSecretCode.trimmingCharacters(in: .whitespacesAndNewlines).count >= 6 && !isWorking
+        payoutSecretCode.filter(\.isNumber).count == 6 && !isWorking
+    }
+
+    func clearError() {
+        errorMessage = nil
     }
 
     func refresh(user: AppSessionUser) async {
@@ -108,9 +138,17 @@ final class WalletOperationsViewModel: ObservableObject {
             async let methodsTask = repository.fetchPaymentMethods(uid: user.uid)
             summary = try await summaryTask
             allMethods = try await methodsTask
+            if user.role == .agent {
+                agentRecipients = try await chatRepository.fetchDirectoryUsers(currentUid: user.uid, limit: 300)
+            } else {
+                agentRecipients = []
+            }
 
-            if selectedMobileMethod == nil {
+            if selectedMobileMethod == nil || !mobileMoneyMethods.contains(where: { methodIdentifier($0) == selectedMobileMethodId }) {
                 selectedMobileMethodId = mobileMoneyMethods.first.map(methodIdentifier) ?? ""
+            }
+            if selectedAgentCashInRecipient == nil {
+                selectedAgentCashInRecipientId = agentRecipients.first?.uid ?? ""
             }
             statusMessage = "Wallet operations loaded."
         } catch {
@@ -134,47 +172,71 @@ final class WalletOperationsViewModel: ObservableObject {
             errorMessage = "Insufficient balance."
             return
         }
+        let verificationStatus = (method.verificationStatus ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        if method.phoneOwnershipVerified == false || verificationStatus != "VERIFIED" {
+            errorMessage = "This mobile money method must complete OTP ownership verification and provider verification first."
+            return
+        }
 
         isWorking = true
         errorMessage = nil
         statusMessage = nil
         defer { isWorking = false }
 
+        guard let methodId = method.id?.trimmedNonEmpty else {
+            errorMessage = "Select a saved mobile money method."
+            return
+        }
+
         let phone = method.phoneNumber?.trimmedNonEmpty ?? ""
-        let network = method.network?.trimmedNonEmpty ?? (method.brand?.trimmedNonEmpty ?? "MobileMoney")
-        let country = method.country?.trimmedNonEmpty ?? "United States"
-        let dialCode = inferredDialCode(from: phone)
-        let localCurrency = summary.currency
-        let methodId = method.id?.trimmedNonEmpty
+        let network = method.network?.trimmedNonEmpty ?? (method.brand?.trimmedNonEmpty ?? "")
+        let country = method.country?.trimmedNonEmpty ?? ""
+        let dialCode = method.dialCode?.trimmedNonEmpty ?? inferredDialCode(from: phone)
+        let methodCurrency = mobileMoneyLocalCurrencyCode(for: method)
+
+        guard !phone.isEmpty else {
+            errorMessage = "This mobile money method is missing a phone number."
+            return
+        }
+        guard !network.isEmpty else {
+            errorMessage = "This mobile money method is missing a network."
+            return
+        }
+        guard !country.isEmpty else {
+            errorMessage = "This mobile money method is missing a country."
+            return
+        }
 
         do {
             let message: String
             switch mobileMoneyFlow {
             case .cashIn:
+                mobileMoneyFundingQuote = nil
                 message = try await repository.depositWithMobileMoney(
                     uid: currentUserId,
                     amount: amount,
-                    currency: summary.currency,
                     phone: phone,
                     network: network,
                     country: country,
                     dialCode: dialCode,
-                    localCurrency: localCurrency,
+                    localCurrency: methodCurrency.isEmpty ? "USD" : methodCurrency,
                     paymentMethodId: methodId,
-                    localAmount: amount
+                    localAmount: nil
                 )
             case .cashOut:
+                mobileMoneyFundingQuote = nil
                 message = try await repository.withdrawToMobileMoney(
                     uid: currentUserId,
                     amount: amount,
-                    currency: summary.currency,
                     phone: phone,
                     network: network,
                     country: country,
                     dialCode: dialCode,
-                    localCurrency: localCurrency,
+                    localCurrency: methodCurrency.isEmpty ? "USD" : methodCurrency,
                     paymentMethodId: methodId,
-                    localAmount: amount
+                    localAmount: nil
                 )
             }
 
@@ -199,6 +261,43 @@ final class WalletOperationsViewModel: ObservableObject {
         }
     }
 
+    func selectAgentCashInRecipient(_ user: DirectoryUserRecord) {
+        selectedAgentCashInRecipientId = user.uid
+    }
+
+    func submitAgentCashIn() async {
+        guard let recipient = selectedAgentCashInRecipient else {
+            errorMessage = "Select the user receiving the cash-in."
+            return
+        }
+        let amount = parsedAgentCashInAmount
+        guard amount > 0 else {
+            errorMessage = "Enter a valid cash-in amount."
+            return
+        }
+        guard summary.balance >= amount else {
+            errorMessage = "Insufficient wallet balance."
+            return
+        }
+
+        isWorking = true
+        errorMessage = nil
+        statusMessage = nil
+        defer { isWorking = false }
+
+        do {
+            statusMessage = try await repository.processAgentCashIn(
+                recipientUserId: recipient.uid,
+                amount: amount,
+                currency: summary.currency
+            )
+            agentCashInAmountText = ""
+            summary = try await repository.fetchSummary(uid: currentUserId)
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
     func generateWithdrawalCode() async {
         let amount = parsedAgentAmount
         guard amount > 0 else {
@@ -218,16 +317,17 @@ final class WalletOperationsViewModel: ObservableObject {
                 currency: summary.currency,
                 currentBalance: summary.balance
             )
-            statusMessage = "Code generated. It expires in 15 minutes."
+            statusMessage = "Code generated. Funds are reserved for 15 minutes."
+            summary = try await repository.fetchSummary(uid: currentUserId)
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }
     }
 
     func completeAgentPayout() async {
-        let code = payoutSecretCode.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !code.isEmpty else {
-            errorMessage = "Enter the payout code."
+        let code = payoutSecretCode.filter(\.isNumber)
+        guard code.count == 6 else {
+            errorMessage = "Enter the 6-digit payout code."
             return
         }
 
@@ -271,12 +371,66 @@ final class WalletOperationsViewModel: ObservableObject {
     }
 
     private func inferredDialCode(from phone: String) -> String {
-        guard phone.hasPrefix("+") else { return "+1" }
-        let digits = phone.dropFirst().prefix(3).filter(\.isNumber)
+        let trimmed = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("+") else { return "+1" }
+        let digits = trimmed.dropFirst().prefix(3).filter(\.isNumber)
         if digits.isEmpty {
             return "+1"
         }
         return "+\(digits)"
+    }
+
+    private func normalizedMethodType(_ method: PaymentMethodRecord) -> String {
+        (method.type ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+    }
+
+    private func isMobileMoneyMethod(_ method: PaymentMethodRecord) -> Bool {
+        let normalizedType = normalizedMethodType(method)
+        return normalizedType.contains("MOBILE")
+    }
+
+    func scheduleMobileMoneyFundingQuoteIfNeeded() {
+        mobileMoneyFundingQuoteTask?.cancel()
+        mobileMoneyFundingQuote = nil
+
+        guard let method = selectedMobileMethod, isMobileMoneyMethod(method) else { return }
+
+        let localCurrency = mobileMoneyLocalCurrencyCode(for: method)
+        guard !localCurrency.isEmpty, localCurrency != "USD" else { return }
+
+        let amount = parsedMobileAmount
+        guard amount > 0 else { return }
+
+        isMobileMoneyFundingQuoteLoading = true
+
+        mobileMoneyFundingQuoteTask = Task { [weak self] in
+            guard let self else { return }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            if Task.isCancelled { return }
+
+            do {
+                let quote = try await self.repository.getQuote(
+                    amount: amount,
+                    fromCurrency: "USD",
+                    toCurrency: localCurrency
+                )
+                if Task.isCancelled { return }
+                self.mobileMoneyFundingQuote = quote
+                self.isMobileMoneyFundingQuoteLoading = false
+            } catch {
+                if Task.isCancelled { return }
+                self.mobileMoneyFundingQuote = nil
+                self.isMobileMoneyFundingQuoteLoading = false
+            }
+        }
+    }
+
+    private func mobileMoneyLocalCurrencyCode(for method: PaymentMethodRecord) -> String {
+        (method.currency ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
     }
 }
 

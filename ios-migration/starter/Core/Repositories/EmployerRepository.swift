@@ -14,6 +14,8 @@ struct EmployerManagedApplicationItem: Identifiable {
     let volunteerEmail: String
     let status: ApplicationStatus
     let appliedAt: Date?
+    let resumeDownloadUrl: String?
+    let resumeFileName: String?
 }
 
 final class EmployerRepository {
@@ -247,7 +249,9 @@ final class EmployerRepository {
             volunteerName: data.firstNonEmptyString(keys: ["volunteerName", "name"]) ?? "Volunteer",
             volunteerEmail: data.firstNonEmptyString(keys: ["volunteerEmail", "email"]) ?? "",
             status: parseStatus(data["status"]),
-            appliedAt: data.firstDate(keys: ["appliedAt", "appliedDate", "createdAt", "timestamp"])
+            appliedAt: data.firstDate(keys: ["appliedAt", "appliedDate", "createdAt", "timestamp"]),
+            resumeDownloadUrl: data.firstNonEmptyString(keys: ["resumeDownloadUrl", "resumeUrl"]),
+            resumeFileName: data.firstNonEmptyString(keys: ["resumeFileName", "resumeFilename"])
         )
         try await updateApplicationStatus(item: item, status: status)
     }
@@ -533,7 +537,9 @@ final class EmployerRepository {
             volunteerName: volunteerName,
             volunteerEmail: volunteerEmail,
             status: status,
-            appliedAt: appliedAt
+            appliedAt: appliedAt,
+            resumeDownloadUrl: data.firstNonEmptyString(keys: ["resumeDownloadUrl", "resumeUrl"]),
+            resumeFileName: data.firstNonEmptyString(keys: ["resumeFileName", "resumeFilename"])
         )
     }
 

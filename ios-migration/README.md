@@ -29,6 +29,18 @@ This folder starts iOS migration without changing your current Android structure
   Final build-fix, QA, and TestFlight/App Store readiness checklist.
 - `ios-migration/SCREENSHOT_PIXEL_PARITY_CHECKLIST.md`:
   Final screenshot-by-screenshot UI parity checklist (Android vs iOS).
+- `ios-migration/ANDROID_UI_UX_HANDOFF.md`:
+  Recent iOS UI/UX behavior that Android should mirror, including social inbox media, calls, payment methods, deposits, and send-money conversion rules.
+- `ios-migration/ANDROID_SOCIAL_INBOX_PARITY.md`:
+  End-to-end Android parity spec for chats, invitations, call history, media upload, and incoming call handling.
+- `ios-migration/ANDROID_LIVE_STREAM_PARITY.md`:
+  End-to-end Android parity spec for Live Studio, Agora roles, share links, archive/replay, and live push routing.
+- `ios-migration/ANDROID_MINDLOOM_PARITY.md`:
+  End-to-end Android parity spec for MindLoom feed, creator profiles, comments, likes, follows, live/replay promo posts, and media playback.
+- `ios-migration/afriex/`:
+  Afriex UAT workbook reference (env/prerequisites, setup, payouts/withdraw, webhooks, sign-off), sandbox implementation recommendation, and Phase 0–5 live-mode notes.
+- `ios-migration/ANDROID_AFRIEX_LIVE_MODE_PARITY.md`:
+  Android parity summary for Afriex transaction-only live mode (same Cloud Functions as iOS).
 - `ios-migration/starter/FirebaseContract.swift`:
   Compile-ready enums/path helpers for collections/functions.
 - `ios-migration/starter/CoreModels.swift`:

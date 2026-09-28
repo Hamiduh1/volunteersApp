@@ -1,139 +1,89 @@
 import SwiftUI
 
 struct WalletOperationsView: View {
-    private enum SectionAnchor {
-        static let dashboard = "wallet_ops_dashboard"
-        static let flow = "wallet_ops_flow"
-        static let mobileDashboard = "wallet_ops_mobile_dashboard"
-        static let mobileAction = "wallet_ops_mobile_action"
-        static let mobileMethod = "wallet_ops_mobile_method"
-        static let mobileSubmit = "wallet_ops_mobile_submit"
-        static let agent = "wallet_ops_agent"
-        static let status = "wallet_ops_status"
-    }
-
     let user: AppSessionUser
+    private let screenMode: WalletOperationsTab
     @StateObject private var viewModel: WalletOperationsViewModel
+    @State private var showMobileMethodDropdown = false
+    @State private var mobileMethodSearchQuery = ""
+    @State private var showAgentRecipientSheet = false
 
     init(user: AppSessionUser, initialTab: WalletOperationsTab = .mobileMoney) {
         self.user = user
+        self.screenMode = initialTab
         _viewModel = StateObject(wrappedValue: WalletOperationsViewModel(initialTab: initialTab))
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(spacing: 14) {
-                    balanceCard
-                    dashboardHomeCard(proxy: proxy)
-                        .id(SectionAnchor.dashboard)
-                    tabCard
-                        .id(SectionAnchor.flow)
-                    if viewModel.selectedTab == .mobileMoney {
-                        mobileMoneyDashboardCard(proxy: proxy)
-                            .id(SectionAnchor.mobileDashboard)
-                        mobileMoneyActionCard
-                            .id(SectionAnchor.mobileAction)
-                        mobileMoneyMethodCard
-                            .id(SectionAnchor.mobileMethod)
-                        mobileMoneySubmitCard
-                            .id(SectionAnchor.mobileSubmit)
-                    } else {
-                        agentCard
-                            .id(SectionAnchor.agent)
+        ScrollView {
+            VStack(spacing: 14) {
+                balanceCard
+
+                if screenMode == .mobileMoney {
+                    mobileMoneyOverviewCard
+
+                    if let message = viewModel.statusMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !message.isEmpty {
+                        WalletOpsBanner(tone: .success, message: message)
                     }
-                    actionCard
-                        .id(SectionAnchor.status)
+                    if let message = viewModel.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !message.isEmpty {
+                        WalletOpsBanner(tone: .error, message: message)
+                    }
+
+                    mobileMoneyActionCard
+                    mobileMoneyMethodCard
+                    mobileMoneySubmitCard
+                    mobileMoneyLinksCard
+                } else {
+                    agentOverviewCard
+                    agentCard
                 }
-                .padding(16)
+
+                actionCard
             }
-            .background(Color(.systemGroupedBackground))
-            .navigationTitle("Wallet Operations")
-            .task { await viewModel.refresh(user: user) }
-            .refreshable { await viewModel.refresh(user: user) }
-            .alert("Error", isPresented: Binding(
-                get: { viewModel.errorMessage != nil },
-                set: { if !$0 { viewModel.errorMessage = nil } }
-            )) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(viewModel.errorMessage ?? "Unknown error")
+            .padding(16)
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle(screenMode == .mobileMoney ? "Mobile Money Operations" : "Agent Operations")
+        .task { await viewModel.refresh(user: user) }
+        .refreshable { await viewModel.refresh(user: user) }
+        .onAppear {
+            if screenMode == .mobileMoney {
+                viewModel.scheduleMobileMoneyFundingQuoteIfNeeded()
             }
         }
-    }
-
-    @ViewBuilder
-    private func dashboardHomeCard(proxy: ScrollViewProxy) -> some View {
-        WalletOpsCard {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Dashboard Home")
-                    .font(.headline)
-
-                Text("Android-style agent and mobile money navigation.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                HStack(spacing: 10) {
-                    laneTile(
-                        title: "Mobile Money",
-                        subtitle: "Cash in / cash out",
-                        icon: "iphone.gen3.radiowaves.left.and.right",
-                        selected: viewModel.selectedTab == .mobileMoney
-                    ) {
-                        viewModel.selectedTab = .mobileMoney
-                        withAnimation { proxy.scrollTo(SectionAnchor.mobileDashboard, anchor: .top) }
-                    }
-
-                    laneTile(
-                        title: "Agent Portal",
-                        subtitle: "Code and payout flow",
-                        icon: "person.badge.shield.checkmark.fill",
-                        selected: viewModel.selectedTab == .agent
-                    ) {
-                        viewModel.selectedTab = .agent
-                        withAnimation { proxy.scrollTo(SectionAnchor.agent, anchor: .top) }
-                    }
-                }
-
-                if viewModel.selectedTab == .agent {
-                    Text("Agent Quick Actions")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    HStack(spacing: 8) {
-                        Button("Authorize") {
-                            Task { await viewModel.authorizeAgent() }
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(viewModel.isWorking)
-
-                        Button("Generate Code") {
-                            withAnimation { proxy.scrollTo(SectionAnchor.agent, anchor: .top) }
-                        }
-                        .buttonStyle(.bordered)
-
-                        Button("Status") {
-                            withAnimation { proxy.scrollTo(SectionAnchor.status, anchor: .top) }
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                }
-
-                HStack(spacing: 8) {
-                    Button("Flow") {
-                        withAnimation { proxy.scrollTo(SectionAnchor.flow, anchor: .top) }
-                    }
-                    .buttonStyle(.bordered)
-
-                    NavigationLink {
-                        WalletTransactionHistoryView(user: user)
-                    } label: {
-                        Label("History", systemImage: "clock.arrow.circlepath")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .buttonStyle(.bordered)
-                }
+        .onChange(of: viewModel.mobileAmountText) { _, _ in
+            if screenMode == .mobileMoney {
+                viewModel.scheduleMobileMoneyFundingQuoteIfNeeded()
             }
+        }
+        .onChange(of: viewModel.selectedMobileMethodId) { _, _ in
+            if screenMode == .mobileMoney {
+                viewModel.scheduleMobileMoneyFundingQuoteIfNeeded()
+            }
+        }
+        .onChange(of: viewModel.mobileMoneyFlow) { _, _ in
+            if screenMode == .mobileMoney {
+                viewModel.scheduleMobileMoneyFundingQuoteIfNeeded()
+            }
+        }
+        .sheet(isPresented: $showAgentRecipientSheet) {
+            AgentCashInRecipientSheet(
+                users: viewModel.agentRecipients,
+                selectedRecipientId: $viewModel.selectedAgentCashInRecipientId,
+                onSelect: { recipient in
+                    viewModel.selectAgentCashInRecipient(recipient)
+                }
+            )
+        }
+        .alert("Error", isPresented: Binding(
+            get: { viewModel.errorMessage != nil },
+            set: { if !$0 { viewModel.clearError() } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(viewModel.errorMessage ?? "Unknown error")
         }
     }
 
@@ -152,94 +102,14 @@ struct WalletOperationsView: View {
     }
 
     @ViewBuilder
-    private var tabCard: some View {
-        WalletOpsCard {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Flow")
+    private var mobileMoneyOverviewCard: some View {
+        WalletOpsCard(background: Color.blue.opacity(0.10)) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Mobile Money Operations")
                     .font(.headline)
-                Picker("Tab", selection: $viewModel.selectedTab) {
-                    ForEach(WalletOperationsTab.allCases) { tab in
-                        Text(tab.title).tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func mobileMoneyDashboardCard(proxy: ScrollViewProxy) -> some View {
-        WalletOpsCard {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Mobile Money Dashboard Home")
-                    .font(.headline)
-
-                Text("Android-style mobile money navigation.")
-                    .font(.caption)
+                Text("Manage direct wallet cash-in and cash-out only. Agent Portal is separate.")
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
-
-                HStack(spacing: 8) {
-                    laneTile(
-                        title: "Cash In",
-                        subtitle: "Deposit to wallet",
-                        icon: "arrow.down.circle.fill",
-                        selected: viewModel.mobileMoneyFlow == .cashIn
-                    ) {
-                        viewModel.mobileMoneyFlow = .cashIn
-                        withAnimation { proxy.scrollTo(SectionAnchor.mobileAction, anchor: .top) }
-                    }
-
-                    laneTile(
-                        title: "Cash Out",
-                        subtitle: "Withdraw from wallet",
-                        icon: "arrow.up.circle.fill",
-                        selected: viewModel.mobileMoneyFlow == .cashOut
-                    ) {
-                        viewModel.mobileMoneyFlow = .cashOut
-                        withAnimation { proxy.scrollTo(SectionAnchor.mobileAction, anchor: .top) }
-                    }
-                }
-
-                HStack(spacing: 8) {
-                    Button("Action") {
-                        withAnimation { proxy.scrollTo(SectionAnchor.mobileAction, anchor: .top) }
-                    }
-                    .buttonStyle(.bordered)
-
-                    Button("Method") {
-                        withAnimation { proxy.scrollTo(SectionAnchor.mobileMethod, anchor: .top) }
-                    }
-                    .buttonStyle(.bordered)
-
-                    Button("Submit") {
-                        withAnimation { proxy.scrollTo(SectionAnchor.mobileSubmit, anchor: .top) }
-                    }
-                    .buttonStyle(.bordered)
-                }
-
-                HStack(spacing: 8) {
-                    NavigationLink {
-                        PaymentMethodsView(user: user)
-                    } label: {
-                        Label("Payment Methods", systemImage: "creditcard.fill")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .buttonStyle(.bordered)
-
-                    NavigationLink {
-                        WalletTransactionHistoryView(user: user)
-                    } label: {
-                        Label("History", systemImage: "clock.arrow.circlepath")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .buttonStyle(.bordered)
-                }
-
-                if let selected = viewModel.selectedMobileMethod {
-                    Text("Current: \((selected.network ?? selected.brand ?? "Mobile Money")) - \(selected.phoneNumber ?? "No phone")")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
             }
         }
     }
@@ -248,24 +118,57 @@ struct WalletOperationsView: View {
     private var mobileMoneyActionCard: some View {
         WalletOpsCard {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Mobile Action")
+                Text("Cash Flow")
                     .font(.headline)
 
-                Text("Mobile Money")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Picker("Action", selection: $viewModel.mobileMoneyFlow) {
+                Picker("Cash Flow", selection: $viewModel.mobileMoneyFlow) {
                     ForEach(MobileMoneyFlowType.allCases) { flow in
                         Text(flow.title).tag(flow)
                     }
                 }
                 .pickerStyle(.segmented)
 
-                TextField("Amount", text: $viewModel.mobileAmountText)
+                HStack(spacing: 10) {
+                    Image(systemName: "dollarsign.circle.fill")
+                        .foregroundStyle(.blue)
+                    TextField(
+                        viewModel.mobileMoneyFlow == .cashIn ? "Cash In Amount (USD)" : "Cash Out Amount (USD)",
+                        text: $viewModel.mobileAmountText
+                    )
                     .keyboardType(.decimalPad)
-                    .textFieldStyle(.roundedBorder)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color(.secondarySystemGroupedBackground))
+                )
+
+                Text("Amount is in USD (single USD ledger).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if viewModel.isMobileMoneyFundingQuoteLoading {
+                    Text("Fetching FX estimate…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if let quote = viewModel.mobileMoneyFundingQuote {
+                    Text(mobileMoneyFxLabel(flow: viewModel.mobileMoneyFlow, quote: quote))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
+        }
+    }
+
+    private func mobileMoneyFxLabel(flow: MobileMoneyFlowType, quote: WalletQuoteRecord) -> String {
+        let amt = String(format: "%.2f", quote.recipientAmount)
+        switch flow {
+        case .cashIn:
+            return "Estimated collection (approve on phone): \(quote.targetCurrency) \(amt)"
+        case .cashOut:
+            return "Estimated payout: \(quote.targetCurrency) \(amt)"
         }
     }
 
@@ -273,7 +176,7 @@ struct WalletOperationsView: View {
     private var mobileMoneyMethodCard: some View {
         WalletOpsCard {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Mobile Method")
+                Text("Select Mobile Method")
                     .font(.headline)
 
                 if viewModel.mobileMoneyMethods.isEmpty {
@@ -281,9 +184,88 @@ struct WalletOperationsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 } else {
-                    Picker("Mobile method", selection: $viewModel.selectedMobileMethodId) {
-                        ForEach(viewModel.mobileMoneyMethods) { method in
-                            Text(mobileMethodLabel(method)).tag(viewModel.methodIdentifier(method))
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showMobileMethodDropdown.toggle()
+                            if !showMobileMethodDropdown {
+                                mobileMethodSearchQuery = ""
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "creditcard")
+                                .foregroundStyle(.blue)
+                            Text(selectedMobileMethodLabel)
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Image(systemName: showMobileMethodDropdown ? "chevron.up" : "chevron.down")
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color(.secondarySystemGroupedBackground))
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    if showMobileMethodDropdown {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .foregroundStyle(.secondary)
+                            TextField("Search mobile method", text: $mobileMethodSearchQuery)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color(.secondarySystemGroupedBackground))
+                        )
+
+                        if filteredMobileMethods.isEmpty {
+                            Text("No matching methods found.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .padding(.vertical, 4)
+                        } else {
+                            ScrollView {
+                                LazyVStack(spacing: 8) {
+                                    ForEach(filteredMobileMethods) { method in
+                                        let methodId = viewModel.methodIdentifier(method)
+                                        Button {
+                                            viewModel.selectedMobileMethodId = methodId
+                                            mobileMethodSearchQuery = ""
+                                            withAnimation(.easeInOut(duration: 0.2)) {
+                                                showMobileMethodDropdown = false
+                                            }
+                                        } label: {
+                                            HStack {
+                                                Text(mobileMethodLabel(method))
+                                                    .font(.subheadline)
+                                                    .foregroundStyle(.primary)
+                                                    .multilineTextAlignment(.leading)
+                                                Spacer()
+                                                if methodId == viewModel.selectedMobileMethodId {
+                                                    Image(systemName: "checkmark.circle.fill")
+                                                        .foregroundStyle(.green)
+                                                }
+                                            }
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 10)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                    .fill(Color(.secondarySystemGroupedBackground))
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+                            .frame(maxHeight: 210)
                         }
                     }
                 }
@@ -304,24 +286,58 @@ struct WalletOperationsView: View {
     private var mobileMoneySubmitCard: some View {
         WalletOpsCard {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Confirm")
+                Text("Review and Continue")
                     .font(.headline)
 
-                Text(viewModel.mobileMoneyFlow == .cashIn ? "Submit Cash In request." : "Submit Cash Out request.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                Text(
+                    viewModel.mobileMoneyFlow == .cashIn
+                        ? "Submit your cash-in request. Wallet credit happens only after provider confirmation."
+                        : "Submit your cash-out request. The backend owns the debit and payout request."
+                )
+                .font(.footnote)
+                .foregroundStyle(.secondary)
 
-                Button(viewModel.mobileMoneyFlow == .cashIn ? "Submit Cash In" : "Submit Cash Out") {
+                Button(viewModel.mobileMoneyFlow == .cashIn ? "Continue Cash In" : "Continue Cash Out") {
                     Task { await viewModel.submitMobileMoney() }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!viewModel.canSubmitMobileMoney)
+            }
+        }
+    }
 
-                if let status = viewModel.statusMessage, !status.isEmpty {
-                    Text(status)
-                        .font(.footnote)
-                        .foregroundStyle(.green)
+    @ViewBuilder
+    private var mobileMoneyLinksCard: some View {
+        WalletOpsCard {
+            HStack(spacing: 10) {
+                NavigationLink {
+                    PaymentMethodsView(user: user)
+                } label: {
+                    Label("Payment Methods", systemImage: "creditcard.fill")
+                        .font(.subheadline.weight(.semibold))
                 }
+                .buttonStyle(.bordered)
+
+                NavigationLink {
+                    WalletTransactionHistoryView(user: user)
+                } label: {
+                    Label("History", systemImage: "clock.arrow.circlepath")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var agentOverviewCard: some View {
+        WalletOpsCard(background: Color.orange.opacity(0.12)) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Agent Operations")
+                    .font(.headline)
+                Text("Agent-only cash workflows: cash-in to user wallets, payout completion, earnings cash-out, and transaction tracking.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -330,55 +346,8 @@ struct WalletOperationsView: View {
     private var agentCard: some View {
         WalletOpsCard {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Agent")
+                Text("Cash-Out Completion")
                     .font(.headline)
-
-                Text("Authorize to run cash-in/cash-out and generate payout codes.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-
-                Button("Authorize Agent Role") {
-                    Task { await viewModel.authorizeAgent() }
-                }
-                .buttonStyle(.bordered)
-                .disabled(viewModel.isWorking)
-
-                Divider()
-
-                TextField("Withdrawal Amount", text: $viewModel.agentAmountText)
-                    .keyboardType(.decimalPad)
-                    .textFieldStyle(.roundedBorder)
-
-                if let fee = viewModel.currentAgentFeePreview {
-                    Text("Fee: \(String(format: "%.2f", fee.fee)) (\(String(format: "%.3f", fee.rate * 100))%)")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Text("Total debit: \(String(format: "%.2f", fee.totalDebit))")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-
-                Button("Generate Withdrawal Code") {
-                    Task { await viewModel.generateWithdrawalCode() }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!viewModel.canGenerateCode)
-
-                if let code = viewModel.generatedCodeRecord {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Generated Code")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(code.code)
-                            .font(.title3.monospacedDigit().weight(.bold))
-                        Text("Expires: \(code.expiresAt.formatted(date: .abbreviated, time: .shortened))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.top, 4)
-                }
-
-                Divider()
 
                 TextField("Payout Secret Code", text: $viewModel.payoutSecretCode)
                     .textInputAutocapitalization(.never)
@@ -391,11 +360,56 @@ struct WalletOperationsView: View {
                 .buttonStyle(.bordered)
                 .disabled(!viewModel.canCompletePayout)
 
+                Divider()
+
+                Text("Agent Earnings")
+                    .font(.headline)
                 Button("Cash Out Agent Earnings") {
                     Task { await viewModel.cashOutAgentEarnings() }
                 }
                 .buttonStyle(.bordered)
                 .disabled(viewModel.isWorking)
+
+                Divider()
+
+                Text("Agent Cash-In")
+                    .font(.headline)
+                if viewModel.agentRecipients.isEmpty {
+                    Text("No app users available for agent cash-in yet.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Button {
+                        showAgentRecipientSheet = true
+                    } label: {
+                        HStack {
+                            Label(selectedAgentRecipientLabel, systemImage: "person.crop.circle.badge.plus")
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .foregroundStyle(.secondary)
+                        }
+                        .font(.subheadline.weight(.semibold))
+                    }
+                    .buttonStyle(.plain)
+
+                    TextField("Agent Cash-In Amount", text: $viewModel.agentCashInAmountText)
+                        .keyboardType(.decimalPad)
+                        .textFieldStyle(.roundedBorder)
+
+                    Button("Complete Agent Cash-In") {
+                        Task { await viewModel.submitAgentCashIn() }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(!viewModel.canSubmitAgentCashIn)
+                }
+
+                NavigationLink {
+                    WalletTransactionHistoryView(user: user)
+                } label: {
+                    Label("Agent Transaction List", systemImage: "list.bullet.rectangle.portrait")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
             }
         }
     }
@@ -427,47 +441,122 @@ struct WalletOperationsView: View {
             ?? "\(viewModel.summary.currency) \(String(format: "%.2f", viewModel.summary.balance))"
     }
 
+    private var filteredMobileMethods: [PaymentMethodRecord] {
+        let query = mobileMethodSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return viewModel.mobileMoneyMethods }
+        return viewModel.mobileMoneyMethods.filter { method in
+            mobileMethodLabel(method).localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private var selectedMobileMethodLabel: String {
+        guard let selected = viewModel.selectedMobileMethod else {
+            return "Select a mobile method"
+        }
+        return mobileMethodLabel(selected)
+    }
+
+    private var selectedAgentRecipientLabel: String {
+        guard let selected = viewModel.selectedAgentCashInRecipient else {
+            return "Select app user"
+        }
+        return "\(selected.name) (\(selected.phoneNumber))"
+    }
+
     private func mobileMethodLabel(_ method: PaymentMethodRecord) -> String {
         let network = method.network ?? method.brand ?? "Mobile Money"
         let phone = method.phoneNumber ?? "No phone"
         return "\(network) - \(phone)"
     }
 
-    @ViewBuilder
-    private func laneTile(
-        title: String,
-        subtitle: String,
-        icon: String,
-        selected: Bool,
-        onTap: @escaping () -> Void
-    ) -> some View {
-        Button(action: onTap) {
-            VStack(alignment: .leading, spacing: 7) {
-                Image(systemName: icon)
-                    .font(.headline)
-                    .foregroundStyle(selected ? .blue : .secondary)
-                    .frame(width: 30, height: 30)
-                    .background(Circle().fill((selected ? Color.blue : Color.secondary).opacity(0.14)))
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.leading)
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 14)
-                    .fill(selected ? Color.blue.opacity(0.09) : Color(.secondarySystemGroupedBackground))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14)
-                    .stroke(selected ? Color.blue.opacity(0.35) : Color.clear, lineWidth: 1)
-            )
+}
+
+private struct AgentCashInRecipientSheet: View {
+    let users: [DirectoryUserRecord]
+    @Binding var selectedRecipientId: String
+    let onSelect: (DirectoryUserRecord) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var searchQuery = ""
+
+    private var filteredUsers: [DirectoryUserRecord] {
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !query.isEmpty else { return users }
+        return users.filter { user in
+            user.name.lowercased().contains(query)
+                || user.phoneNumber.lowercased().contains(query)
+                || user.email.lowercased().contains(query)
         }
-        .buttonStyle(.plain)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    TextField("Search by name, phone, or email", text: $searchQuery)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } header: {
+                    Text("Search")
+                }
+
+                if filteredUsers.isEmpty {
+                    Text("No users found.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(filteredUsers, id: \.id) { user in
+                        Button {
+                            onSelect(user)
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 10) {
+                                Circle()
+                                    .fill(Color.orange.opacity(0.16))
+                                    .frame(width: 34, height: 34)
+                                    .overlay(
+                                        Text(String(user.name.prefix(1)).uppercased())
+                                            .font(.subheadline.weight(.bold))
+                                            .foregroundStyle(.orange)
+                                    )
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(user.name)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Text("\(user.phoneNumber) • \(user.email)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if user.uid == selectedRecipientId {
+                                    Label("Selected", systemImage: "checkmark.circle.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(
+                LinearGradient(
+                    colors: [
+                        Color(.systemGroupedBackground),
+                        Color(.secondarySystemGroupedBackground).opacity(0.38)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea()
+            )
+            .navigationTitle("Agent Cash-In")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
     }
 }
 
@@ -486,5 +575,46 @@ private struct WalletOpsCard<Content: View>: View {
             .padding(14)
             .background(background)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+private enum WalletOpsBannerTone {
+    case success
+    case error
+
+    var icon: String {
+        switch self {
+        case .success: return "checkmark.seal.fill"
+        case .error: return "xmark.octagon.fill"
+        }
+    }
+
+    var accent: Color {
+        switch self {
+        case .success: return .mint
+        case .error: return .orange
+        }
+    }
+}
+
+private struct WalletOpsBanner: View {
+    let tone: WalletOpsBannerTone
+    let message: String
+
+    var body: some View {
+        WalletOpsCard(background: Color.black.opacity(0.04)) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: tone.icon)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(tone.accent)
+                    .accessibilityHidden(true)
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }

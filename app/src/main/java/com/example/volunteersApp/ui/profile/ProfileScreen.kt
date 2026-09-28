@@ -149,13 +149,14 @@ fun ProfileScreen(
             val normalizedRole = profile.role?.trim()?.lowercase(Locale.getDefault()).orEmpty()
             val adminTools = buildList {
                 if (normalizedRole == "owner" || normalizedRole == "admin") {
+                    val dashboardRoute = if (normalizedRole == "owner") "owner_dashboard" else "admin_dashboard"
                     add(
                         ProfileAction(
-                            title = "Owner Dashboard",
+                            title = "Admin Dashboard",
                             subtitle = "Open revenue and controls dashboard",
                             icon = Icons.Default.AdminPanelSettings,
                             iconTint = Color(0xFFFFD700),
-                            onClick = { navController.navigate("owner_dashboard") }
+                            onClick = { navController.navigate(dashboardRoute) }
                         )
                     )
                 }

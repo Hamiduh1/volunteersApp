@@ -1,11 +1,38 @@
 import Foundation
+import FirebaseAuth
 import FirebaseFirestore
-import FirebaseFirestoreSwift
 
 final class AlertsRepository {
     private let db = Firestore.firestore()
 
+    private func assertCurrentUser(uid: String) throws {
+        let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUid.isEmpty else {
+            throw NSError(
+                domain: "AlertsRepository",
+                code: 2000,
+                userInfo: [NSLocalizedDescriptionKey: "User session unavailable."]
+            )
+        }
+        let authed = (Auth.auth().currentUser?.uid ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !authed.isEmpty else {
+            throw NSError(
+                domain: "AlertsRepository",
+                code: 2001,
+                userInfo: [NSLocalizedDescriptionKey: "Please log in again."]
+            )
+        }
+        guard authed == cleanUid else {
+            throw NSError(
+                domain: "AlertsRepository",
+                code: 2002,
+                userInfo: [NSLocalizedDescriptionKey: "Session mismatch. Please sign in again."]
+            )
+        }
+    }
+
     func fetchNotificationSettings(uid: String) async throws -> NotificationSettingsRecord {
+        try assertCurrentUser(uid: uid)
         let snapshot = try await db.collection(FirestoreCollection.users.rawValue)
             .document(uid)
             .collection(FirestoreCollection.settings.rawValue)
@@ -26,6 +53,7 @@ final class AlertsRepository {
     }
 
     func updateNotificationSetting(uid: String, field: NotificationSettingField, enabled: Bool) async throws {
+        try assertCurrentUser(uid: uid)
         try await db.collection(FirestoreCollection.users.rawValue)
             .document(uid)
             .collection(FirestoreCollection.settings.rawValue)
@@ -40,6 +68,7 @@ final class AlertsRepository {
     }
 
     func fetchCommunityAlerts(uid: String, limit: Int = 40) async throws -> [CommunityAlertRecord] {
+        try assertCurrentUser(uid: uid)
         async let invitationAlerts = fetchInvitationAlerts(uid: uid, limit: limit)
         async let liveAlerts = fetchLiveSessionAlerts(limit: min(15, max(5, limit / 3)))
         async let configAlerts = fetchConfiguredCommunityAlerts(limit: min(15, max(5, limit / 3)))

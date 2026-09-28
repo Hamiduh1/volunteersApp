@@ -1,6 +1,6 @@
 import Foundation
+import FirebaseAuth
 import FirebaseFirestore
-import FirebaseFirestoreSwift
 import FirebaseStorage
 
 final class CommunityRepository {
@@ -30,15 +30,52 @@ final class CommunityRepository {
     }
 
     func fetchMindLoomPosts(limit: Int = 120) async throws -> [MindLoomPostRecord] {
-        let snapshot = try await db.collectionGroup(FirestoreCollectionGroup.jokes.rawValue)
-            .order(by: "timestamp", descending: true)
-            .limit(to: limit)
-            .getDocuments()
+        do {
+            let snapshot = try await db.collectionGroup(FirestoreCollectionGroup.jokes.rawValue)
+                .order(by: "timestamp", descending: true)
+                .limit(to: limit)
+                .getDocuments()
 
-        return snapshot.documents.compactMap { doc in
-            let data = doc.data()
-            guard isActiveCommunityDoc(data) else { return nil }
-            return try? doc.data(as: MindLoomPostRecord.self)
+            return snapshot.documents.compactMap { doc in
+                let data = doc.data()
+                guard isActiveCommunityDoc(data) else { return nil }
+                return try? doc.data(as: MindLoomPostRecord.self)
+            }
+        } catch {
+            // Some backends allow direct per-user jokes reads but block collectionGroup("jokes").
+            // Fallback keeps MindLoom feed usable while rules are being aligned.
+            guard isPermissionDenied(error),
+                  let currentUid = Auth.auth().currentUser?.uid.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !currentUid.isEmpty else {
+                throw error
+            }
+
+            let followingIds = (try? await fetchFollowingIds(currentUid: currentUid)) ?? []
+            var authorIds = Set(followingIds)
+            authorIds.insert(currentUid)
+
+            if authorIds.isEmpty {
+                return []
+            }
+
+            let perAuthorLimit = max(12, min(40, limit / max(authorIds.count, 1) + 4))
+            var merged: [MindLoomPostRecord] = []
+
+            for authorId in authorIds {
+                if let posts = try? await fetchMindLoomPosts(authorId: authorId, limit: perAuthorLimit) {
+                    merged.append(contentsOf: posts)
+                }
+            }
+
+            let deduped = dedupeMindLoomPosts(merged)
+            return Array(
+                deduped.sorted {
+                    let left = $0.timestamp?.dateValue() ?? .distantPast
+                    let right = $1.timestamp?.dateValue() ?? .distantPast
+                    return left > right
+                }
+                .prefix(limit)
+            )
         }
     }
 
@@ -159,16 +196,17 @@ final class CommunityRepository {
             .document(postId)
         let commentRef = jokeRef.collection(FirestoreSubcollection.comments.rawValue).document()
 
-        let batch = db.batch()
-        batch.setData([
-            "authorId": user.uid,
-            "authorName": displayName,
-            "authorProfileUrl": profileUrl as Any,
-            "text": cleanText,
-            "timestamp": FieldValue.serverTimestamp()
-        ], forDocument: commentRef, merge: true)
-        batch.updateData(["commentsCount": FieldValue.increment(Int64(1))], forDocument: jokeRef)
-        try await batch.commit()
+        // commentsCount is incremented by Cloud Function onCreate (clients cannot mutate it on the parent joke).
+        try await commentRef.setData(
+            [
+                "authorId": user.uid,
+                "authorName": displayName,
+                "authorProfileUrl": profileUrl as Any,
+                "text": cleanText,
+                "timestamp": FieldValue.serverTimestamp()
+            ],
+            merge: true
+        )
     }
 
     func createMindLoomPost(
@@ -245,24 +283,21 @@ final class CommunityRepository {
         let userDoc = try await db.collection(FirestoreCollection.users.rawValue).document(authorId).getDocument()
         let userData = userDoc.data() ?? [:]
 
-        async let followersSnap = db.collection(FirestoreCollection.users.rawValue)
+        // Keep profile loading resilient when one optional subquery is blocked by rules.
+        let followersSnapshot = try? await db.collection(FirestoreCollection.users.rawValue)
             .document(authorId)
             .collection(FirestoreSubcollection.followers.rawValue)
             .getDocuments()
 
-        async let followingSnap = db.collection(FirestoreCollection.users.rawValue)
+        let followingSnapshot = try? await db.collection(FirestoreCollection.users.rawValue)
             .document(authorId)
             .collection(FirestoreSubcollection.following.rawValue)
             .getDocuments()
 
-        async let posts = fetchMindLoomPosts(authorId: authorId, limit: 300)
+        let authorPosts = (try? await fetchMindLoomPosts(authorId: authorId, limit: 300)) ?? []
 
-        let followersSnapshot = try await followersSnap
-        let followingSnapshot = try await followingSnap
-        let authorPosts = try await posts
-
-        let followers = followersSnapshot.documents.count
-        let following = followingSnapshot.documents.count
+        let followers = followersSnapshot?.documents.count ?? 0
+        let following = followingSnapshot?.documents.count ?? 0
         let likesCount = authorPosts.reduce(0) { $0 + (($1.likes ?? []).count) }
 
         return MindLoomProfileSummary(
@@ -318,6 +353,7 @@ final class CommunityRepository {
 
     func fetchMarketplaceItems(limit: Int = 120) async throws -> [MarketplaceItemRecord] {
         let snapshot = try await db.collection(FirestoreCollection.marketplaceItems.rawValue)
+            .order(by: "timestamp", descending: true)
             .limit(to: limit)
             .getDocuments()
 
@@ -328,11 +364,6 @@ final class CommunityRepository {
             guard !isDeleted else { return nil }
             guard status == "AVAILABLE" || status == "ACTIVE" || status == "OPEN" else { return nil }
             return try? doc.data(as: MarketplaceItemRecord.self)
-        }
-        .sorted {
-            let l = $0.timestamp?.dateValue() ?? .distantPast
-            let r = $1.timestamp?.dateValue() ?? .distantPast
-            return l > r
         }
     }
 
@@ -420,6 +451,33 @@ final class CommunityRepository {
             )
         }
 
+        let itemRef = db.collection(FirestoreCollection.marketplaceItems.rawValue).document(cleanItemId)
+        let snap = try await itemRef.getDocument()
+        guard snap.exists else {
+            throw NSError(
+                domain: "CommunityRepository",
+                code: 9037,
+                userInfo: [NSLocalizedDescriptionKey: "Listing not found or already removed."]
+            )
+        }
+        let data = snap.data() ?? [:]
+        let sellerId = (data["sellerId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !sellerId.isEmpty, sellerId == user.uid else {
+            throw NSError(
+                domain: "CommunityRepository",
+                code: 9038,
+                userInfo: [NSLocalizedDescriptionKey: "Only the seller can edit this listing."]
+            )
+        }
+        let isDeleted = (data["isDeleted"] as? Bool) ?? false
+        if isDeleted {
+            throw NSError(
+                domain: "CommunityRepository",
+                code: 9039,
+                userInfo: [NSLocalizedDescriptionKey: "This listing was removed."]
+            )
+        }
+
         var mergedImageUrls = existingImageUrls
         for image in newImages where image.type == .image {
             let uploaded = try await uploadGenericAttachment(
@@ -430,19 +488,18 @@ final class CommunityRepository {
             mergedImageUrls.append(uploaded)
         }
 
-        try await db.collection(FirestoreCollection.marketplaceItems.rawValue)
-            .document(cleanItemId)
-            .updateData([
-                "title": title.trimmingCharacters(in: .whitespacesAndNewlines),
-                "description": description.trimmingCharacters(in: .whitespacesAndNewlines),
-                "category": category.trimmingCharacters(in: .whitespacesAndNewlines),
-                "price": price,
-                "sellerPhone": sellerPhone.trimmingCharacters(in: .whitespacesAndNewlines),
-                "locationName": locationName.trimmingCharacters(in: .whitespacesAndNewlines),
-                "latitude": latitude,
-                "longitude": longitude,
-                "imageUrls": mergedImageUrls
-            ])
+        try await itemRef.updateData([
+            "title": title.trimmingCharacters(in: .whitespacesAndNewlines),
+            "description": description.trimmingCharacters(in: .whitespacesAndNewlines),
+            "category": category.trimmingCharacters(in: .whitespacesAndNewlines),
+            "price": price,
+            "sellerPhone": sellerPhone.trimmingCharacters(in: .whitespacesAndNewlines),
+            "locationName": locationName.trimmingCharacters(in: .whitespacesAndNewlines),
+            "latitude": latitude,
+            "longitude": longitude,
+            "imageUrls": mergedImageUrls,
+            "updatedAt": FieldValue.serverTimestamp()
+        ])
     }
 
     func deleteMarketplaceItem(itemId: String) async throws {
@@ -455,9 +512,37 @@ final class CommunityRepository {
             )
         }
 
-        try await db.collection(FirestoreCollection.marketplaceItems.rawValue)
-            .document(cleanItemId)
-            .delete()
+        guard let currentUid = Auth.auth().currentUser?.uid.trimmingCharacters(in: .whitespacesAndNewlines),
+              !currentUid.isEmpty else {
+            throw NSError(
+                domain: "CommunityRepository",
+                code: 9040,
+                userInfo: [NSLocalizedDescriptionKey: "Please log in."]
+            )
+        }
+
+        let itemRef = db.collection(FirestoreCollection.marketplaceItems.rawValue).document(cleanItemId)
+        let snap = try await itemRef.getDocument()
+        guard snap.exists else { return }
+        let data = snap.data() ?? [:]
+        let sellerId = (data["sellerId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !sellerId.isEmpty, sellerId == currentUid else {
+            throw NSError(
+                domain: "CommunityRepository",
+                code: 9041,
+                userInfo: [NSLocalizedDescriptionKey: "Only the seller can delete this listing."]
+            )
+        }
+
+        // Soft delete so clients with cached ids can gracefully filter it out.
+        try await itemRef.setData(
+            [
+                "isDeleted": true,
+                "status": "DELETED",
+                "deletedAt": FieldValue.serverTimestamp()
+            ],
+            merge: true
+        )
     }
 
     func submitMarketplacePurchaseRequest(buyerUid: String, item: MarketplaceItemRecord) async throws {
@@ -487,16 +572,85 @@ final class CommunityRepository {
             )
         }
 
-        try await db.collection(FirestoreCollection.purchaseRequests.rawValue)
-            .document()
-            .setData([
-                "buyerId": cleanBuyer,
-                "sellerId": sellerId,
-                "itemId": itemId,
-                "price": price,
-                "status": "pending",
-                "createdAt": FieldValue.serverTimestamp()
-            ])
+        let itemRef = db.collection(FirestoreCollection.marketplaceItems.rawValue).document(itemId)
+        let purchaseRef = db.collection(FirestoreCollection.purchaseRequests.rawValue).document()
+
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            db.runTransaction({ transaction, errorPointer in
+                do {
+                    let itemSnap = try transaction.getDocument(itemRef)
+                    guard itemSnap.exists else {
+                        throw NSError(
+                            domain: "CommunityRepository",
+                            code: 9042,
+                            userInfo: [NSLocalizedDescriptionKey: "Listing not found."]
+                        )
+                    }
+
+                    let data = itemSnap.data() ?? [:]
+                    let isDeleted = (data["isDeleted"] as? Bool) ?? false
+                    if isDeleted {
+                        throw NSError(
+                            domain: "CommunityRepository",
+                            code: 9043,
+                            userInfo: [NSLocalizedDescriptionKey: "This listing was removed."]
+                        )
+                    }
+
+                    let liveSellerId = (data["sellerId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if liveSellerId.isEmpty || liveSellerId == cleanBuyer {
+                        throw NSError(
+                            domain: "CommunityRepository",
+                            code: 9044,
+                            userInfo: [NSLocalizedDescriptionKey: "You cannot buy this item."]
+                        )
+                    }
+
+                    let status = (data["status"] as? String)?.uppercased() ?? "AVAILABLE"
+                    guard status == "AVAILABLE" || status == "ACTIVE" || status == "OPEN" else {
+                        throw NSError(
+                            domain: "CommunityRepository",
+                            code: 9045,
+                            userInfo: [NSLocalizedDescriptionKey: "This item is not available right now."]
+                        )
+                    }
+
+                    // Reserve item to avoid multi-buyer races.
+                    transaction.updateData(
+                        [
+                            "status": "RESERVED",
+                            "reservedBy": cleanBuyer,
+                            "reservedAt": FieldValue.serverTimestamp()
+                        ],
+                        forDocument: itemRef
+                    )
+
+                    transaction.setData(
+                        [
+                            "buyerId": cleanBuyer,
+                            "sellerId": liveSellerId,
+                            "itemId": itemId,
+                            "price": price,
+                            "status": "pending",
+                            "createdAt": FieldValue.serverTimestamp()
+                        ],
+                        forDocument: purchaseRef,
+                        merge: true
+                    )
+
+                    return nil
+                } catch let err as NSError {
+                    errorPointer?.pointee = err
+                    return nil
+                }
+            }, completion: { _, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume(returning: ())
+                }
+            })
+        }
     }
 
     func sendMarketplaceChatInvitation(
@@ -539,8 +693,7 @@ final class CommunityRepository {
         description: String,
         targetUrl: String,
         ownerPhone: String,
-        media: [CommunityAttachmentDraft],
-        adCost: Double = 5.0
+        media: [CommunityAttachmentDraft]
     ) async throws {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -584,7 +737,7 @@ final class CommunityRepository {
             }
         }
 
-        let adData: [String: Any] = [
+        let payload: [String: Any] = [
             "title": cleanTitle,
             "description": cleanDescription,
             "targetUrl": cleanTargetUrl,
@@ -592,19 +745,10 @@ final class CommunityRepository {
             "mediaUrls": imageUrls,
             "media": mediaPayload,
             "sponsor": sponsorName,
-            "ownerId": user.uid,
-            "timestamp": FieldValue.serverTimestamp()
+            "ownerId": user.uid
         ]
 
-        let historyData: [String: Any] = [
-            "title": "Posted Ad: \(cleanTitle)",
-            "amount": adCost,
-            "type": "DEBIT",
-            "status": "COMPLETED",
-            "timestamp": FieldValue.serverTimestamp()
-        ]
-
-        try await runAdvertisementPostingTransaction(userUid: user.uid, adData: adData, historyData: historyData, adCost: adCost)
+        try await postSponsoredAd(payload: payload)
     }
 
     func updateAdvertisement(
@@ -622,6 +766,31 @@ final class CommunityRepository {
                 domain: "CommunityRepository",
                 code: 9010,
                 userInfo: [NSLocalizedDescriptionKey: "Advertisement ID is missing."]
+            )
+        }
+        let adRef = db.collection(FirestoreCollection.advertisements.rawValue).document(cleanAdId)
+        let snap = try await adRef.getDocument()
+        guard snap.exists else {
+            throw NSError(
+                domain: "CommunityRepository",
+                code: 9046,
+                userInfo: [NSLocalizedDescriptionKey: "Advertisement not found or already removed."]
+            )
+        }
+        let data = snap.data() ?? [:]
+        let ownerId = (data["ownerId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !ownerId.isEmpty, ownerId == user.uid else {
+            throw NSError(
+                domain: "CommunityRepository",
+                code: 9047,
+                userInfo: [NSLocalizedDescriptionKey: "Only the advertiser can edit this ad."]
+            )
+        }
+        if (data["isDeleted"] as? Bool) == true {
+            throw NSError(
+                domain: "CommunityRepository",
+                code: 9048,
+                userInfo: [NSLocalizedDescriptionKey: "This ad was removed."]
             )
         }
 
@@ -654,9 +823,8 @@ final class CommunityRepository {
             updates["media"] = mediaPayload
         }
 
-        try await db.collection(FirestoreCollection.advertisements.rawValue)
-            .document(cleanAdId)
-            .updateData(updates)
+        updates["updatedAt"] = FieldValue.serverTimestamp()
+        try await adRef.updateData(updates)
     }
 
     func deleteAdvertisement(adId: String) async throws {
@@ -669,9 +837,37 @@ final class CommunityRepository {
             )
         }
 
-        try await db.collection(FirestoreCollection.advertisements.rawValue)
-            .document(cleanAdId)
-            .delete()
+        guard let currentUid = Auth.auth().currentUser?.uid.trimmingCharacters(in: .whitespacesAndNewlines),
+              !currentUid.isEmpty else {
+            throw NSError(
+                domain: "CommunityRepository",
+                code: 9049,
+                userInfo: [NSLocalizedDescriptionKey: "You must be logged in."]
+            )
+        }
+
+        let adRef = db.collection(FirestoreCollection.advertisements.rawValue).document(cleanAdId)
+        let snap = try await adRef.getDocument()
+        guard snap.exists else { return }
+        let data = snap.data() ?? [:]
+        let ownerId = (data["ownerId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !ownerId.isEmpty, ownerId == currentUid else {
+            throw NSError(
+                domain: "CommunityRepository",
+                code: 9050,
+                userInfo: [NSLocalizedDescriptionKey: "Only the advertiser can delete this ad."]
+            )
+        }
+
+        // Soft delete for safety and consistent feed filtering.
+        try await adRef.setData(
+            [
+                "isDeleted": true,
+                "status": "DELETED",
+                "deletedAt": FieldValue.serverTimestamp()
+            ],
+            merge: true
+        )
     }
 
     func fetchGarageSales(limit: Int = 120) async throws -> [GarageSaleRecord] {
@@ -772,6 +968,13 @@ final class CommunityRepository {
                 userInfo: [NSLocalizedDescriptionKey: "Seller information is missing."]
             )
         }
+        guard cleanBuyerUid != cleanSellerUid else {
+            throw NSError(
+                domain: "CommunityRepository",
+                code: 9051,
+                userInfo: [NSLocalizedDescriptionKey: "You cannot pay yourself."]
+            )
+        }
         guard !cleanGarageSaleId.isEmpty else {
             throw NSError(
                 domain: "CommunityRepository",
@@ -784,6 +987,33 @@ final class CommunityRepository {
                 domain: "CommunityRepository",
                 code: 9015,
                 userInfo: [NSLocalizedDescriptionKey: "Enter a valid amount."]
+            )
+        }
+
+        // Validate the sale exists and is owned by the expected seller before recording a payment request.
+        let saleRef = db.collection(FirestoreCollection.garageSales.rawValue).document(cleanGarageSaleId)
+        let saleSnap = try await saleRef.getDocument()
+        guard saleSnap.exists else {
+            throw NSError(
+                domain: "CommunityRepository",
+                code: 9052,
+                userInfo: [NSLocalizedDescriptionKey: "Garage sale not found."]
+            )
+        }
+        let saleData = saleSnap.data() ?? [:]
+        let ownerId = (saleData["ownerId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !ownerId.isEmpty, ownerId == cleanSellerUid else {
+            throw NSError(
+                domain: "CommunityRepository",
+                code: 9053,
+                userInfo: [NSLocalizedDescriptionKey: "Seller mismatch for this garage sale."]
+            )
+        }
+        if (saleData["isDeleted"] as? Bool) == true {
+            throw NSError(
+                domain: "CommunityRepository",
+                code: 9054,
+                userInfo: [NSLocalizedDescriptionKey: "This garage sale is no longer available."]
             )
         }
 
@@ -842,59 +1072,21 @@ final class CommunityRepository {
         return "Chat invitation sent!"
     }
 
-    private func runAdvertisementPostingTransaction(
-        userUid: String,
-        adData: [String: Any],
-        historyData: [String: Any],
-        adCost: Double
-    ) async throws {
-        let userRef = db.collection(FirestoreCollection.users.rawValue).document(userUid)
-
-        try await withCheckedThrowingContinuation { continuation in
-            db.runTransaction({ transaction, errorPointer -> Any? in
-                do {
-                    let userSnapshot = try transaction.getDocument(userRef)
-                    guard let userData = userSnapshot.data() else {
-                        throw NSError(
-                            domain: "CommunityRepository",
-                            code: 9006,
-                            userInfo: [NSLocalizedDescriptionKey: "User profile not found."]
-                        )
-                    }
-                    guard let wallet = userData["wallet"] as? [String: Any] else {
-                        throw NSError(
-                            domain: "CommunityRepository",
-                            code: 9007,
-                            userInfo: [NSLocalizedDescriptionKey: "Wallet not initialized."]
-                        )
-                    }
-
-                    let currentBalance = (wallet["balance"] as? NSNumber)?.doubleValue ?? 0
-                    if currentBalance < adCost {
-                        throw NSError(
-                            domain: "CommunityRepository",
-                            code: 9008,
-                            userInfo: [NSLocalizedDescriptionKey: "Insufficient funds. Posting an ad costs \(adCost)."]
-                        )
-                    }
-
-                    let adRef = self.db.collection(FirestoreCollection.advertisements.rawValue).document()
-                    let historyRef = userRef.collection(FirestoreSubcollection.transactions.rawValue).document()
-
-                    transaction.updateData(["wallet.balance": currentBalance - adCost], forDocument: userRef)
-                    transaction.setData(adData, forDocument: adRef)
-                    transaction.setData(historyData, forDocument: historyRef)
-                } catch {
-                    errorPointer?.pointee = error as NSError
-                }
-                return nil
-            }) { _, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume(returning: ())
-                }
+    private func postSponsoredAd(payload: [String: Any]) async throws {
+        let response = try await FunctionsService.shared.callMap(function: .postSponsoredAd, data: payload)
+        if let success = response["success"] as? Bool, !success {
+            let message = (response["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let safeMessage: String
+            if let message, !message.isEmpty {
+                safeMessage = message
+            } else {
+                safeMessage = "Failed to post sponsored ad."
             }
+            throw NSError(
+                domain: "CommunityRepository",
+                code: 9028,
+                userInfo: [NSLocalizedDescriptionKey: safeMessage]
+            )
         }
     }
 
@@ -933,17 +1125,17 @@ final class CommunityRepository {
         let metadata = StorageMetadata()
         metadata.contentType = attachment.contentType
 
-        _ = try await withCheckedThrowingContinuation { continuation in
-            ref.putData(attachment.data, metadata: metadata) { result, error in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            ref.putData(attachment.data, metadata: metadata) { _, error in
                 if let error {
                     continuation.resume(throwing: error)
                 } else {
-                    continuation.resume(returning: result)
+                    continuation.resume(returning: ())
                 }
             }
         }
 
-        let url = try await withCheckedThrowingContinuation { continuation in
+        let url: URL = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
             ref.downloadURL { url, error in
                 if let error {
                     continuation.resume(throwing: error)
@@ -987,5 +1179,29 @@ final class CommunityRepository {
             return false
         }
         return true
+    }
+
+    private func isPermissionDenied(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        let text = nsError.localizedDescription.lowercased()
+        return text.contains("permission_denied")
+            || text.contains("insufficient permissions")
+            || text.contains("missing or insufficient permissions")
+    }
+
+    private func dedupeMindLoomPosts(_ posts: [MindLoomPostRecord]) -> [MindLoomPostRecord] {
+        var seen = Set<String>()
+        var output: [MindLoomPostRecord] = []
+        output.reserveCapacity(posts.count)
+
+        for post in posts {
+            let authorId = (post.authorId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let postId = (post.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = "\(authorId)#\(postId)"
+            if seen.contains(key) { continue }
+            seen.insert(key)
+            output.append(post)
+        }
+        return output
     }
 }

@@ -13,6 +13,15 @@ final class MindLoomProfileViewModel: ObservableObject {
 
     private let repository = CommunityRepository()
 
+    var mediaThreadPosts: [MindLoomPostRecord] {
+        posts.filter { post in
+            let mediaType = (post.mediaType ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let mediaUrl = (post.mediaUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !mediaUrl.isEmpty else { return false }
+            return mediaType == "IMAGE" || mediaType == "VIDEO" || mediaType == "DOCUMENT"
+        }
+    }
+
     func refresh(authorId: String, currentUserId: String) async {
         guard !authorId.isEmpty else { return }
         isLoading = true
@@ -20,16 +29,36 @@ final class MindLoomProfileViewModel: ObservableObject {
         statusMessage = nil
         defer { isLoading = false }
 
-        do {
-            async let summaryTask = repository.fetchMindLoomProfile(authorId: authorId)
-            async let postsTask = repository.fetchMindLoomPosts(authorId: authorId)
-            async let followingTask = repository.isFollowing(currentUid: currentUserId, targetUid: authorId)
+        var refreshedSummary: MindLoomProfileSummary?
+        var refreshedPosts: [MindLoomPostRecord] = []
+        var refreshedIsFollowing = false
+        var encounteredErrors: [String] = []
 
-            summary = try await summaryTask
-            posts = try await postsTask
-            isFollowing = try await followingTask
+        do {
+            refreshedSummary = try await repository.fetchMindLoomProfile(authorId: authorId)
         } catch {
-            errorMessage = AppErrorMapper.message(from: error)
+            encounteredErrors.append("Profile: \(AppErrorMapper.message(from: error))")
+        }
+
+        do {
+            refreshedPosts = try await repository.fetchMindLoomPosts(authorId: authorId)
+        } catch {
+            encounteredErrors.append("Posts: \(AppErrorMapper.message(from: error))")
+        }
+
+        do {
+            refreshedIsFollowing = try await repository.isFollowing(currentUid: currentUserId, targetUid: authorId)
+        } catch {
+            refreshedIsFollowing = false
+            encounteredErrors.append("Follow status: \(AppErrorMapper.message(from: error))")
+        }
+
+        summary = refreshedSummary
+        posts = refreshedPosts
+        isFollowing = refreshedIsFollowing
+
+        if !encounteredErrors.isEmpty {
+            errorMessage = encounteredErrors.joined(separator: "\n")
         }
     }
 
@@ -70,4 +99,3 @@ final class MindLoomProfileViewModel: ObservableObject {
         }
     }
 }
-

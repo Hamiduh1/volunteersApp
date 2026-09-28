@@ -1,6 +1,5 @@
 package com.example.volunteersApp.wallet
 
-import android.icu.text.RelativeDateTimeFormatter
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -11,7 +10,6 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
-import com.google.firebase.firestore.ServerTimestamp
 import com.google.firebase.firestore.firestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -33,6 +31,71 @@ enum class DestinationType {
     BANK
 }
 
+data class TransferSupportContext(
+    val userId: String,
+    val timestamp: Date = Date(),
+    val payoutRequestId: String? = null,
+    /** Present when Afriex fails during beneficiary pre-check (no payout_requests doc yet). */
+    val beneficiaryVerificationId: String? = null,
+    val backendReason: String? = null
+)
+
+private class BeneficiaryVerificationRejected(
+    val backendReason: String,
+    val beneficiaryVerificationId: String?
+) : Exception(backendReason)
+
+data class LiveTransferQuote(
+    val sourceAmount: Double,
+    val sourceCurrency: String,
+    val targetAmount: Double,
+    val targetCurrency: String,
+    val rate: Double,
+    val fetchedAtMs: Long
+) {
+    fun asPayload(): Map<String, Any> = mapOf(
+        "sourceAmount" to sourceAmount,
+        "sourceCurrency" to sourceCurrency,
+        "targetAmount" to targetAmount,
+        "targetCurrency" to targetCurrency,
+        "recipientAmount" to targetAmount,
+        "rate" to rate,
+        "fetchedAtMs" to fetchedAtMs
+    )
+}
+
+data class TransactUiState(
+    val currentBalance: Double = 0.0,
+    val currentCurrency: String = "USD",
+    val senderCountry: String = "United States",
+    val paymentMethods: List<PaymentMethod> = emptyList(),
+    val selectedPaymentMethod: PaymentMethod? = null,
+    val selectedDestinationType: DestinationType = DestinationType.WALLET,
+    val selectedRecipientMethod: PaymentMethod? = null,
+    val recipientMethods: List<PaymentMethod> = emptyList(),
+    val recipientHasPayoutAccount: Boolean = false,
+    val supportedCountries: List<String> = emptyList(),
+    val availableNetworks: List<String> = emptyList(),
+    val selectedNetwork: String = "",
+    val conversionSourceCurrency: String = "USD",
+    val targetCurrency: String = "USD",
+    val conversionRate: Double? = null,
+    val isRateLoading: Boolean = false,
+    val quoteRequestKey: String? = null,
+    val quoteError: String? = null,
+    val transferQuote: LiveTransferQuote? = null,
+    val searchResults: List<User> = emptyList(),
+    val beneficiaries: List<Beneficiary> = emptyList(),
+    val filteredBeneficiaries: List<Beneficiary> = emptyList(),
+    val recentTransactions: List<Transaction> = emptyList(),
+    val pendingDeposits: List<Map<String, Any>> = emptyList(),
+    val recipientCountry: String? = null,
+    val isFirebaseReady: Boolean = false,
+    val isProcessing: Boolean = false,
+    val error: String? = null,
+    val transferSupportContext: TransferSupportContext? = null
+)
+
 class TransactViewModel : ViewModel() {
     private val db = Firebase.firestore
     private val auth: FirebaseAuth = Firebase.auth // Use FirebaseAuth type
@@ -49,6 +112,7 @@ class TransactViewModel : ViewModel() {
     private var recipientMethodsListener: ListenerRegistration? = null
     private var recipientAccountListener: ListenerRegistration? = null
     private var rateJob: Job? = null
+    private var rateRequestSerial = 0
 
 
     // --- EXPANDED: Africa Gateway Data ---
@@ -100,6 +164,7 @@ class TransactViewModel : ViewModel() {
     private fun cleanupListeners() {
         rateJob?.cancel()
         rateJob = null
+        rateRequestSerial++
         balanceListener?.remove()
         methodsListener?.remove()
         beneficiariesListener?.remove()
@@ -131,6 +196,73 @@ class TransactViewModel : ViewModel() {
         }
     }
 
+    private fun isLikelyAfriexProviderBlock(message: String?): Boolean {
+        val reason = message?.lowercase()?.trim().orEmpty()
+        if (reason.isBlank()) return false
+        return reason.contains("afriex") ||
+            reason.contains("invalid_business_api_request") ||
+            reason.contains("business api request") ||
+            reason.contains("active-conf") ||
+            (reason.contains("provider") && reason.contains("payout")) ||
+            (reason.contains("payout") && reason.contains("not enabled")) ||
+            (reason.contains("payout") && reason.contains("not supported")) ||
+            (reason.contains("country") && reason.contains("not supported")) ||
+            (reason.contains("corridor") && reason.contains("not enabled")) ||
+            (reason.contains("corridor") && reason.contains("not supported"))
+    }
+
+    private fun extractPayoutRequestId(message: String?): String? {
+        val raw = message?.trim().orEmpty()
+        if (raw.isBlank()) return null
+        val match = Regex(
+            """payout(?:\s*request)?\s*id[:=\s]+([A-Za-z0-9_-]+)""",
+            RegexOption.IGNORE_CASE
+        ).find(raw)
+        return match?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    fun clearTransferSupportContext() {
+        _uiState.update { it.copy(transferSupportContext = null) }
+    }
+
+    fun afriexProviderBlockMessage(context: TransferSupportContext?): String {
+        val reason = context?.backendReason?.trim().orEmpty()
+        return if (reason.isNotBlank()) {
+            "Afriex payout blocked: $reason"
+        } else {
+            "Afriex payout blocked for this transfer. Use the details below and contact support if it persists."
+        }
+    }
+
+    fun afriexApiApprovalGuidance(context: TransferSupportContext?): String? {
+        val reason = context?.backendReason?.lowercase()?.trim().orEmpty()
+        if (reason.isBlank()) return null
+        val looksLikeAfriexApiAccessBanner =
+            reason.contains("api access is not approved") ||
+                (reason.contains("complete api approval") && reason.contains("afriex"))
+        val looksLikeBusinessApiRejection =
+            looksLikeAfriexApiAccessBanner ||
+                reason.contains("invalid_business_api_request") ||
+                reason.contains("invalid business api request") ||
+                reason.contains("invalid business api") ||
+                reason.contains("this is an afriex business api rejection")
+        if (looksLikeBusinessApiRejection) {
+            val preface = if (!context?.beneficiaryVerificationId.isNullOrBlank()) {
+                "This failed during beneficiary pre-check (before a payout was queued). "
+            } else {
+                ""
+            }
+            return preface + "Afriex returned a Business API error from the server. That often mismatches what account managers see (e.g. wrong live API key/base URL, or which API product is enabled). Share the full server message—including any HTTP method/path/status suffix—with Afriex support."
+        }
+        val looksLikeDashboardOnboarding =
+            reason.contains("aoi") ||
+                reason.contains("afriex dashboard") ||
+                (reason.contains("pending") && reason.contains("approval") && reason.contains("afriex")) ||
+                (reason.contains("not approved") && reason.contains("afriex") && !looksLikeAfriexApiAccessBanner)
+        if (!looksLikeDashboardOnboarding) return null
+        return "Afriex may still require API onboarding in the business dashboard for your account. An org admin should check the Afriex business dashboard for any pending API or compliance steps and confirm production credentials are configured in the backend."
+    }
+
     fun setDestinationType(type: DestinationType) {
         _uiState.update {
             val isEligible = when (type) {
@@ -141,13 +273,14 @@ class TransactViewModel : ViewModel() {
             val resolvedType = if (isEligible) type else DestinationType.WALLET
             it.copy(
                 selectedDestinationType = resolvedType,
-                selectedRecipientMethod = if (resolvedType == DestinationType.WALLET) null else it.selectedRecipientMethod
+                selectedRecipientMethod = if (resolvedType == DestinationType.WALLET) null else it.selectedRecipientMethod,
+                transferSupportContext = null
             )
         }
     }
 
     fun selectRecipientMethod(method: PaymentMethod?) {
-        _uiState.update { it.copy(selectedRecipientMethod = method) }
+        _uiState.update { it.copy(selectedRecipientMethod = method, transferSupportContext = null) }
     }
 
     fun loadRecipientMethods(recipientId: String) {
@@ -326,9 +459,13 @@ class TransactViewModel : ViewModel() {
                 val list = snapshot?.documents?.mapNotNull { doc ->
                     when (doc.getString("type")) {
                         "BANK" -> doc.toObject(PaymentMethod.BankAccount::class.java)
+                            ?.copy(id = doc.id)
                         "MOBILE_MONEY" -> doc.toObject(PaymentMethod.MobileMoney::class.java)
+                            ?.copy(id = doc.id)
                         "CARD" -> doc.toObject(PaymentMethod.CreditCard::class.java)
+                            ?.copy(id = doc.id)
                         else -> doc.toObject(PaymentMethod.Unknown::class.java)
+                            ?.copy(id = doc.id)
                     }
                 } ?: emptyList()
                 _uiState.update { state ->
@@ -345,7 +482,7 @@ class TransactViewModel : ViewModel() {
         val recipientWallet = user.wallet
         val targetCurrency = normalizeCurrencyCode(recipientWallet?.get("currency") as? String)
         fetchRealExchangeRate(targetCurrency)
-        _uiState.update { it.copy(recipientCountry = null) }
+        _uiState.update { it.copy(recipientCountry = null, transferSupportContext = null) }
         viewModelScope.launch {
             try {
                 val snapshot = db.collection("users").document(user.uid).get().await()
@@ -362,29 +499,256 @@ class TransactViewModel : ViewModel() {
 
     fun onBeneficiarySelected(beneficiary: Beneficiary) {
         Log.d("TransactVM", "👤 Beneficiary Selected: ${beneficiary.name}, country=${beneficiary.country}, network=${beneficiary.network}")
-        
-        val targetCurrency = normalizeCurrencyCode(countryCurrency(beneficiary.country))
+        val targetCurrency = targetCurrencyForRecipient(beneficiary)
         Log.d("TransactVM", "💱 Target currency resolved: $targetCurrency")
-        
-        fetchRealExchangeRate(targetCurrency)
+
+        // A beneficiary needs a corridor quote after an amount is entered. Do
+        // not reuse the generic app-user FX endpoint for a payout route.
+        rateJob?.cancel()
+        rateRequestSerial += 1
         _uiState.update {
             it.copy(
                 selectedNetwork = beneficiary.network,
-                recipientCountry = beneficiary.country
+                recipientCountry = beneficiary.country,
+                conversionRate = null,
+                conversionSourceCurrency = normalizeCurrencyCode(it.currentCurrency),
+                targetCurrency = targetCurrency,
+                isRateLoading = false,
+                quoteRequestKey = null,
+                quoteError = null,
+                transferQuote = null,
+                transferSupportContext = null
             )
         }
-        
         Log.d("TransactVM", "✅ Beneficiary selection completed")
+    }
+
+    private fun targetCurrencyForRecipient(recipient: Any?): String {
+        return when (recipient) {
+            is Beneficiary -> normalizeCurrencyCode(countryCurrency(recipient.country))
+            is User -> normalizeCurrencyCode(recipient.wallet?.get("currency") as? String)
+            else -> normalizeCurrencyCode(_uiState.value.currentCurrency)
+        }
+    }
+
+    fun hasLiveConversionForRecipient(recipient: Any?, amount: Double): Boolean {
+        if (recipient !is Beneficiary || amount <= 0) return true
+        val state = _uiState.value
+        val expectedSource = normalizeCurrencyCode(state.currentCurrency)
+        val currentSource = normalizeCurrencyCode(state.conversionSourceCurrency)
+        val expectedTarget = targetCurrencyForRecipient(recipient)
+        val currentTarget = normalizeCurrencyCode(state.targetCurrency)
+        val quote = state.transferQuote ?: return false
+        return !state.isRateLoading &&
+            state.conversionRate != null &&
+            currentSource == expectedSource &&
+            currentTarget == expectedTarget &&
+            quote.sourceCurrency == expectedSource &&
+            quote.targetCurrency == expectedTarget &&
+            kotlin.math.abs(quote.sourceAmount - amount) <= 0.03 &&
+            quote.rate > 0 &&
+            quote.targetAmount > 0 &&
+            quote.fetchedAtMs > 0 &&
+            state.quoteRequestKey == mobileMoneyQuoteRequestKey(recipient, amount, expectedSource, expectedTarget)
+    }
+
+    fun liveConversionStatusMessage(recipient: Any?, amount: Double): String? {
+        if (recipient !is Beneficiary || amount <= 0 || hasLiveConversionForRecipient(recipient, amount)) {
+            return null
+        }
+        val state = _uiState.value
+        val requestKey = mobileMoneyQuoteRequestKey(
+            recipient,
+            amount,
+            normalizeCurrencyCode(state.currentCurrency),
+            targetCurrencyForRecipient(recipient)
+        )
+        if (state.quoteRequestKey == requestKey && !state.quoteError.isNullOrBlank()) {
+            return state.quoteError
+        }
+        return if (_uiState.value.isRateLoading) {
+            "Fetching live conversion rate..."
+        } else {
+            "Live conversion rate is required before sending to mobile money."
+        }
+    }
+
+    fun ensureLiveConversionForRecipient(recipient: Any?, amount: Double) {
+        if (recipient !is Beneficiary || amount <= 0) return
+        val state = _uiState.value
+        val expectedSource = normalizeCurrencyCode(state.currentCurrency)
+        val currentSource = normalizeCurrencyCode(state.conversionSourceCurrency)
+        val expectedTarget = targetCurrencyForRecipient(recipient)
+        val currentTarget = normalizeCurrencyCode(state.targetCurrency)
+        val needsSourceRefresh = currentSource != expectedSource
+        val needsTargetRefresh = currentTarget != expectedTarget
+        val needsMissingRateRefresh = (state.conversionRate == null || state.transferQuote == null) && !state.isRateLoading
+        val quoteRequestKey = mobileMoneyQuoteRequestKey(recipient, amount, expectedSource, expectedTarget)
+        val alreadyAttempted = state.quoteRequestKey == quoteRequestKey
+        if ((needsSourceRefresh || needsTargetRefresh || needsMissingRateRefresh) && !alreadyAttempted) {
+            fetchMobileMoneyTransferQuote(recipient, amount)
+        }
+    }
+
+    fun refreshLiveConversionForRecipient(recipient: Any?, amount: Double) {
+        if (recipient !is Beneficiary || amount <= 0) return
+        rateJob?.cancel()
+        rateRequestSerial += 1
+        _uiState.update {
+            it.copy(
+                conversionRate = null,
+                isRateLoading = false,
+                quoteRequestKey = null,
+                quoteError = null,
+                transferQuote = null
+            )
+        }
+        ensureLiveConversionForRecipient(recipient, amount)
+    }
+
+    private fun mobileMoneyQuoteRequestKey(
+        beneficiary: Beneficiary,
+        amount: Double,
+        sourceCurrency: String,
+        targetCurrency: String
+    ): String {
+        val fundingSource = when (_uiState.value.selectedPaymentMethod) {
+            is PaymentMethod.MobileMoney -> "EXTERNAL_MOBILE_MONEY"
+            is PaymentMethod.BankAccount -> "EXTERNAL_BANK"
+            is PaymentMethod.CreditCard -> "EXTERNAL_CARD"
+            null -> "MOBILE_MONEY"
+        }
+        return listOf(
+            beneficiary.id.trim(),
+            beneficiary.country.trim().uppercase(),
+            beneficiary.network.trim().uppercase(),
+            sourceCurrency,
+            targetCurrency,
+            "%.2f".format(java.util.Locale.US, amount),
+            fundingSource
+        ).joinToString("|")
+    }
+
+    private fun fetchMobileMoneyTransferQuote(beneficiary: Beneficiary, amount: Double) {
+        val sourceCurrency = normalizeCurrencyCode(_uiState.value.currentCurrency)
+        val targetCurrency = targetCurrencyForRecipient(beneficiary)
+        val requestKey = mobileMoneyQuoteRequestKey(beneficiary, amount, sourceCurrency, targetCurrency)
+        val fundingSourceType = when (_uiState.value.selectedPaymentMethod) {
+            is PaymentMethod.MobileMoney -> "EXTERNAL_MOBILE_MONEY"
+            is PaymentMethod.BankAccount -> "EXTERNAL_BANK"
+            is PaymentMethod.CreditCard -> "EXTERNAL_CARD"
+            null -> "MOBILE_MONEY"
+        }
+        rateJob?.cancel()
+        val requestSerial = ++rateRequestSerial
+
+        _uiState.update {
+            it.copy(
+                conversionRate = null,
+                conversionSourceCurrency = sourceCurrency,
+                targetCurrency = targetCurrency,
+                isRateLoading = true,
+                quoteRequestKey = requestKey,
+                quoteError = null,
+                transferQuote = null
+            )
+        }
+
+        rateJob = viewModelScope.launch {
+            try {
+                if (!ensureFirebaseReady()) {
+                    if (requestSerial != rateRequestSerial) return@launch
+                    _uiState.update {
+                        it.copy(isRateLoading = false, quoteError = "Authentication is still syncing. Please try again in a moment.")
+                    }
+                    return@launch
+                }
+
+                val resultMap = FunctionsClient.callMap(
+                    "getWalletTransferQuote",
+                    hashMapOf(
+                        "amount" to amount,
+                        "fromCurrency" to sourceCurrency,
+                        "toCurrency" to targetCurrency,
+                        "destinationCountry" to beneficiary.country.trim(),
+                        "destinationRoute" to "MOBILE_MONEY",
+                        "providerChannel" to "MOBILE_MONEY",
+                        "fundingSourceType" to fundingSourceType
+                    )
+                )
+                val appRate = (resultMap?.get("rate") as? Number)?.toDouble() ?: 0.0
+                val quoteSourceAmount = (resultMap?.get("sourceAmount") as? Number)?.toDouble() ?: amount
+                val quoteTargetAmount = (resultMap?.get("recipientAmount") as? Number)?.toDouble() ?: 0.0
+                val quoteSourceCurrency = normalizeCurrencyCode(resultMap?.get("sourceCurrency") as? String ?: sourceCurrency)
+                val quoteTargetCurrency = normalizeCurrencyCode(resultMap?.get("targetCurrency") as? String ?: targetCurrency)
+                val fetchedAtMs = (resultMap?.get("fetchedAtMs") as? Number)?.toLong() ?: 0L
+                if (requestSerial != rateRequestSerial) return@launch
+                if (
+                    appRate <= 0 ||
+                    quoteTargetAmount <= 0 ||
+                    quoteSourceCurrency != sourceCurrency ||
+                    quoteTargetCurrency != targetCurrency ||
+                    kotlin.math.abs(quoteSourceAmount - amount) > 0.03 ||
+                    fetchedAtMs <= 0
+                ) {
+                    _uiState.update {
+                        it.copy(
+                            conversionRate = null,
+                            isRateLoading = false,
+                            quoteError = "Live transfer quote is incomplete. Refresh and try again.",
+                            transferQuote = null
+                        )
+                    }
+                    return@launch
+                }
+                _uiState.update {
+                    it.copy(
+                        conversionRate = appRate,
+                        conversionSourceCurrency = sourceCurrency,
+                        targetCurrency = targetCurrency,
+                        isRateLoading = false,
+                        quoteError = null,
+                        transferQuote = LiveTransferQuote(
+                            sourceAmount = quoteSourceAmount,
+                            sourceCurrency = quoteSourceCurrency,
+                            targetAmount = quoteTargetAmount,
+                            targetCurrency = quoteTargetCurrency,
+                            rate = appRate,
+                            fetchedAtMs = fetchedAtMs
+                        )
+                    )
+                }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (requestSerial != rateRequestSerial) return@launch
+                Log.e("TransactVM", "Mobile money transfer quote failed", error)
+                val message = error.message?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: "Live transfer quote is unavailable for this route. Refresh and try again."
+                _uiState.update {
+                    it.copy(
+                        conversionRate = null,
+                        conversionSourceCurrency = sourceCurrency,
+                        targetCurrency = targetCurrency,
+                        isRateLoading = false,
+                        quoteError = message,
+                        transferQuote = null
+                    )
+                }
+            }
+        }
     }
 
     fun fetchRealExchangeRate(targetCurrency: String) {
         val normalizedTargetCurrency = normalizeCurrencyCode(targetCurrency)
         val sourceCurrency = normalizeCurrencyCode(_uiState.value.currentCurrency)
+        rateJob?.cancel()
+        val requestSerial = ++rateRequestSerial
 
         if (sourceCurrency == normalizedTargetCurrency) {
             _uiState.update {
                 it.copy(
                     conversionRate = 1.0,
+                    conversionSourceCurrency = sourceCurrency,
                     targetCurrency = normalizedTargetCurrency,
                     isRateLoading = false
                 )
@@ -392,15 +756,23 @@ class TransactViewModel : ViewModel() {
             return
         }
 
-        _uiState.update { it.copy(isRateLoading = true, targetCurrency = normalizedTargetCurrency) }
+        _uiState.update {
+            it.copy(
+                conversionRate = null,
+                conversionSourceCurrency = sourceCurrency,
+                isRateLoading = true,
+                targetCurrency = normalizedTargetCurrency
+            )
+        }
 
-        rateJob?.cancel()
         rateJob = viewModelScope.launch {
             try {
                 if (!ensureFirebaseReady()) {
+                    if (requestSerial != rateRequestSerial) return@launch
                     _uiState.update {
                         it.copy(
                             conversionRate = null,
+                            conversionSourceCurrency = sourceCurrency,
                             targetCurrency = normalizedTargetCurrency,
                             isRateLoading = false
                         )
@@ -409,17 +781,19 @@ class TransactViewModel : ViewModel() {
                 }
 
                 val data = hashMapOf(
-                    "fromCurrency" to normalizeCurrencyCode(_uiState.value.currentCurrency),
+                    "fromCurrency" to sourceCurrency,
                     "toCurrency" to normalizedTargetCurrency
                 )
 
                 val resultMap = FunctionsClient.callMap("getSecureExchangeRate", data)
                 val appRate = (resultMap?.get("rate") as? Number)?.toDouble() ?: 0.0
 
+                if (requestSerial != rateRequestSerial) return@launch
                 if (appRate > 0) {
                     _uiState.update {
                         it.copy(
                             conversionRate = appRate,
+                            conversionSourceCurrency = sourceCurrency,
                             targetCurrency = normalizedTargetCurrency,
                             isRateLoading = false
                         )
@@ -428,6 +802,7 @@ class TransactViewModel : ViewModel() {
                     _uiState.update {
                         it.copy(
                             conversionRate = null,
+                            conversionSourceCurrency = sourceCurrency,
                             targetCurrency = normalizedTargetCurrency,
                             isRateLoading = false
                         )
@@ -435,10 +810,12 @@ class TransactViewModel : ViewModel() {
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                if (requestSerial != rateRequestSerial) return@launch
                 Log.e("TransactVM", "Rate fetch failed: ${e.message}", e)
                 _uiState.update {
                     it.copy(
                         conversionRate = null,
+                        conversionSourceCurrency = sourceCurrency,
                         targetCurrency = normalizedTargetCurrency,
                         isRateLoading = false
                     )
@@ -518,12 +895,22 @@ class TransactViewModel : ViewModel() {
 
     private suspend fun createBeneficiaryVerificationId(
         beneficiaryPayload: Map<String, Any>,
-        amount: Double
+        amount: Double? = null,
+        reuseSavedRecipientVerification: Boolean = false,
+        verificationPurpose: String? = null
     ): String {
-        val verificationPayload = mutableMapOf<String, Any>(
-            "recipientBeneficiary" to beneficiaryPayload,
-            "amount" to amount
-        )
+        val verificationPayload = mutableMapOf<String, Any>("recipientBeneficiary" to beneficiaryPayload)
+        if (amount != null && amount > 0.0) {
+            verificationPayload["amount"] = amount
+        }
+        if (reuseSavedRecipientVerification) {
+            // The backend rechecks ownership and the saved details fingerprint.
+            // It does not rerun Afriex route resolution for an unchanged recipient.
+            verificationPayload["reuseSavedRecipientVerification"] = true
+        }
+        verificationPurpose?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            verificationPayload["verificationPurpose"] = it
+        }
 
         val verificationResult = FunctionsClient.callMap(
             "createBeneficiaryVerification",
@@ -542,10 +929,94 @@ class TransactViewModel : ViewModel() {
                 } else {
                     "Beneficiary verification failed. Please review recipient details."
                 }
-            throw IllegalStateException(message)
+            throw BeneficiaryVerificationRejected(
+                backendReason = message,
+                beneficiaryVerificationId = verificationId?.trim()?.takeIf { it.isNotBlank() }
+            )
         }
 
         return verificationId
+    }
+
+    /**
+     * Mirrors iOS: a mobile money recipient is saved only after the provider
+     * verification is approved. The backend creates the Firestore record, so
+     * Android never writes an unverified beneficiary directly.
+     */
+    fun registerVerifiedMobileMoneyBeneficiary(
+        beneficiary: Beneficiary,
+        onComplete: (beneficiary: Beneficiary?, errorMessage: String?) -> Unit
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isProcessing = true, error = null) }
+            try {
+                if (!ensureFirebaseReady()) {
+                    onComplete(null, "Authentication is still syncing. Please try again in a moment.")
+                    return@launch
+                }
+
+                val userId = auth.currentUser?.uid
+                    ?: throw IllegalStateException("You must be logged in to save a recipient.")
+                val name = beneficiary.name.trim()
+                val country = beneficiary.country.trim()
+                val network = beneficiary.network.trim()
+                val phone = beneficiary.phone.trim()
+                if (name.isBlank() || country.isBlank() || network.isBlank() || phone.isBlank()) {
+                    throw IllegalArgumentException("Recipient name, country, network, and phone number are required.")
+                }
+
+                val beneficiaryId = db.collection("users").document(userId)
+                    .collection("beneficiaries").document().id
+                val verificationId = createBeneficiaryVerificationId(
+                    beneficiaryPayload = mapOf(
+                        "name" to name,
+                        "country" to country,
+                        "network" to network,
+                        "phone" to phone,
+                        "mobileNumber" to phone,
+                        "accountNumber" to phone,
+                        "type" to "MOBILE_MONEY"
+                    ),
+                    verificationPurpose = "RECIPIENT_REGISTRATION"
+                )
+                val result = FunctionsClient.callMap(
+                    "applyApprovedBeneficiaryVerification",
+                    mapOf(
+                        "beneficiaryId" to beneficiaryId,
+                        "verificationId" to verificationId
+                    )
+                )
+                val status = (result?.get("verificationStatus") as? String)
+                    ?.trim()
+                    ?.uppercase()
+                if (status != "VERIFIED") {
+                    throw IllegalStateException(
+                        "The payment partner could not verify this mobile money recipient. Check the number and network, then try again."
+                    )
+                }
+
+                onComplete(
+                    beneficiary.copy(
+                        id = beneficiaryId,
+                        mobileNumber = phone,
+                        accountNumber = phone,
+                        verificationStatus = "VERIFIED"
+                    ),
+                    null
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.e("TransactVM", "Mobile money beneficiary verification failed", error)
+                onComplete(
+                    null,
+                    error.message?.takeIf { it.isNotBlank() }
+                        ?: "We could not save this recipient. Please try again."
+                )
+            } finally {
+                _uiState.update { it.copy(isProcessing = false) }
+            }
+        }
     }
 
     fun transfer(
@@ -558,6 +1029,17 @@ class TransactViewModel : ViewModel() {
         if (auth.currentUser == null) {
             onComplete(false, "You must be logged in to transfer.")
             return
+        }
+        if (recipient is Beneficiary) {
+            if (!hasLiveConversionForRecipient(recipient, amount)) {
+                ensureLiveConversionForRecipient(recipient, amount)
+                onComplete(
+                    false,
+                    liveConversionStatusMessage(recipient, amount)
+                        ?: "Live conversion rate is required before sending to mobile money."
+                )
+                return
+            }
         }
 
         val fundingSource = _uiState.value.selectedPaymentMethod
@@ -587,6 +1069,10 @@ class TransactViewModel : ViewModel() {
             onComplete(false, "External funding is only available for beneficiary mobile money transfers.")
             return
         }
+        if (!externalFundingSelected && amount > _uiState.value.currentBalance) {
+            onComplete(false, "Insufficient wallet balance.")
+            return
+        }
 
         val fundingSourceType = when {
             recipient is Beneficiary && fundingSource is PaymentMethod.MobileMoney -> "EXTERNAL_MOBILE_MONEY"
@@ -595,18 +1081,48 @@ class TransactViewModel : ViewModel() {
             recipient is Beneficiary -> "MOBILE_MONEY"
             else -> "WALLET"
         }
+
+        val currentTransferQuote = if (recipient is Beneficiary) {
+            _uiState.value.transferQuote
+        } else {
+            null
+        }
+        if (recipient is Beneficiary && currentTransferQuote == null) {
+            onComplete(false, "Refresh the live transfer quote before sending money.")
+            return
+        }
         
         Log.d("TransactVM", "💳 Funding Source: fundingSource=${fundingSource?.javaClass?.simpleName}, type=$fundingSourceType, recipient=${recipient?.javaClass?.simpleName}")
 
         val beneficiaryPayload: Map<String, Any>? = if (recipient is Beneficiary) {
-            mapOf(
+            mutableMapOf<String, Any>(
                 "id" to recipient.id,
                 "name" to recipient.name,
                 "country" to recipient.country,
                 "network" to recipient.network,
                 "accountNumber" to recipient.phone,
-                "mobileNumber" to recipient.phone
-            )
+                "mobileNumber" to recipient.phone,
+                "type" to "MOBILE_MONEY",
+                "route" to "MOBILE_MONEY",
+                "afriexPayoutRoute" to "MOBILE_MONEY",
+                "providerChannel" to "MOBILE_MONEY",
+                "afriexProviderChannel" to "MOBILE_MONEY"
+            ).apply {
+                fun putIfNotBlank(key: String, value: String?) {
+                    val clean = value?.trim()
+                    if (!clean.isNullOrBlank()) this[key] = clean
+                }
+                putIfNotBlank("afriexCustomerId", recipient.afriexCustomerId)
+                putIfNotBlank("providerCustomerId", recipient.providerCustomerId)
+                putIfNotBlank("mobileMoneyProviderCustomerId", recipient.mobileMoneyProviderCustomerId)
+                putIfNotBlank("afriexDestinationPaymentMethodId", recipient.afriexDestinationPaymentMethodId)
+                putIfNotBlank("providerDestinationPaymentMethodId", recipient.providerDestinationPaymentMethodId)
+                putIfNotBlank("destinationId", recipient.destinationId)
+                putIfNotBlank("institutionCode", recipient.institutionCode)
+                putIfNotBlank("providerInstitutionCode", recipient.providerInstitutionCode)
+                putIfNotBlank("afriexInstitutionCode", recipient.afriexInstitutionCode)
+                putIfNotBlank("mobileMoneyInstitutionCode", recipient.mobileMoneyInstitutionCode)
+            }
         } else {
             null
         }
@@ -622,6 +1138,8 @@ class TransactViewModel : ViewModel() {
             is Beneficiary -> {
                 data["recipientBeneficiary"] = beneficiaryPayload
                     ?: throw IllegalStateException("Beneficiary details are missing.")
+                data["destinationRoute"] = "MOBILE_MONEY"
+                data["localQuote"] = requireNotNull(currentTransferQuote).asPayload()
             }
             else -> {
                 onComplete(false, "Invalid recipient type.")
@@ -675,7 +1193,7 @@ class TransactViewModel : ViewModel() {
         }
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isProcessing = true) }
+            _uiState.update { it.copy(isProcessing = true, transferSupportContext = null) }
             try {
                 if (!ensureFirebaseReady()) {
                     onComplete(false, "Authentication is still syncing. Please try again in a moment.")
@@ -684,7 +1202,13 @@ class TransactViewModel : ViewModel() {
 
                 if (beneficiaryPayload != null) {
                     Log.d("TransactVM", "Creating beneficiary verification before initiateTransfer.")
-                    val verificationId = createBeneficiaryVerificationId(beneficiaryPayload, amount)
+                    val reuseSavedRecipientVerification = recipient is Beneficiary &&
+                        recipient.verificationStatus?.trim()?.uppercase() == "VERIFIED"
+                    val verificationId = createBeneficiaryVerificationId(
+                        beneficiaryPayload,
+                        amount,
+                        reuseSavedRecipientVerification
+                    )
                     data["beneficiaryVerificationId"] = verificationId
                     Log.d("TransactVM", "Beneficiary verification approved: $verificationId")
                 }
@@ -694,17 +1218,46 @@ class TransactViewModel : ViewModel() {
                 if (committedBalance != null) {
                     _uiState.update { it.copy(currentBalance = committedBalance) }
                 }
-                if (recipient is Beneficiary) {
-                    saveBeneficiaryIfNeeded(recipient)
-                }
                 val message = resultMap?.get("message") as? String ?: "Transfer completed."
                 onComplete(true, message)
+            } catch (e: BeneficiaryVerificationRejected) {
+                Log.e("TransactVM", "Beneficiary verification rejected before initiateTransfer", e)
+                val errorMessage = e.backendReason
+                if (isLikelyAfriexProviderBlock(errorMessage)) {
+                    _uiState.update {
+                        it.copy(
+                            transferSupportContext = TransferSupportContext(
+                                userId = auth.currentUser?.uid.orEmpty(),
+                                payoutRequestId = extractPayoutRequestId(errorMessage),
+                                beneficiaryVerificationId = e.beneficiaryVerificationId,
+                                backendReason = errorMessage
+                            )
+                        )
+                    }
+                    onComplete(false, "Afriex payout blocked. Review the support details shown on screen.")
+                } else {
+                    onComplete(false, errorMessage)
+                }
             } catch (e: Exception) {
                 Log.e("TransactVM", "Cloud Function 'initiateTransfer' failed", e)
                 val errorMessage = (e as? com.google.firebase.functions.FirebaseFunctionsException)?.message
                     ?: e.message
                     ?: "An unexpected error occurred."
-                onComplete(false, errorMessage)
+                if (isLikelyAfriexProviderBlock(errorMessage)) {
+                    _uiState.update {
+                        it.copy(
+                            transferSupportContext = TransferSupportContext(
+                                userId = auth.currentUser?.uid.orEmpty(),
+                                payoutRequestId = extractPayoutRequestId(errorMessage),
+                                beneficiaryVerificationId = null,
+                                backendReason = errorMessage
+                            )
+                        )
+                    }
+                    onComplete(false, "Afriex payout blocked. Review the support details shown on screen.")
+                } else {
+                    onComplete(false, errorMessage)
+                }
             } finally {
                 _uiState.update { it.copy(isProcessing = false) }
             }
@@ -720,6 +1273,32 @@ class TransactViewModel : ViewModel() {
         )
     }
 
+    private fun isBankBeneficiary(beneficiary: Beneficiary): Boolean {
+        fun normalized(value: String?): String = value
+            ?.trim()
+            ?.uppercase()
+            ?.replace(Regex("[\\s-]+"), "_")
+            .orEmpty()
+
+        val routeMarkers = listOf(
+            normalized(beneficiary.type),
+            normalized(beneficiary.route),
+            normalized(beneficiary.afriexPayoutRoute),
+            normalized(beneficiary.providerChannel),
+            normalized(beneficiary.afriexProviderChannel),
+            normalized(beneficiary.network)
+        )
+        if (routeMarkers.any { it == "BANK" || it == "BANK_ACCOUNT" || it == "SWIFT" || it == "WIRE" }) {
+            return true
+        }
+
+        // Preserve compatibility with older iOS-created bank beneficiaries that
+        // may not yet have all route markers populated.
+        return !beneficiary.bankName.isNullOrBlank() ||
+            !beneficiary.institutionName.isNullOrBlank() ||
+            !beneficiary.swiftBic.isNullOrBlank()
+    }
+
     private fun loadBeneficiaries(userId: String) {
         beneficiariesListener?.remove()
         beneficiariesListener = db.collection("users").document(userId).collection("beneficiaries")
@@ -731,7 +1310,8 @@ class TransactViewModel : ViewModel() {
 
                 allBeneficiaries = snapshot?.documents?.mapNotNull { doc ->
                     doc.toObject(Beneficiary::class.java)?.copy(id = doc.id)
-                }?.let { sortBeneficiariesByRecency(it) } ?: emptyList()
+                }?.filter { !isBankBeneficiary(it) }
+                    ?.let { sortBeneficiariesByRecency(it) } ?: emptyList()
 
                 _uiState.update {
                     it.copy(
@@ -758,56 +1338,12 @@ class TransactViewModel : ViewModel() {
         }
     }
 
-    fun saveBeneficiaryIfNeeded(beneficiary: Beneficiary) {
-        val uid = auth.currentUser?.uid ?: return
-        viewModelScope.launch {
-            try {
-                val beneficiariesRef = db.collection("users").document(uid).collection("beneficiaries")
-                val nowMs = System.currentTimeMillis()
-                val normalizedName = beneficiary.name.trim()
-                val normalizedPhone = beneficiary.phone.trim()
-                val normalizedNetwork = beneficiary.network.trim()
-                val normalizedCountry = beneficiary.country.trim()
-
-                val existing = beneficiariesRef
-                    .whereEqualTo("phone", normalizedPhone)
-                    .whereEqualTo("network", normalizedNetwork)
-                    .whereEqualTo("country", normalizedCountry)
-                    .limit(1)
-                    .get()
-                    .await()
-
-                if (!existing.isEmpty) {
-                    existing.documents.firstOrNull()?.reference?.set(
-                        mapOf("lastTransferAtMs" to nowMs),
-                        com.google.firebase.firestore.SetOptions.merge()
-                    )?.await()
-                    Log.d("TransactVM", "Beneficiary ${beneficiary.name} already saved, skipping.")
-                    return@launch
-                }
-
-                val newBeneficiary = Beneficiary(
-                    name = normalizedName,
-                    phone = normalizedPhone,
-                    network = normalizedNetwork,
-                    country = normalizedCountry,
-                    isAppUser = false,
-                    lastTransferAtMs = nowMs
-                )
-                beneficiariesRef.add(newBeneficiary).await()
-                Log.d("TransactVM", "New beneficiary ${newBeneficiary.name} saved.")
-            } catch (e: Exception) {
-                Log.e("TransactVM", "Failed to save beneficiary", e)
-            }
-        }
-    }
-
     override fun onCleared() {
         super.onCleared()
         cleanupListeners()
     }
     fun selectPaymentMethod(m: PaymentMethod?) {
-        _uiState.update { it.copy(selectedPaymentMethod = m) }
+        _uiState.update { it.copy(selectedPaymentMethod = m, transferSupportContext = null) }
     }
 
     fun autoSelectFundingForBeneficiary(recipient: Any?, amount: Double) {
@@ -835,5 +1371,3 @@ class TransactViewModel : ViewModel() {
         }
     }
 }
-
-

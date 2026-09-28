@@ -13,10 +13,95 @@ struct OrganizerManagedApplicationItem: Identifiable {
     let status: ApplicationStatus
     let eventTitle: String
     let appliedAt: Date?
+    let transactionAmount: Double?
+    let ticketPrice: Double?
+    let ownerFeeAmount: Double?
+    let organizerNetAmount: Double?
+
+    var settledAmount: Double? {
+        organizerNetAmount ?? transactionAmount
+    }
+}
+
+enum OrganizerWalletTransferType: String {
+    case fromGlobal = "FROM_GLOBAL"
+    case toGlobal = "TO_GLOBAL"
+
+    init(rawInput: String?) {
+        let normalized = (rawInput ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+            .replacingOccurrences(of: " ", with: "_")
+            .replacingOccurrences(of: "-", with: "_")
+        switch normalized {
+        case "TO_GLOBAL", "WITHDRAW_TO_GLOBAL":
+            self = .toGlobal
+        default:
+            self = .fromGlobal
+        }
+    }
+}
+
+struct OrganizerWalletTransferEntry: Identifiable {
+    let id: String
+    let type: OrganizerWalletTransferType
+    let amount: Double
+    let note: String?
+    let status: String
+    let createdAt: Date?
 }
 
 final class OrganizerRepository {
     private let db = Firestore.firestore()
+
+    func fetchOrganizerWalletTransfers(uid: String, limit: Int = 200) async throws -> [OrganizerWalletTransferEntry] {
+        let doc = try await db.collection(FirestoreCollection.organizers.rawValue).document(uid).getDocument()
+        let data = doc.data() ?? [:]
+        let rawRows = (data["walletTransfers"] as? [Any]) ?? (data["organizerWalletTransfers"] as? [Any]) ?? []
+        let parsed = rawRows.compactMap { item -> OrganizerWalletTransferEntry? in
+            guard let row = item as? [String: Any] else { return nil }
+            return parseWalletTransfer(row)
+        }
+
+        return parsed
+            .sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
+            .prefix(limit)
+            .map { $0 }
+    }
+
+    func createOrganizerWalletTransfer(
+        uid: String,
+        type: OrganizerWalletTransferType,
+        amount: Double,
+        note: String?
+    ) async throws -> OrganizerWalletTransferEntry {
+        let cleanNote = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard amount > 0 else {
+            throw WalletTransferError.transferFailed(reason: "Amount must be greater than zero.")
+        }
+
+        var payload: [String: Any] = [
+            "type": type.rawValue,
+            "amount": amount
+        ]
+        if let cleanNote, !cleanNote.isEmpty {
+            payload["note"] = cleanNote
+        }
+
+        let map = try await FunctionsService.shared.callMap(
+            function: .createOrganizerWalletTransfer,
+            data: payload,
+            requiresAppCheck: true
+        )
+        let data = (map["data"] as? [String: Any]) ?? map
+        guard let entryMap = data["entry"] as? [String: Any] else {
+            throw WalletTransferError.transferFailed(reason: "Server did not return transfer details.")
+        }
+        guard let parsed = parseWalletTransfer(entryMap) else {
+            throw WalletTransferError.transferFailed(reason: "Invalid transfer payload from server.")
+        }
+        return parsed
+    }
 
     func fetchHostedEvents(uid: String, limit: Int = 100) async throws -> [EventRecord] {
         let queries: [Query] = [
@@ -150,6 +235,10 @@ final class OrganizerRepository {
             let status = parseStatus(data["status"])
             let appliedAt = data.firstDate(keys: ["appliedAt", "appliedDate", "timestamp", "createdAt", "lastUpdatedAt"])
             let rootApplicationId = data.firstNonEmptyString(keys: ["rootApplicationId"])
+            let transactionAmount = data.firstDouble(keys: ["transactionAmount", "organizerNetAmount", "amount"])
+            let ticketPrice = data.firstDouble(keys: ["ticketPrice", "eventFee", "payment", "amount"])
+            let ownerFeeAmount = data.firstDouble(keys: ["ownerFeeAmount"])
+            let organizerNetAmount = data.firstDouble(keys: ["organizerNetAmount", "transactionAmount"])
 
             items.append(
                 OrganizerManagedApplicationItem(
@@ -163,7 +252,11 @@ final class OrganizerRepository {
                     volunteerEmail: volunteerEmail,
                     status: status,
                     eventTitle: eventMap[eventId] ?? "Event",
-                    appliedAt: appliedAt
+                    appliedAt: appliedAt,
+                    transactionAmount: transactionAmount,
+                    ticketPrice: ticketPrice,
+                    ownerFeeAmount: ownerFeeAmount,
+                    organizerNetAmount: organizerNetAmount
                 )
             )
         }
@@ -189,7 +282,8 @@ final class OrganizerRepository {
         })
         let totalEarnings = applications.reduce(0.0) { partial, item in
             guard item.status.isApprovedLike else { return partial }
-            return partial + (eventFeeById[item.eventId] ?? 0.0)
+            let fallback = eventFeeById[item.eventId] ?? 0.0
+            return partial + max(item.settledAmount ?? fallback, 0.0)
         }
 
         return OrganizerDashboardSnapshot(
@@ -214,6 +308,10 @@ final class OrganizerRepository {
             let approvedCount = related.filter { $0.status.isApprovedLike }.count
             let rejectedCount = related.filter { $0.status.isRejectedLike }.count
             let fee = event.payment ?? event.eventFee ?? 0.0
+            let totalEarnings = related.reduce(0.0) { partial, item in
+                guard item.status.isApprovedLike else { return partial }
+                return partial + max(item.settledAmount ?? fee, 0.0)
+            }
 
             return OrganizerSummaryEventItem(
                 id: eventId,
@@ -225,7 +323,7 @@ final class OrganizerRepository {
                 pendingCount: pendingCount,
                 approvedCount: approvedCount,
                 rejectedCount: rejectedCount,
-                totalEarnings: Double(approvedCount) * fee
+                totalEarnings: totalEarnings
             )
         }
 
@@ -571,6 +669,26 @@ final class OrganizerRepository {
             .replacingOccurrences(of: " ", with: "_")
             .replacingOccurrences(of: "-", with: "_")
         return ApplicationStatus(rawValue: value ?? "") ?? .unknown
+    }
+
+    private func parseWalletTransfer(_ data: [String: Any]) -> OrganizerWalletTransferEntry? {
+        let amount = data.firstDouble(keys: ["amount", "value", "transactionAmount"]) ?? 0
+        guard amount > 0 else { return nil }
+
+        let id = data.firstNonEmptyString(keys: ["id", "transferId"]) ?? UUID().uuidString
+        let type = OrganizerWalletTransferType(rawInput: data.firstNonEmptyString(keys: ["type", "direction", "kind"]))
+        let note = data.firstNonEmptyString(keys: ["note", "memo", "message", "description"])
+        let status = data.firstNonEmptyString(keys: ["status"]) ?? "COMPLETED"
+        let createdAt = data.firstDate(keys: ["createdAt", "timestamp", "updatedAt", "lastUpdatedAt"])
+
+        return OrganizerWalletTransferEntry(
+            id: id,
+            type: type,
+            amount: amount,
+            note: note,
+            status: status,
+            createdAt: createdAt
+        )
     }
 
     private func isEventApplication(path: String) -> Bool {

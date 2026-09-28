@@ -5,6 +5,7 @@ enum WalletTransactionFilter: String, CaseIterable, Identifiable {
     case all
     case deposit
     case withdrawals
+    case appUserTransfers
     case mobileMoney
 
     var id: String { rawValue }
@@ -17,6 +18,8 @@ enum WalletTransactionFilter: String, CaseIterable, Identifiable {
             return "Deposit"
         case .withdrawals:
             return "Withdrawals"
+        case .appUserTransfers:
+            return "App User"
         case .mobileMoney:
             return "Mobile Money"
         }
@@ -41,6 +44,8 @@ final class WalletTransactionHistoryViewModel: ObservableObject {
             return items.filter(isDeposit)
         case .withdrawals:
             return items.filter(isWithdrawal)
+        case .appUserTransfers:
+            return items.filter(isAppUserTransfer)
         case .mobileMoney:
             return items.filter(isMobileMoney)
         }
@@ -99,5 +104,26 @@ final class WalletTransactionHistoryViewModel: ObservableObject {
             || normalizedType.contains("mobile")
             || normalizedNote.contains("mobile money")
     }
-}
 
+    func isAppUserTransfer(_ transaction: WalletTransactionRecord) -> Bool {
+        if isMobileMoney(transaction) {
+            return false
+        }
+        let normalizedTitle = transaction.title.lowercased()
+        let normalizedType = transaction.type.lowercased()
+        let normalizedSource = (transaction.source ?? "").lowercased()
+        let normalizedNote = (transaction.note ?? "").lowercased()
+
+        return normalizedTitle.contains("send")
+            || normalizedTitle.contains("transfer")
+            || normalizedTitle.contains("payout")
+            || normalizedType.contains("sent")
+            || normalizedType.contains("transfer")
+            || normalizedType.contains("payout")
+            || normalizedSource.contains("wallet")
+            || normalizedSource.contains("card")
+            || normalizedSource.contains("bank")
+            || normalizedSource.contains("payout")
+            || normalizedNote.contains("wallet withdrawal")
+    }
+}

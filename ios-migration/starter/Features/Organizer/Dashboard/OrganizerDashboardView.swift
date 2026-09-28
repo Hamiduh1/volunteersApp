@@ -5,99 +5,222 @@ struct OrganizerDashboardView: View {
     let onOpenTab: (OrganizerHomeTab) -> Void
     @StateObject private var viewModel = OrganizerDashboardViewModel()
     @State private var showingComposer = false
-    @State private var showingWallet = false
     @State private var showingProfile = false
     @State private var showingLive = false
+    private static let currencyFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .currency
+        formatter.currencyCode = "USD"
+        formatter.maximumFractionDigits = 2
+        return formatter
+    }()
+
+    private var organizerDisplayName: String {
+        let clean = viewModel.snapshot.organizerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !clean.isEmpty { return clean }
+        return user.email?.split(separator: "@").first.map(String.init) ?? "Organizer"
+    }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 14) {
-                    welcomeCard
-                    metricsGrid
-                    actionsCard
-                }
-                .padding(16)
+        ScrollView {
+            VStack(spacing: 18) {
+                heroCard
+                metricsGrid
+                workspaceCard
+                actionsCard
             }
-            .background(Color(.systemGroupedBackground))
-            .navigationTitle("Dashboard")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button("My Wallet", systemImage: "wallet.pass.fill") {
-                            showingWallet = true
-                        }
-                        Button("Organizer Profile", systemImage: "person.crop.circle") {
-                            showingProfile = true
-                        }
-                        if viewModel.snapshot.canGoLive {
-                            Button("Go Live", systemImage: "video.fill") {
-                                showingLive = true
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "line.3.horizontal")
-                    }
-                }
-            }
-            .task { await viewModel.refresh(uid: user.uid) }
-            .refreshable { await viewModel.refresh(uid: user.uid) }
-            .sheet(isPresented: $showingComposer) {
-                OrganizerEventComposerView(user: user) {
-                    Task { await viewModel.refresh(uid: user.uid) }
-                }
-            }
-            .sheet(isPresented: $showingWallet) {
-                NavigationStack {
-                    OrganizerWalletView(user: user)
-                }
-            }
-            .sheet(isPresented: $showingProfile) {
-                NavigationStack {
-                    OrganizerProfileSetupView(user: user)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 24)
+        }
+        .background(
+            LinearGradient(
+                colors: [
+                    Color(.systemGroupedBackground),
+                    Color(.secondarySystemGroupedBackground).opacity(0.45)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+        )
+        .navigationTitle("Organizer Hub")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showingComposer = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color.blue, Color.cyan],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                        )
                 }
             }
-            .sheet(isPresented: $showingLive) {
-                NavigationStack {
-                    LiveSessionsView(user: user)
-                }
+        }
+        .task { await viewModel.refresh(uid: user.uid) }
+        .refreshable { await viewModel.refresh(uid: user.uid) }
+        .sheet(isPresented: $showingComposer) {
+            OrganizerEventComposerView(user: user) {
+                Task { await viewModel.refresh(uid: user.uid) }
             }
-            .alert("Error", isPresented: Binding(
-                get: { viewModel.errorMessage != nil },
-                set: { if !$0 { viewModel.errorMessage = nil } }
-            )) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(viewModel.errorMessage ?? "Unknown error")
+        }
+        .sheet(isPresented: $showingProfile) {
+            NavigationStack {
+                OrganizerProfileSetupView(user: user)
             }
+        }
+        .sheet(isPresented: $showingLive) {
+            NavigationStack {
+                LiveSessionsView(user: user)
+            }
+        }
+        .alert("Error", isPresented: Binding(
+            get: { viewModel.errorMessage != nil },
+            set: { if !$0 { viewModel.errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(viewModel.errorMessage ?? "Unknown error")
         }
     }
 
     @ViewBuilder
-    private var welcomeCard: some View {
-        OrganizerDashCard(background: .blue.opacity(0.92)) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Welcome Back")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.85))
-                Text(viewModel.snapshot.organizerName)
+    private var heroCard: some View {
+        ZStack(alignment: .topTrailing) {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.07, green: 0.19, blue: 0.33),
+                            Color(red: 0.12, green: 0.37, blue: 0.51),
+                            Color(red: 0.10, green: 0.49, blue: 0.67)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .stroke(Color.white.opacity(0.18), lineWidth: 1)
+                )
+
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Organizer Control Center")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.88))
+                Text(organizerDisplayName)
                     .font(.title2.weight(.bold))
                     .foregroundStyle(.white)
-                if viewModel.snapshot.canGoLive {
-                    Label("Go Live enabled", systemImage: "video.fill")
-                        .font(.footnote)
-                        .foregroundStyle(.white)
+                Text("Plan events, review applications, and keep volunteer activity running smoothly.")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.88))
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        heroStatPill(
+                            title: "Events",
+                            value: "\(viewModel.snapshot.eventCount)",
+                            icon: "calendar"
+                        )
+                        heroStatPill(
+                            title: "Volunteers",
+                            value: "\(viewModel.snapshot.totalVolunteers)",
+                            icon: "person.2"
+                        )
+                        heroStatPill(
+                            title: "Earnings",
+                            value: compactCurrency(viewModel.snapshot.totalEarnings),
+                            icon: "dollarsign.circle"
+                        )
+                    }
+                    .padding(.vertical, 1)
                 }
             }
+            .padding(18)
+
+            if viewModel.snapshot.canGoLive {
+                Label("Live Ready", systemImage: "dot.radiowaves.left.and.right")
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .foregroundStyle(.white)
+                    .padding(12)
+            }
         }
+        .shadow(color: Color.black.opacity(0.12), radius: 14, x: 0, y: 8)
     }
 
     @ViewBuilder
     private var metricsGrid: some View {
-        HStack(spacing: 10) {
-            metricCard(title: "Events", value: "\(viewModel.snapshot.eventCount)", icon: "calendar")
-            metricCard(title: "Volunteers", value: "\(viewModel.snapshot.totalVolunteers)", icon: "person.2")
-            metricCard(title: "Earnings", value: "$\(String(format: "%.2f", viewModel.snapshot.totalEarnings))", icon: "dollarsign.circle")
+        let columns = [GridItem(.adaptive(minimum: 110), spacing: 10)]
+        LazyVGrid(columns: columns, spacing: 10) {
+            metricCard(
+                title: "Hosted Events",
+                value: "\(viewModel.snapshot.eventCount)",
+                icon: "calendar.badge.clock",
+                tint: .blue
+            )
+            metricCard(
+                title: "Volunteers",
+                value: "\(viewModel.snapshot.totalVolunteers)",
+                icon: "person.2.fill",
+                tint: .mint
+            )
+            metricCard(
+                title: "Total Earnings",
+                value: compactCurrency(viewModel.snapshot.totalEarnings),
+                icon: "dollarsign.circle.fill",
+                tint: .orange
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var workspaceCard: some View {
+        OrganizerDashCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Workspace")
+                    .font(.headline.weight(.semibold))
+                Text("Jump straight to your primary organizer tabs.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 10) {
+                    workspaceButton(
+                        title: "Events",
+                        icon: "calendar.badge.clock",
+                        tint: .blue
+                    ) {
+                        onOpenTab(.events)
+                    }
+                    workspaceButton(
+                        title: "Requests",
+                        icon: "person.2.fill",
+                        tint: .green
+                    ) {
+                        onOpenTab(.requests)
+                    }
+                    workspaceButton(
+                        title: "Summary",
+                        icon: "chart.bar.xaxis",
+                        tint: .purple
+                    ) {
+                        onOpenTab(.summary)
+                    }
+                }
+            }
         }
     }
 
@@ -106,47 +229,80 @@ struct OrganizerDashboardView: View {
         OrganizerDashCard {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Quick Actions")
-                    .font(.headline)
+                    .font(.headline.weight(.semibold))
+                Text("Everything you need to run the organizer loop.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
                 Button {
                     showingComposer = true
                 } label: {
-                    actionRow(title: "Create New Event", subtitle: "Host a new volunteer event", icon: "plus.circle.fill")
+                    actionRow(
+                        title: "Create New Event",
+                        subtitle: "Host a new volunteer event",
+                        icon: "plus.circle.fill",
+                        tint: .blue
+                    )
                 }
                 .buttonStyle(.plain)
 
                 Button {
                     onOpenTab(.events)
                 } label: {
-                    actionRow(title: "Manage Events", subtitle: "View and edit hosted events", icon: "calendar.badge.clock")
+                    actionRow(
+                        title: "Manage Events",
+                        subtitle: "View and edit hosted events",
+                        icon: "calendar.badge.clock",
+                        tint: .indigo
+                    )
                 }
                 .buttonStyle(.plain)
 
                 Button {
                     onOpenTab(.requests)
                 } label: {
-                    actionRow(title: "Review Applications", subtitle: "All, pending, approved, and rejected", icon: "person.crop.rectangle.stack")
+                    actionRow(
+                        title: "Review Applications",
+                        subtitle: "All, pending, approved, and rejected",
+                        icon: "person.crop.rectangle.stack",
+                        tint: .green
+                    )
                 }
                 .buttonStyle(.plain)
 
                 Button {
                     onOpenTab(.summary)
                 } label: {
-                    actionRow(title: "Event Summary", subtitle: "Hosted and active volunteer metrics", icon: "chart.bar.xaxis")
+                    actionRow(
+                        title: "Event Summary",
+                        subtitle: "Hosted and active volunteer metrics",
+                        icon: "chart.bar.xaxis",
+                        tint: .teal
+                    )
                 }
                 .buttonStyle(.plain)
 
                 Button {
-                    showingWallet = true
+                    onOpenTab(.wallet)
                 } label: {
-                    actionRow(title: "Organizer Wallet", subtitle: "Balance, tracked income, and history", icon: "wallet.pass")
+                    actionRow(
+                        title: "Organizer Wallet",
+                        subtitle: "Organizer + participant transactions only",
+                        icon: "wallet.pass",
+                        tint: .orange
+                    )
                 }
                 .buttonStyle(.plain)
 
                 Button {
                     showingProfile = true
                 } label: {
-                    actionRow(title: "Organizer Profile", subtitle: "Organization name, bio, and location", icon: "person.crop.circle")
+                    actionRow(
+                        title: "Organizer Profile",
+                        subtitle: "Organization name, bio, and location",
+                        icon: "person.crop.circle",
+                        tint: .purple
+                    )
                 }
                 .buttonStyle(.plain)
 
@@ -154,7 +310,12 @@ struct OrganizerDashboardView: View {
                     Button {
                         showingLive = true
                     } label: {
-                        actionRow(title: "Go Live", subtitle: "Start or monitor live sessions", icon: "video")
+                        actionRow(
+                            title: "Go Live",
+                            subtitle: "Start or monitor live sessions",
+                            icon: "video.fill",
+                            tint: .pink
+                        )
                     }
                     .buttonStyle(.plain)
                 }
@@ -163,28 +324,43 @@ struct OrganizerDashboardView: View {
     }
 
     @ViewBuilder
-    private func metricCard(title: String, value: String, icon: String) -> some View {
+    private func metricCard(title: String, value: String, icon: String, tint: Color) -> some View {
         OrganizerDashCard {
             VStack(alignment: .leading, spacing: 6) {
                 Image(systemName: icon)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 30, height: 30)
+                    .background(
+                        Circle()
+                            .fill(tint.opacity(0.18))
+                    )
                 Text(title)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Text(value)
-                    .font(.headline.weight(.bold))
+                    .font(.headline.weight(.semibold))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     @ViewBuilder
-    private func actionRow(title: String, subtitle: String, icon: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+    private func actionRow(
+        title: String,
+        subtitle: String,
+        icon: String,
+        tint: Color
+    ) -> some View {
+        HStack(alignment: .top, spacing: 12) {
             Image(systemName: icon)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(tint)
+                .frame(width: 34, height: 34)
+                .background(
+                    Circle()
+                        .fill(tint.opacity(0.16))
+                )
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
@@ -192,7 +368,90 @@ struct OrganizerDashboardView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.caption.bold())
+                .foregroundStyle(.secondary)
         }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(tint.opacity(0.16), lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private func workspaceButton(
+        title: String,
+        icon: String,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 30, height: 30)
+                    .background(
+                        Circle()
+                            .fill(tint.opacity(0.16))
+                    )
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(tint.opacity(0.18), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func heroStatPill(title: String, value: String, icon: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.caption.weight(.semibold))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.86))
+                Text(value)
+                    .font(.caption.weight(.semibold))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(.ultraThinMaterial, in: Capsule())
+        .foregroundStyle(.white)
+    }
+
+    private func currency(_ amount: Double) -> String {
+        Self.currencyFormatter.string(from: NSNumber(value: amount)) ?? String(format: "$%.2f", amount)
+    }
+
+    private func compactCurrency(_ amount: Double) -> String {
+        let absolute = abs(amount)
+        if absolute >= 1_000_000 {
+            return String(format: "$%.1fM", amount / 1_000_000)
+        }
+        if absolute >= 1_000 {
+            return String(format: "$%.1fK", amount / 1_000)
+        }
+        return currency(amount)
     }
 }
 
@@ -200,7 +459,7 @@ private struct OrganizerDashCard<Content: View>: View {
     private let background: Color
     @ViewBuilder private var content: Content
 
-    init(background: Color = Color(.secondarySystemBackground), @ViewBuilder content: () -> Content) {
+    init(background: Color = Color(.systemBackground), @ViewBuilder content: () -> Content) {
         self.background = background
         self.content = content()
     }
@@ -210,6 +469,11 @@ private struct OrganizerDashCard<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
             .background(background)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(Color.black.opacity(0.06), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.05), radius: 8, x: 0, y: 4)
     }
 }

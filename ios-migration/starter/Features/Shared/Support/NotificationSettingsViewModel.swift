@@ -1,9 +1,11 @@
 import Foundation
+import Combine
 
 @MainActor
 final class NotificationSettingsViewModel: ObservableObject {
     @Published private(set) var settings: NotificationSettingsRecord?
     @Published var isLoading = false
+    @Published private(set) var updatingFields: Set<String> = []
     @Published var errorMessage: String?
     @Published var statusMessage: String?
 
@@ -32,6 +34,11 @@ final class NotificationSettingsViewModel: ObservableObject {
 
     func toggle(_ field: NotificationSettingField, enabled: Bool) async {
         guard var current = settings else { return }
+        let fieldKey = field.rawValue
+        guard !updatingFields.contains(fieldKey) else { return }
+        updatingFields.insert(fieldKey)
+        defer { updatingFields.remove(fieldKey) }
+
         current.set(field, enabled: enabled)
         settings = current
 

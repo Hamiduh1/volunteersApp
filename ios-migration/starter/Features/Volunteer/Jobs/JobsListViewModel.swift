@@ -24,8 +24,13 @@ final class JobsListViewModel: ObservableObject {
             for job in jobs {
                 let jobId = job.id ?? ""
                 if jobId.isEmpty { continue }
-                if try await repository.hasApplied(jobId: jobId, uid: user.uid) {
-                    applied.insert(jobId)
+                do {
+                    if try await repository.hasApplied(jobId: jobId, uid: user.uid) {
+                        applied.insert(jobId)
+                    }
+                } catch {
+                    // Keep jobs visible even if one "has applied" check fails.
+                    continue
                 }
             }
             appliedJobIds = applied
@@ -48,4 +53,3 @@ final class JobsListViewModel: ObservableObject {
         }
     }
 }
-

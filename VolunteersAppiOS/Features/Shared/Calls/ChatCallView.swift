@@ -1,0 +1,1323 @@
+import SwiftUI
+import Combine
+import FirebaseCore
+import FirebaseFirestore
+
+#if canImport(AgoraRtcKit)
+import AgoraRtcKit
+#endif
+
+struct ChatCallDescriptor: Identifiable, Equatable {
+    let id: String
+    let chatId: String
+    let channelName: String
+    let callType: String // "audio" | "video"
+    let peerName: String
+    let callerId: String
+    let receiverAppearsOnline: Bool
+    let pushReachabilityWarning: String?
+
+    var isVideo: Bool { callType.lowercased() == "video" }
+
+    init(
+        id: String,
+        chatId: String,
+        channelName: String,
+        callType: String,
+        peerName: String,
+        callerId: String,
+        receiverAppearsOnline: Bool = true,
+        pushReachabilityWarning: String? = nil
+    ) {
+        self.id = id
+        self.chatId = chatId
+        self.channelName = channelName
+        self.callType = callType
+        self.peerName = peerName
+        self.callerId = callerId
+        self.receiverAppearsOnline = receiverAppearsOnline
+        self.pushReachabilityWarning = pushReachabilityWarning
+    }
+}
+
+struct ChatCallView: View {
+    let user: AppSessionUser
+    let call: ChatCallDescriptor
+    let isMinimized: Bool
+    let onMinimize: () -> Void
+    let onExpand: () -> Void
+    @StateObject private var viewModel = ChatCallViewModel()
+    @State private var isLocalVideoPrimary = false
+    @State private var compactCenter: CGPoint?
+    @State private var compactTapSuppressedUntil = Date.distantPast
+    @GestureState private var compactDragTranslation: CGSize = .zero
+    @State private var videoPreviewCenter: CGPoint?
+    @State private var videoPreviewTapSuppressedUntil = Date.distantPast
+    @GestureState private var videoPreviewDragTranslation: CGSize = .zero
+
+    var body: some View {
+        ZStack {
+            if isMinimized {
+                compactCallOverlay
+            } else {
+                fullScreenCall
+            }
+        }
+        .animation(.spring(response: 0.32, dampingFraction: 0.88), value: isMinimized)
+        .onAppear {
+            viewModel.beginKeepingDeviceAwake()
+        }
+        .task {
+            await viewModel.join(call: call, user: user)
+        }
+        .onDisappear {
+            viewModel.leave()
+            ActiveCallCoordinator.shared.dismissIfMatching(callId: call.id)
+            viewModel.endKeepingDeviceAwake()
+        }
+        .onChange(of: viewModel.shouldDismiss) { _, shouldDismiss in
+            if shouldDismiss {
+                ActiveCallCoordinator.shared.dismissIfMatching(callId: call.id)
+            }
+        }
+        .alert("Call Error", isPresented: Binding(
+            get: { viewModel.errorMessage != nil },
+            set: { if !$0 { viewModel.errorMessage = nil } }
+        )) {
+            Button("End Call", role: .destructive) {
+                Task { await endAndDismissCall() }
+            }
+        } message: {
+            Text(viewModel.errorMessage ?? "Unknown error")
+        }
+    }
+
+    private var fullScreenCall: some View {
+        ZStack(alignment: .bottom) {
+            Color.black.ignoresSafeArea()
+
+            Group {
+                if call.isVideo {
+                    videoSurface
+                } else {
+                    audioSurface
+                }
+            }
+
+            VStack(spacing: 0) {
+                header
+                    .padding(.top, 12)
+                    .padding(.horizontal, 16)
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            VStack(spacing: 0) {
+                controls
+                    .padding(.horizontal, 12)
+                    .padding(.top, 12)
+                    .padding(.bottom, 10)
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        LinearGradient(
+                            colors: [Color.black.opacity(0), Color.black.opacity(0.55)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .ignoresSafeArea(edges: .bottom)
+                    )
+                    .safeAreaPadding(.bottom, 6)
+            }
+        }
+    }
+
+    private var header: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Spacer()
+                Button(action: onMinimize) {
+                    Label("Back to app", systemImage: "chevron.down")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 13)
+                        .frame(height: 42)
+                        .background(Capsule().fill(Color.black.opacity(0.38)))
+                }
+                .accessibilityLabel("Minimize call")
+                .accessibilityHint("Keep the call active while you use the app.")
+            }
+
+            HStack(spacing: 8) {
+                callStatusChip(
+                    title: call.isVideo ? "Video" : "Voice",
+                    icon: call.isVideo ? "video.fill" : "phone.fill",
+                    tint: .yellow
+                )
+                callStatusChip(
+                    title: viewModel.connectionStatusTitle,
+                    icon: viewModel.isRemotelyConnected ? "waveform.path.ecg" : "dot.radiowaves.left.and.right",
+                    tint: viewModel.isRemotelyConnected ? .green : .blue
+                )
+            }
+
+            Text(call.peerName)
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.45), radius: 6, x: 0, y: 2)
+
+            Text(viewModel.statusText)
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.88))
+                .shadow(color: .black.opacity(0.35), radius: 4, x: 0, y: 1)
+
+            if let warning = call.pushReachabilityWarning?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !warning.isEmpty,
+               viewModel.isOutgoingCall {
+                Text(warning)
+                    .font(.caption2)
+                    .foregroundStyle(.orange.opacity(0.95))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 8)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .padding(.horizontal, 14)
+        .background(.ultraThinMaterial.opacity(0.35), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var compactCallOverlay: some View {
+        GeometryReader { proxy in
+            let bubbleSize = compactBubbleSize
+            let restingCenter = compactCenter ?? defaultCompactCenter(
+                in: proxy.size,
+                safeAreaInsets: proxy.safeAreaInsets,
+                bubbleSize: bubbleSize
+            )
+            let displayedCenter = clampedCompactCenter(
+                CGPoint(
+                    x: restingCenter.x + compactDragTranslation.width,
+                    y: restingCenter.y + compactDragTranslation.height
+                ),
+                in: proxy.size,
+                safeAreaInsets: proxy.safeAreaInsets,
+                bubbleSize: bubbleSize
+            )
+
+            compactCallBubble
+                .frame(width: bubbleSize.width, height: bubbleSize.height)
+                .position(displayedCenter)
+                .gesture(
+                    DragGesture(minimumDistance: 4)
+                        .updating($compactDragTranslation) { value, state, _ in
+                            state = value.translation
+                        }
+                        .onEnded { value in
+                            let didMove = max(
+                                abs(value.translation.width),
+                                abs(value.translation.height)
+                            ) >= 8
+                            if didMove {
+                                compactTapSuppressedUntil = Date().addingTimeInterval(0.25)
+                            }
+                            compactCenter = clampedCompactCenter(
+                                CGPoint(
+                                    x: restingCenter.x + value.translation.width,
+                                    y: restingCenter.y + value.translation.height
+                                ),
+                                in: proxy.size,
+                                safeAreaInsets: proxy.safeAreaInsets,
+                                bubbleSize: bubbleSize
+                            )
+                        }
+                )
+        }
+        .transition(.scale(scale: 0.82, anchor: .topTrailing).combined(with: .opacity))
+    }
+
+    private var compactCallBubble: some View {
+        ZStack {
+            if call.isVideo {
+#if canImport(AgoraRtcKit)
+                CallCanvasHost(sourceView: compactVideoView)
+                    .background(Color.black)
+#else
+                Color.black
+                Image(systemName: "video.slash.fill")
+                    .font(.title2)
+                    .foregroundStyle(.white.opacity(0.8))
+#endif
+            } else {
+                LinearGradient(
+                    colors: [Color.indigo, Color.blue.opacity(0.82)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                HStack(spacing: 12) {
+                    Text(peerInitials(call.peerName))
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 48, height: 48)
+                        .background(Circle().fill(Color.white.opacity(0.18)))
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(call.peerName)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        Text(viewModel.connectionStatusTitle)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.78))
+                    }
+                    .foregroundStyle(.white)
+
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .padding(.trailing, 42)
+            }
+
+            VStack {
+                HStack {
+                    Spacer()
+                    Button(role: .destructive) {
+                        Task { await endAndDismissCall() }
+                    } label: {
+                        Image(systemName: "phone.down.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(Color.red))
+                    }
+                    .accessibilityLabel("End call")
+                }
+                Spacer()
+
+                if call.isVideo {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(call.peerName)
+                                .font(.caption.weight(.bold))
+                                .lineLimit(1)
+                            Text(viewModel.connectionStatusTitle)
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.78))
+                        }
+                        .foregroundStyle(.white)
+                        Spacer()
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(9)
+                    .background(
+                        LinearGradient(
+                            colors: [.clear, .black.opacity(0.78)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                }
+            }
+            .padding(call.isVideo ? 8 : 6)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(Color.white.opacity(0.28), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.38), radius: 14, x: 0, y: 7)
+        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .onTapGesture {
+            guard Date() >= compactTapSuppressedUntil else { return }
+            onExpand()
+        }
+        .accessibilityHint("Drag to move. Tap to return to the full call.")
+        .accessibilityAction(named: "Expand Call", onExpand)
+    }
+
+    private var compactBubbleSize: CGSize {
+        call.isVideo ? CGSize(width: 168, height: 224) : CGSize(width: 250, height: 88)
+    }
+
+#if canImport(AgoraRtcKit)
+    private var compactVideoView: UIView {
+        if viewModel.isRemotelyConnected {
+            return viewModel.remoteVideoView
+        }
+        return viewModel.shouldShowLocalPreview ? viewModel.localVideoView : viewModel.remoteVideoView
+    }
+#endif
+
+    private func defaultCompactCenter(
+        in containerSize: CGSize,
+        safeAreaInsets: EdgeInsets,
+        bubbleSize: CGSize
+    ) -> CGPoint {
+        CGPoint(
+            x: containerSize.width - bubbleSize.width / 2 - 14,
+            y: safeAreaInsets.top + bubbleSize.height / 2 + 14
+        )
+    }
+
+    private func clampedCompactCenter(
+        _ proposed: CGPoint,
+        in containerSize: CGSize,
+        safeAreaInsets: EdgeInsets,
+        bubbleSize: CGSize
+    ) -> CGPoint {
+        let margin: CGFloat = 10
+        let minX = bubbleSize.width / 2 + margin
+        let maxX = max(minX, containerSize.width - bubbleSize.width / 2 - margin)
+        let minY = safeAreaInsets.top + bubbleSize.height / 2 + margin
+        let maxY = max(
+            minY,
+            containerSize.height - safeAreaInsets.bottom - bubbleSize.height / 2 - margin
+        )
+        return CGPoint(
+            x: min(max(proposed.x, minX), maxX),
+            y: min(max(proposed.y, minY), maxY)
+        )
+    }
+
+    private func defaultVideoPreviewCenter(
+        in containerSize: CGSize,
+        previewSize: CGSize,
+        bottomPadding: CGFloat
+    ) -> CGPoint {
+        CGPoint(
+            x: containerSize.width - previewSize.width / 2 - 12,
+            y: containerSize.height - previewSize.height / 2 - bottomPadding
+        )
+    }
+
+    private func clampedVideoPreviewCenter(
+        _ proposed: CGPoint,
+        in containerSize: CGSize,
+        previewSize: CGSize
+    ) -> CGPoint {
+        let margin: CGFloat = 12
+        let minX = previewSize.width / 2 + margin
+        let maxX = max(minX, containerSize.width - previewSize.width / 2 - margin)
+        let minY = previewSize.height / 2 + margin
+        let maxY = max(minY, containerSize.height - previewSize.height / 2 - margin)
+        return CGPoint(
+            x: min(max(proposed.x, minX), maxX),
+            y: min(max(proposed.y, minY), maxY)
+        )
+    }
+
+    @ViewBuilder
+    private var audioSurface: some View {
+        VStack(spacing: 24) {
+            ZStack {
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.teal.opacity(0.55), Color.blue.opacity(0.45)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .frame(width: 120, height: 120)
+                    .overlay(
+                        Circle()
+                            .stroke(Color.white.opacity(0.22), lineWidth: 2)
+                    )
+                Text(peerInitials(call.peerName))
+                    .font(.system(size: 44, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+            }
+            .accessibilityHidden(true)
+
+            Image(systemName: "phone.fill")
+                .font(.system(size: 28, weight: .bold))
+                .foregroundStyle(.white.opacity(0.75))
+
+            VStack(spacing: 8) {
+                Text("Voice call")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.78))
+
+                Text(viewModel.callPhaseSubtitle)
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.64))
+            }
+            .multilineTextAlignment(.center)
+        }
+    }
+
+    private func peerInitials(_ name: String) -> String {
+        let parts = name.split(separator: " ").filter { !$0.isEmpty }
+        if parts.count >= 2 {
+            return "\(parts[0].prefix(1))\(parts[1].prefix(1))".uppercased()
+        }
+        if let first = parts.first {
+            let s = String(first)
+            return String(s.prefix(2)).uppercased()
+        }
+        return "?"
+    }
+
+    @ViewBuilder
+    private var videoSurface: some View {
+#if canImport(AgoraRtcKit)
+        GeometryReader { proxy in
+            let previewWidth = max(88, min(126, proxy.size.width * 0.28))
+            let previewHeight = previewWidth * 1.36
+            let previewSize = CGSize(width: previewWidth, height: previewHeight)
+            let bottomPadding = max(82, min(112, proxy.size.height * 0.16))
+            let canSwapLayout = viewModel.isRemotelyConnected && viewModel.shouldShowLocalPreview
+            let restingPreviewCenter = videoPreviewCenter ?? defaultVideoPreviewCenter(
+                in: proxy.size,
+                previewSize: previewSize,
+                bottomPadding: bottomPadding
+            )
+            let displayedPreviewCenter = clampedVideoPreviewCenter(
+                CGPoint(
+                    x: restingPreviewCenter.x + videoPreviewDragTranslation.width,
+                    y: restingPreviewCenter.y + videoPreviewDragTranslation.height
+                ),
+                in: proxy.size,
+                previewSize: previewSize
+            )
+
+            ZStack {
+                Button {
+                    guard canSwapLayout else { return }
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        isLocalVideoPrimary.toggle()
+                    }
+                } label: {
+                    CallCanvasHost(sourceView: primaryVideoView)
+                        .ignoresSafeArea()
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSwapLayout)
+                .accessibilityLabel(canSwapLayout ? "Main video. Double tap to swap views." : "Main video")
+
+                if canSwapLayout {
+                    ZStack(alignment: .topLeading) {
+                        CallCanvasHost(sourceView: secondaryVideoView)
+                            .frame(width: previewWidth, height: previewHeight)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(Color.white.opacity(0.18), lineWidth: 1)
+                            )
+
+                        Text(isLocalVideoPrimary ? call.peerName : "You")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(Color.black.opacity(0.48))
+                            )
+                            .padding(8)
+                    }
+                    .frame(width: previewWidth, height: previewHeight)
+                    .position(displayedPreviewCenter)
+                    .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .gesture(
+                        DragGesture(minimumDistance: 4)
+                            .updating($videoPreviewDragTranslation) { value, state, _ in
+                                state = value.translation
+                            }
+                            .onEnded { value in
+                                let didMove = max(
+                                    abs(value.translation.width),
+                                    abs(value.translation.height)
+                                ) >= 8
+                                if didMove {
+                                    videoPreviewTapSuppressedUntil = Date().addingTimeInterval(0.25)
+                                }
+                                videoPreviewCenter = clampedVideoPreviewCenter(
+                                    CGPoint(
+                                        x: restingPreviewCenter.x + value.translation.width,
+                                        y: restingPreviewCenter.y + value.translation.height
+                                    ),
+                                    in: proxy.size,
+                                    previewSize: previewSize
+                                )
+                            }
+                    )
+                    .onTapGesture {
+                        guard Date() >= videoPreviewTapSuppressedUntil else { return }
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            isLocalVideoPrimary.toggle()
+                        }
+                    }
+                    .accessibilityLabel(
+                        isLocalVideoPrimary
+                            ? "Show \(call.peerName) full screen"
+                            : "Show your video full screen"
+                    )
+                    .accessibilityHint("Drag to move the small video. Double tap to swap which video fills the screen.")
+                }
+            }
+        }
+        .onChange(of: viewModel.isRemotelyConnected) { _, isConnected in
+            guard !isConnected else { return }
+            isLocalVideoPrimary = false
+        }
+#else
+        VStack(spacing: 10) {
+            Image(systemName: "video.slash.fill")
+                .font(.system(size: 46, weight: .bold))
+                .foregroundStyle(.white.opacity(0.85))
+            Text("Agora SDK is not linked.")
+                .foregroundStyle(.white.opacity(0.8))
+        }
+#endif
+    }
+
+#if canImport(AgoraRtcKit)
+    private var primaryVideoView: UIView {
+        if !viewModel.isRemotelyConnected {
+            return viewModel.shouldShowLocalPreview ? viewModel.localVideoView : viewModel.remoteVideoView
+        }
+        return isLocalVideoPrimary ? viewModel.localVideoView : viewModel.remoteVideoView
+    }
+
+    private var secondaryVideoView: UIView {
+        isLocalVideoPrimary ? viewModel.remoteVideoView : viewModel.localVideoView
+    }
+#endif
+
+    private var controls: some View {
+        HStack(spacing: 12) {
+            Button {
+                viewModel.toggleMic()
+            } label: {
+                controlPill(icon: viewModel.micIcon, tint: viewModel.micEnabled ? .white : .red)
+            }
+            .disabled(!viewModel.isJoined)
+            .accessibilityLabel(viewModel.micEnabled ? "Mute microphone" : "Unmute microphone")
+            .accessibilityHint("Controls whether others can hear you. Enabled after the call connects.")
+
+            #if canImport(AgoraRtcKit)
+            if !call.isVideo {
+                Button {
+                    viewModel.toggleSpeakerRoute()
+                } label: {
+                    controlPill(
+                        icon: viewModel.speakerRouteEnabled ? "speaker.wave.3.fill" : "speaker.slash.fill",
+                        tint: viewModel.speakerRouteEnabled ? .white : .white.opacity(0.55)
+                    )
+                }
+                .disabled(!viewModel.isJoined)
+                .accessibilityLabel(viewModel.speakerRouteEnabled ? "Speaker on" : "Speaker off")
+                .accessibilityHint("Switches between the loudspeaker and the earpiece.")
+            }
+            #endif
+
+            if call.isVideo {
+                Button {
+                    viewModel.toggleCamera()
+                } label: {
+                    controlPill(icon: viewModel.cameraIcon, tint: viewModel.cameraEnabled ? .white : .orange)
+                }
+                .disabled(!viewModel.isJoined)
+                .accessibilityLabel(viewModel.cameraEnabled ? "Turn camera off" : "Turn camera on")
+                .accessibilityHint("Controls your camera. Enabled after the call connects.")
+
+                Button {
+                    viewModel.switchCamera()
+                } label: {
+                    controlPill(icon: "arrow.triangle.2.circlepath.camera", tint: .white)
+                }
+                .disabled(!viewModel.canSwitchCamera)
+                .accessibilityLabel("Switch camera")
+                .accessibilityHint("Uses the front or back camera when the camera is on.")
+            }
+
+            Button(role: .destructive) {
+                Task { await endAndDismissCall() }
+            } label: {
+                controlPill(icon: "phone.down.fill", tint: .white, background: .red)
+            }
+            .accessibilityLabel("End call")
+            .accessibilityHint("Leaves the call and closes this screen.")
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func endAndDismissCall() async {
+        await viewModel.endCall()
+        ActiveCallCoordinator.shared.dismissIfMatching(callId: call.id)
+    }
+
+    @ViewBuilder
+    private func callStatusChip(title: String, icon: String, tint: Color) -> some View {
+        Label(title, systemImage: icon)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(tint.opacity(0.16))
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .stroke(tint.opacity(0.34), lineWidth: 1)
+            )
+    }
+
+    private func controlPill(icon: String, tint: Color, background: Color = Color.white.opacity(0.16)) -> some View {
+        Image(systemName: icon)
+            .font(.headline.weight(.bold))
+            .foregroundStyle(tint)
+            .frame(width: 52, height: 52)
+            .background(Circle().fill(background))
+            .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 1))
+    }
+}
+
+private struct CallCanvasHost: UIViewRepresentable {
+    let sourceView: UIView
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.backgroundColor = .black
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        if sourceView.superview !== uiView {
+            sourceView.removeFromSuperview()
+            sourceView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            sourceView.frame = uiView.bounds
+            uiView.addSubview(sourceView)
+        } else {
+            sourceView.frame = uiView.bounds
+        }
+    }
+}
+
+@MainActor
+final class ChatCallViewModel: NSObject, ObservableObject {
+    @Published private(set) var isJoined = false
+    @Published private(set) var micEnabled = true
+    @Published private(set) var cameraEnabled = true
+    /// Loudspeaker vs earpiece (voice calls). Synced from Agora after join / toggled in-call.
+    @Published private(set) var speakerRouteEnabled = false
+    @Published private(set) var isGroupCall = false
+    @Published private(set) var isOutgoingCall = false
+    @Published private(set) var receiverAppearsOnline = true
+    @Published var errorMessage: String?
+    @Published private(set) var statusText: String = "Connecting…"
+    @Published private(set) var shouldDismiss = false
+
+#if canImport(AgoraRtcKit)
+    let remoteVideoView = UIView(frame: .zero)
+    let localVideoView = UIView(frame: .zero)
+    private var engine: AgoraRtcEngineKit?
+    private var currentRemoteUid: UInt?
+#else
+    let remoteVideoView = UIView(frame: .zero)
+    let localVideoView = UIView(frame: .zero)
+#endif
+
+    private let functions = FunctionsService.shared
+    private var sessionListener: ListenerRegistration?
+    private var joinedCall: ChatCallDescriptor?
+    private var joinedUser: AppSessionUser?
+    private var didMarkEnded = false
+    private var outgoingRingTimeoutTask: Task<Void, Never>?
+    private let outgoingRingTimeoutSeconds: TimeInterval = 60
+    private var joiningSessionId: String?
+    private var isJoining = false
+    private var isKeepingDeviceAwake = false
+
+    private struct CallSessionContext {
+        let chatId: String
+        let callerId: String
+        let receiverId: String
+        let callType: String
+        let isGroup: Bool
+    }
+
+    var micIcon: String { micEnabled ? "mic.fill" : "mic.slash.fill" }
+    var cameraIcon: String { cameraEnabled ? "video.fill" : "video.slash.fill" }
+    var shouldShowLocalPreview: Bool { isJoined && cameraEnabled }
+    var canSwitchCamera: Bool { isJoined && cameraEnabled }
+    var isRemotelyConnected: Bool { currentRemoteUid != nil }
+    private var isOutboundRinging: Bool {
+        isOutgoingCall && !isGroupCall && receiverAppearsOnline
+    }
+
+    var connectionStatusTitle: String {
+        if isRemotelyConnected {
+            return "Connected"
+        }
+        if isOutgoingCall {
+            return isOutboundRinging ? "Ringing" : "Calling"
+        }
+        return "Connecting"
+    }
+
+    var callPhaseSubtitle: String {
+        if isRemotelyConnected {
+            return "Your call is live."
+        }
+        if isGroupCall {
+            return isOutgoingCall ? "Waiting for others to join." : "Joining the group call."
+        }
+        if isOutgoingCall {
+            return isOutboundRinging
+                ? "Ringing…"
+                : "Calling… They may see a missed call when they're back."
+        }
+        return "Connecting to \(joinedCall?.peerName ?? "caller")…"
+    }
+
+    private func ringIsOutgoingForJoinedSession() -> Bool {
+        guard let call = joinedCall, let user = joinedUser else { return true }
+        let u = user.uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        let c = call.callerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        return u == c && receiverAppearsOnline
+    }
+
+    func join(call: ChatCallDescriptor, user: AppSessionUser) async {
+        let cleanSessionId = call.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSessionId.isEmpty else {
+            ChatSoundEffects.shared.stopCallRing()
+            errorMessage = "Call session reference is missing. Close this screen and start the call again."
+            statusText = "Couldn’t connect"
+            return
+        }
+        if joiningSessionId == cleanSessionId && (isJoining || isJoined || sessionListener != nil) {
+            return
+        }
+        isJoining = true
+        joiningSessionId = cleanSessionId
+        defer { isJoining = false }
+        joinedCall = call
+        joinedUser = user
+        didMarkEnded = false
+        shouldDismiss = false
+        startSessionStateListener(call: call)
+
+        let resolvedChannelName = {
+            let cleanProvided = call.channelName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return cleanProvided.isEmpty ? "call_\(cleanSessionId)" : cleanProvided
+        }()
+
+        let outgoing =
+            user.uid.trimmingCharacters(in: .whitespacesAndNewlines)
+            == call.callerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        isOutgoingCall = outgoing
+        receiverAppearsOnline = call.receiverAppearsOnline
+        statusText = outgoing
+            ? (call.receiverAppearsOnline ? "Ringing…" : "Calling…")
+            : "Connecting…"
+        if let context = await loadCallSessionContext(callId: cleanSessionId) {
+            isGroupCall = context.isGroup
+        } else {
+            isGroupCall = false
+        }
+        if outgoing {
+            if call.receiverAppearsOnline {
+                ChatSoundEffects.shared.startCallRing(isOutgoing: true)
+            } else {
+                ChatSoundEffects.shared.stopCallRing()
+            }
+            startOutgoingRingTimeoutIfNeeded()
+        } else {
+            ChatSoundEffects.shared.stopCallRing()
+        }
+        let agoraUid = stableAgoraUid(for: user.uid)
+
+#if canImport(AgoraRtcKit)
+        do {
+            let result = try await functions.call(
+                function: .getAgoraRtcToken,
+                data: [
+                    "sessionId": cleanSessionId,
+                    "channelName": resolvedChannelName,
+                    "uid": Int(agoraUid),
+                    "role": "publisher"
+                ],
+                requiresAppCheck: true
+            )
+
+            let token = parseToken(from: result) ?? ""
+            let appId = resolveAgoraAppId(serverProvidedAppId: parseAppId(from: result))
+            guard !appId.isEmpty else {
+                throw NSError(
+                    domain: "agora",
+                    code: 1,
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "Missing Agora App ID. Set AGORA_APP_ID in VolunteersAppiOS/Config/ClientKeys.xcconfig (see ClientKeys.xcconfig.example), or deploy getAgoraRtcToken so the response includes appId."
+                    ]
+                )
+            }
+            guard !token.isEmpty else {
+                throw NSError(domain: "agora", code: 2, userInfo: [NSLocalizedDescriptionKey: "Missing Agora token."])
+            }
+
+            statusText = outgoing
+                ? (receiverAppearsOnline ? "Ringing…" : "Calling…")
+                : "Connecting…"
+            let engine = AgoraRtcEngineKit.sharedEngine(withAppId: appId, delegate: self)
+            self.engine = engine
+
+            engine.setChannelProfile(.communication)
+            engine.enableAudio()
+            engine.setDefaultAudioRouteToSpeakerphone(call.isVideo)
+
+            if call.isVideo {
+                engine.enableVideo()
+                configureLocalVideo(engine: engine)
+                engine.startPreview()
+            }
+
+            let joinCode = engine.joinChannel(
+                byToken: token,
+                channelId: resolvedChannelName,
+                info: nil,
+                uid: agoraUid,
+                joinSuccess: nil
+            )
+            if joinCode != 0 {
+                throw NSError(domain: "agora.join", code: Int(joinCode), userInfo: [NSLocalizedDescriptionKey: "Agora join failed with code \(joinCode)."])
+            }
+
+            if outgoing {
+                ChatSoundEffects.shared.restartCallRingIfWaiting(
+                    isOutgoing: true,
+                    remoteStillMissing: currentRemoteUid == nil,
+                    forceRestart: true
+                )
+            }
+
+            await markCallJoined(call: call, user: user)
+            micEnabled = true
+            cameraEnabled = call.isVideo
+            speakerRouteEnabled = engine.isSpeakerphoneEnabled()
+        } catch {
+            ChatSoundEffects.shared.stopCallRing()
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+#else
+        _ = user
+        ChatSoundEffects.shared.stopCallRing()
+        errorMessage = "Agora SDK is not linked."
+        statusText = "Unavailable"
+#endif
+    }
+
+    func leave() {
+        let sessionIdForCallKit = joinedCall?.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        outgoingRingTimeoutTask?.cancel()
+        outgoingRingTimeoutTask = nil
+        sessionListener?.remove()
+        sessionListener = nil
+        if !didMarkEnded, let joinedCall, let joinedUser {
+            didMarkEnded = true
+            Task { await markCallEnded(call: joinedCall, user: joinedUser) }
+        }
+        cleanupEngine()
+        joinedCall = nil
+        joinedUser = nil
+        joiningSessionId = nil
+        if let sessionIdForCallKit, !sessionIdForCallKit.isEmpty {
+            CallKitIncomingCallCoordinator.shared.reportCallEnded(sessionId: sessionIdForCallKit)
+        }
+    }
+
+    func endCall() async {
+        let sessionIdForCallKit = joinedCall?.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        outgoingRingTimeoutTask?.cancel()
+        outgoingRingTimeoutTask = nil
+        sessionListener?.remove()
+        sessionListener = nil
+        if !didMarkEnded, let joinedCall, let joinedUser {
+            didMarkEnded = true
+            await markCallEnded(call: joinedCall, user: joinedUser)
+        }
+        cleanupEngine()
+        joinedCall = nil
+        joinedUser = nil
+        joiningSessionId = nil
+        if let sessionIdForCallKit, !sessionIdForCallKit.isEmpty {
+            CallKitIncomingCallCoordinator.shared.reportCallEnded(sessionId: sessionIdForCallKit)
+        }
+    }
+
+    private func cleanupEngine() {
+        ChatSoundEffects.shared.stopCallRing()
+#if canImport(AgoraRtcKit)
+        if let engine {
+            engine.muteLocalAudioStream(true)
+            engine.muteLocalVideoStream(true)
+            engine.stopPreview()
+            engine.leaveChannel(nil)
+        }
+        AgoraRtcEngineKit.destroy()
+        engine = nil
+        currentRemoteUid = nil
+#endif
+        isJoined = false
+        speakerRouteEnabled = false
+        statusText = "Ended"
+    }
+
+    func beginKeepingDeviceAwake() {
+        guard !isKeepingDeviceAwake else { return }
+        isKeepingDeviceAwake = true
+        CallKeepAwake.begin()
+    }
+
+    func endKeepingDeviceAwake() {
+        guard isKeepingDeviceAwake else { return }
+        isKeepingDeviceAwake = false
+        CallKeepAwake.end()
+    }
+
+    func toggleSpeakerRoute() {
+#if canImport(AgoraRtcKit)
+        guard let engine, isJoined else { return }
+        speakerRouteEnabled.toggle()
+        engine.setEnableSpeakerphone(speakerRouteEnabled)
+#endif
+    }
+
+    private func startSessionStateListener(call: ChatCallDescriptor) {
+        let cleanCallId = call.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanCallId.isEmpty else { return }
+
+        sessionListener?.remove()
+        sessionListener = Firestore.firestore()
+            .collection(FirestoreCollection.callSessions.rawValue)
+            .document(cleanCallId)
+            .addSnapshotListener { [weak self] snapshot, _ in
+                guard let self else { return }
+                let status = (snapshot?.data()?["status"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased() ?? ""
+                guard ["ended", "declined", "missed"].contains(status) else { return }
+
+                Task { @MainActor in
+                    guard !self.didMarkEnded else { return }
+                    self.didMarkEnded = true
+                    self.cleanupEngine()
+                    CallKitIncomingCallCoordinator.shared.reportCallEnded(sessionId: cleanCallId)
+                    self.shouldDismiss = true
+                }
+            }
+    }
+
+    private func markCallJoined(call: ChatCallDescriptor, user: AppSessionUser) async {
+        let cleanCallId = call.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanUid = user.uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCallerId = call.callerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanCallId.isEmpty, !cleanUid.isEmpty else { return }
+        let context = await loadCallSessionContext(callId: cleanCallId)
+
+        var update: [String: Any] = [
+            "acceptedParticipantIds": FieldValue.arrayUnion([cleanUid]),
+            "updatedAt": FieldValue.serverTimestamp()
+        ]
+
+        if let context, !context.isGroup, !cleanCallerId.isEmpty, cleanUid != cleanCallerId {
+            update["status"] = "accepted"
+            update["answeredAt"] = FieldValue.serverTimestamp()
+        }
+
+        try? await Firestore.firestore()
+            .collection(FirestoreCollection.callSessions.rawValue)
+            .document(cleanCallId)
+            .updateData(update)
+    }
+
+    private func markCallEnded(call: ChatCallDescriptor, user: AppSessionUser) async {
+        let cleanCallId = call.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanUid = user.uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanCallId.isEmpty, !cleanUid.isEmpty else { return }
+        let context = await loadCallSessionContext(callId: cleanCallId)
+        let shouldEndWholeCall: Bool = {
+            guard let context else { return true }
+            if !context.isGroup { return true }
+            return cleanUid == context.callerId
+        }()
+
+        let ref = Firestore.firestore()
+            .collection(FirestoreCollection.callSessions.rawValue)
+            .document(cleanCallId)
+        let snap = try? await ref.getDocument()
+        let currentStatus = ((snap?.data()?["status"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+
+        var update: [String: Any] = [
+            "endedParticipantIds": FieldValue.arrayUnion([cleanUid]),
+            "updatedAt": FieldValue.serverTimestamp()
+        ]
+        if shouldEndWholeCall {
+            let callerId = context?.callerId ?? call.callerId.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isCaller = !callerId.isEmpty && cleanUid == callerId
+            let unansweredOutgoing = isCaller
+                && currentStatus == "ringing"
+                && currentRemoteUid == nil
+                && context?.isGroup != true
+            update["status"] = unansweredOutgoing ? "missed" : "ended"
+            update["endedAt"] = FieldValue.serverTimestamp()
+        }
+
+        try? await ref.updateData(update)
+
+        guard shouldEndWholeCall else { return }
+    }
+
+    private func markCallMissed(call: ChatCallDescriptor, user: AppSessionUser) async {
+        let cleanCallId = call.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanUid = user.uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanCallId.isEmpty, !cleanUid.isEmpty else { return }
+        let context = await loadCallSessionContext(callId: cleanCallId)
+        guard context?.isGroup != true else { return }
+
+        let ref = Firestore.firestore()
+            .collection(FirestoreCollection.callSessions.rawValue)
+            .document(cleanCallId)
+        let snap = try? await ref.getDocument()
+        let currentStatus = ((snap?.data()?["status"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard currentStatus == "ringing" else { return }
+
+        try? await ref.updateData([
+            "status": "missed",
+            "endedParticipantIds": FieldValue.arrayUnion([cleanUid]),
+            "endedAt": FieldValue.serverTimestamp(),
+            "updatedAt": FieldValue.serverTimestamp(),
+        ])
+    }
+
+    private func startOutgoingRingTimeoutIfNeeded() {
+        outgoingRingTimeoutTask?.cancel()
+        guard isOutgoingCall, !isGroupCall else { return }
+        outgoingRingTimeoutTask = Task { [weak self] in
+            guard let self else { return }
+            let nanos = UInt64(self.outgoingRingTimeoutSeconds * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: nanos)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard !self.didMarkEnded,
+                      self.isOutgoingCall,
+                      self.currentRemoteUid == nil,
+                      let call = self.joinedCall,
+                      let user = self.joinedUser else {
+                    return
+                }
+                self.didMarkEnded = true
+                let sessionId = call.id.trimmingCharacters(in: .whitespacesAndNewlines)
+                Task {
+                    await self.markCallMissed(call: call, user: user)
+                    await MainActor.run {
+                        self.cleanupEngine()
+                        if !sessionId.isEmpty {
+                            CallKitIncomingCallCoordinator.shared.reportCallEnded(sessionId: sessionId)
+                        }
+                        self.shouldDismiss = true
+                    }
+                }
+            }
+        }
+    }
+
+    func toggleMic() {
+#if canImport(AgoraRtcKit)
+        guard let engine else { return }
+        micEnabled.toggle()
+        engine.muteLocalAudioStream(!micEnabled)
+#endif
+    }
+
+    func toggleCamera() {
+#if canImport(AgoraRtcKit)
+        guard let engine else { return }
+        cameraEnabled.toggle()
+        engine.muteLocalVideoStream(!cameraEnabled)
+        if cameraEnabled {
+            engine.startPreview()
+        } else {
+            engine.stopPreview()
+        }
+#endif
+    }
+
+    func switchCamera() {
+#if canImport(AgoraRtcKit)
+        engine?.switchCamera()
+#endif
+    }
+
+#if canImport(AgoraRtcKit)
+    private func configureLocalVideo(engine: AgoraRtcEngineKit) {
+        let canvas = AgoraRtcVideoCanvas()
+        canvas.uid = 0
+        canvas.view = localVideoView
+        canvas.renderMode = .hidden
+        engine.setupLocalVideo(canvas)
+    }
+
+    private func configureRemoteVideo(engine: AgoraRtcEngineKit, uid: UInt) {
+        let canvas = AgoraRtcVideoCanvas()
+        canvas.uid = uid
+        canvas.view = remoteVideoView
+        canvas.renderMode = .hidden
+        engine.setupRemoteVideo(canvas)
+    }
+
+    private func resolveAgoraAppId(serverProvidedAppId: String?) -> String {
+        let fromClient = ClientRuntimeConfig.agoraAppId
+        if !fromClient.isEmpty {
+            return fromClient
+        }
+        if let envAppId = ProcessInfo.processInfo.environment["AGORA_APP_ID"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !envAppId.isEmpty {
+            return envAppId
+        }
+        if let serverProvidedAppId, !serverProvidedAppId.isEmpty {
+            return serverProvidedAppId
+        }
+        return ""
+    }
+#endif
+
+    private func parseToken(from result: Any?) -> String? {
+        if let token = (result as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+            return token
+        }
+        guard let map = result as? [String: Any] else { return nil }
+        for key in ["token", "rtcToken", "agoraRtcToken", "agora_token"] {
+            if let token = (map[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !token.isEmpty {
+                return token
+            }
+        }
+        if let nested = map["data"] as? [String: Any], let token = parseToken(from: nested) { return token }
+        if let nested = map["result"] as? [String: Any], let token = parseToken(from: nested) { return token }
+        return nil
+    }
+
+    private func parseAppId(from result: Any?) -> String? {
+        guard let map = result as? [String: Any] else { return nil }
+        for key in ["appId", "agoraAppId", "agora_app_id", "app_id"] {
+            if let appId = (map[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !appId.isEmpty {
+                return appId
+            }
+        }
+        if let nested = map["data"] as? [String: Any], let appId = parseAppId(from: nested) { return appId }
+        if let nested = map["result"] as? [String: Any], let appId = parseAppId(from: nested) { return appId }
+        return nil
+    }
+
+    private func stableAgoraUid(for firebaseUid: String) -> UInt {
+        let cleanUid = firebaseUid.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hash = javaStringHashCode(cleanUid)
+        if hash == Int32.min {
+            return 1
+        }
+        let positive = abs(Int(hash))
+        return UInt(max(positive, 1))
+    }
+
+    private func javaStringHashCode(_ text: String) -> Int32 {
+        var hash: Int32 = 0
+        for codeUnit in text.utf16 {
+            hash = hash &* 31 &+ Int32(codeUnit)
+        }
+        return hash
+    }
+
+    private func loadCallSessionContext(callId: String) async -> CallSessionContext? {
+        let cleanCallId = callId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanCallId.isEmpty else { return nil }
+        guard let snapshot = try? await Firestore.firestore()
+            .collection(FirestoreCollection.callSessions.rawValue)
+            .document(cleanCallId)
+            .getDocument(),
+              let data = snapshot.data() else {
+            return nil
+        }
+
+        let chatId = ((data["chatId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let callerId = ((data["callerId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let receiverId = ((data["receiverId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let callType = ((data["callType"] as? String) ?? "audio").trimmingCharacters(in: .whitespacesAndNewlines)
+        let participantIds = (data["participantIds"] as? [String] ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let isGroupFlag = data["isGroup"] as? Bool ?? false
+        let isGroup = isGroupFlag || participantIds.count > 2
+        guard !chatId.isEmpty else { return nil }
+
+        return CallSessionContext(
+            chatId: chatId,
+            callerId: callerId,
+            receiverId: receiverId,
+            callType: callType.isEmpty ? "audio" : callType,
+            isGroup: isGroup
+        )
+    }
+
+}
+
+#if canImport(AgoraRtcKit)
+extension ChatCallViewModel: AgoraRtcEngineDelegate {
+    nonisolated func rtcEngine(_ engine: AgoraRtcEngineKit, didJoinChannel channel: String, withUid uid: UInt, elapsed: Int) {
+        Task { @MainActor in
+            self.isJoined = true
+            self.speakerRouteEnabled = engine.isSpeakerphoneEnabled()
+            if self.isGroupCall {
+                self.statusText = self.isOutgoingCall ? "Waiting for others…" : "Joined group call"
+            } else {
+                self.statusText = self.isOutgoingCall
+                    ? (self.receiverAppearsOnline ? "Ringing…" : "Calling…")
+                    : "Connecting…"
+            }
+            if self.ringIsOutgoingForJoinedSession() {
+                ChatSoundEffects.shared.restartCallRingIfWaiting(
+                    isOutgoing: true,
+                    remoteStillMissing: self.currentRemoteUid == nil,
+                    forceRestart: true
+                )
+            } else {
+                ChatSoundEffects.shared.stopCallRing()
+            }
+        }
+    }
+
+    nonisolated func rtcEngine(_ engine: AgoraRtcEngineKit, didJoinedOfUid uid: UInt, elapsed: Int) {
+        Task { @MainActor in
+            ChatSoundEffects.shared.stopCallRing()
+            self.outgoingRingTimeoutTask?.cancel()
+            self.outgoingRingTimeoutTask = nil
+            self.currentRemoteUid = uid
+            self.configureRemoteVideo(engine: engine, uid: uid)
+            self.speakerRouteEnabled = engine.isSpeakerphoneEnabled()
+            self.statusText = "Connected"
+        }
+    }
+
+    nonisolated func rtcEngine(_ engine: AgoraRtcEngineKit, didOfflineOfUid uid: UInt, reason: AgoraUserOfflineReason) {
+        Task { @MainActor in
+            self.currentRemoteUid = nil
+            self.statusText = "Peer left"
+        }
+    }
+
+    nonisolated func rtcEngine(_ engine: AgoraRtcEngineKit, didOccurError errorCode: AgoraErrorCode) {
+        Task { @MainActor in
+            self.errorMessage = "Agora error: \(errorCode.rawValue)"
+        }
+    }
+}
+#endif

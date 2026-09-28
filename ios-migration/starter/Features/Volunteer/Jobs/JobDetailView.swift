@@ -1,9 +1,11 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct JobDetailView: View {
     let jobId: String
     let user: AppSessionUser
     @StateObject private var viewModel = JobDetailViewModel()
+    @State private var showResumeImporter = false
 
     var body: some View {
         ScrollView {
@@ -85,6 +87,8 @@ struct JobDetailView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
+
+                    resumeSection
                 } else {
                     Text("Job not found.")
                         .foregroundStyle(.secondary)
@@ -99,6 +103,21 @@ struct JobDetailView: View {
             }
         }
         .task { await viewModel.load(jobId: jobId, user: user) }
+        .fileImporter(
+            isPresented: $showResumeImporter,
+            allowedContentTypes: [.pdf],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                Task { await viewModel.uploadResume(jobId: jobId, user: user, fileURL: url) }
+            case .failure(let error):
+                Task { @MainActor in
+                    viewModel.errorMessage = error.localizedDescription
+                }
+            }
+        }
         .alert("Error", isPresented: Binding(
             get: { viewModel.errorMessage != nil },
             set: { if !$0 { viewModel.errorMessage = nil } }
@@ -107,6 +126,55 @@ struct JobDetailView: View {
         } message: {
             Text(viewModel.errorMessage ?? "Unknown error")
         }
+    }
+
+    @ViewBuilder
+    private var resumeSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Resume")
+                .font(.headline)
+
+            if viewModel.actionState == .canApply {
+                Text("After you apply, you can upload a PDF resume here so the employer can review it.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else if viewModel.isApplied {
+                if let urlString = viewModel.application?.resumeDownloadUrl,
+                   let url = URL(string: urlString),
+                   !urlString.isEmpty {
+                    Link(destination: url) {
+                        Label(
+                            viewModel.application?.resumeFileName ?? "View resume (PDF)",
+                            systemImage: "doc.richtext"
+                        )
+                    }
+                    .font(.subheadline.weight(.semibold))
+                } else {
+                    Text("No resume uploaded yet.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+
+                Button {
+                    showResumeImporter = true
+                } label: {
+                    if viewModel.isUploadingResume {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                    } else {
+                        Text(viewModel.application?.resumeDownloadUrl == nil ? "Upload resume (PDF)" : "Replace resume (PDF)")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(viewModel.isUploadingResume)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: .secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var applyActionBar: some View {

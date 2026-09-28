@@ -10,103 +10,101 @@ struct EmployerPostedJobsView: View {
     @State private var selectedDetailsJob: JobRecord?
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if viewModel.isLoading {
-                    ProgressView("Loading posted jobs...")
-                } else if viewModel.jobs.isEmpty {
-                    Text("No jobs posted yet.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    List {
-                        Section {
-                            dashboardSummary
-                        }
+        Group {
+            if viewModel.isLoading {
+                ProgressView("Loading posted jobs...")
+            } else if viewModel.jobs.isEmpty {
+                Text("No jobs posted yet.")
+                    .foregroundStyle(.secondary)
+            } else {
+                List {
+                    Section {
+                        dashboardSummary
+                    }
 
-                        Section {
-                            Picker("Status", selection: $viewModel.selectedFilter) {
-                                ForEach(EmployerJobsFilter.allCases) { filter in
-                                    Text(filter.title).tag(filter)
-                                }
+                    Section {
+                        Picker("Status", selection: $viewModel.selectedFilter) {
+                            ForEach(EmployerJobsFilter.allCases) { filter in
+                                Text(filter.title).tag(filter)
                             }
-                            .pickerStyle(.segmented)
                         }
+                        .pickerStyle(.segmented)
+                    }
 
-                        Section("Manage Jobs") {
-                            if viewModel.filteredJobs.isEmpty {
-                                Text("No jobs in this filter.")
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                ForEach(viewModel.filteredJobs) { job in
-                                    EmployerPostedJobRow(
-                                        job: job,
-                                        applicantsCount: viewModel.applicationsCount(for: job.id ?? ""),
-                                        pendingCount: viewModel.pendingApplicationsCount(for: job.id ?? ""),
-                                        onManageApplicants: {
-                                            guard let jobId = job.id, !jobId.isEmpty else { return }
-                                            reviewingApplicantsForJob = job
-                                        },
-                                        onDetails: {
-                                            selectedDetailsJob = job
-                                        },
-                                        onEdit: {
-                                            editingJob = job
-                                        },
-                                        onToggleStatus: {
-                                            guard let jobId = job.id, !jobId.isEmpty else { return }
-                                            Task { await viewModel.toggleJobStatus(jobId: jobId, currentStatus: job.status, uid: user.uid) }
-                                        },
-                                        onDelete: {
-                                            guard let jobId = job.id, !jobId.isEmpty else { return }
-                                            Task { await viewModel.deleteJob(jobId: jobId, uid: user.uid) }
-                                        }
-                                    )
-                                }
+                    Section("Manage Jobs") {
+                        if viewModel.filteredJobs.isEmpty {
+                            Text("No jobs in this filter.")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(viewModel.filteredJobs) { job in
+                                EmployerPostedJobRow(
+                                    job: job,
+                                    applicantsCount: viewModel.applicationsCount(for: job.id ?? ""),
+                                    pendingCount: viewModel.pendingApplicationsCount(for: job.id ?? ""),
+                                    onManageApplicants: {
+                                        guard let jobId = job.id, !jobId.isEmpty else { return }
+                                        reviewingApplicantsForJob = job
+                                    },
+                                    onDetails: {
+                                        selectedDetailsJob = job
+                                    },
+                                    onEdit: {
+                                        editingJob = job
+                                    },
+                                    onToggleStatus: {
+                                        guard let jobId = job.id, !jobId.isEmpty else { return }
+                                        Task { await viewModel.toggleJobStatus(jobId: jobId, currentStatus: job.status, uid: user.uid) }
+                                    },
+                                    onDelete: {
+                                        guard let jobId = job.id, !jobId.isEmpty else { return }
+                                        Task { await viewModel.deleteJob(jobId: jobId, uid: user.uid) }
+                                    }
+                                )
                             }
                         }
                     }
                 }
             }
-            .navigationTitle("My Posted Jobs")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showingComposer = true
-                    } label: {
-                        Image(systemName: "plus")
-                    }
+        }
+        .navigationTitle("My Posted Jobs")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showingComposer = true
+                } label: {
+                    Image(systemName: "plus")
                 }
             }
-            .task { await viewModel.refresh(uid: user.uid) }
-            .refreshable { await viewModel.refresh(uid: user.uid) }
-            .sheet(isPresented: $showingComposer) {
-                EmployerJobComposerView(user: user) {
-                    Task { await viewModel.refresh(uid: user.uid) }
-                }
+        }
+        .task { await viewModel.refresh(uid: user.uid) }
+        .refreshable { await viewModel.refresh(uid: user.uid) }
+        .sheet(isPresented: $showingComposer) {
+            EmployerJobComposerView(user: user) {
+                Task { await viewModel.refresh(uid: user.uid) }
             }
-            .sheet(item: $editingJob) { job in
-                EmployerJobComposerView(user: user, existingJob: job) {
-                    Task { await viewModel.refresh(uid: user.uid) }
-                }
+        }
+        .sheet(item: $editingJob) { job in
+            EmployerJobComposerView(user: user, existingJob: job) {
+                Task { await viewModel.refresh(uid: user.uid) }
             }
-            .sheet(item: $reviewingApplicantsForJob) { job in
-                EmployerApplicationsReviewView(
-                    user: user,
-                    jobId: job.id,
-                    jobTitle: job.title
-                )
-            }
-            .sheet(item: $selectedDetailsJob) { job in
-                EmployerJobDetailView(job: job)
-            }
-            .alert("Error", isPresented: Binding(
-                get: { viewModel.errorMessage != nil },
-                set: { if !$0 { viewModel.errorMessage = nil } }
-            )) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(viewModel.errorMessage ?? "Unknown error")
-            }
+        }
+        .sheet(item: $reviewingApplicantsForJob) { job in
+            EmployerApplicationsReviewView(
+                user: user,
+                jobId: job.id,
+                jobTitle: job.title
+            )
+        }
+        .sheet(item: $selectedDetailsJob) { job in
+            EmployerJobDetailView(job: job)
+        }
+        .alert("Error", isPresented: Binding(
+            get: { viewModel.errorMessage != nil },
+            set: { if !$0 { viewModel.errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(viewModel.errorMessage ?? "Unknown error")
         }
     }
 

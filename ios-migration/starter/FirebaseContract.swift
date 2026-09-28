@@ -41,6 +41,8 @@ enum FirestoreSubcollection: String {
     case beneficiaries
     case invitations
     case chatInvitations = "chat_invitations"
+    case blockedUsers = "blocked_users"
+    case blockedUsersLegacy = "blockedUsers"
     case blindDateInvitations
     case blindDateSentInvitations
     case hostedEvents
@@ -51,6 +53,8 @@ enum FirestoreSubcollection: String {
     case eventApplications = "event_applications"
     case messages
     case callLogs = "call_logs"
+    /// Denormalized call log entries for Social Inbox (written by Cloud Functions only).
+    case callHistory = "call_history"
     case comments
 }
 
@@ -61,6 +65,8 @@ enum FirestoreCollectionGroup: String {
 
 enum CallableFunction: String, CaseIterable {
     case getAgoraRtcToken
+    case applyForEvent
+    case postSponsoredAd
     case requestEmailVerificationCode
     case verifyEmailVerificationCode
     case bootstrapOwnerSelf
@@ -72,6 +78,8 @@ enum CallableFunction: String, CaseIterable {
     case createBeneficiaryVerification
     case initiateTransfer
     case payForAgentRole
+    case processAgentCashIn
+    case createAgentPayoutCode
     case processAgentPayout
     case cashOutAgentEarnings
     case cashOutOwnerRevenue
@@ -80,14 +88,26 @@ enum CallableFunction: String, CaseIterable {
     case createUsBankAccountSetupIntent
     case addUsBankAccountFromFinancialConnections
     case requestMobileMoneyMethodVerification
+    case requestExternalDeposit
+    case requestMobileMoneyCashIn
+    case requestMobileMoneyCashOut
+    case listRecipientPayoutMethods
+    case requestMobileMoneyPhoneOtp
+    case verifyMobileMoneyPhoneOtp
     case createConnectAccount
     case createConnectOnboardingLink
     case getConnectAccountStatus
     case adminAddSupportAssociate
+    case ownerGrantAdminByEmail
+    case ownerSaveFeeSettings
+    case ownerSaveSystemConfig
     case supportListUsers
     case supportGetUserAccountDetails
     case adminListPayoutRequests
+    case adminListDepositRequests
     case adminReversePayoutRequestsCallable
+    case adminBackfillMindLoomCommentsCount
+    case createOrganizerWalletTransfer
 }
 
 enum StorageFolder: String {
@@ -103,6 +123,7 @@ enum StorageFolder: String {
     case ads
     case garageSales = "garage_sales"
     case marketplaceImages = "marketplace_images"
+    case chatAttachments = "chat_attachments"
 }
 
 enum FirestorePathBuilder {

@@ -5,78 +5,100 @@ struct ForgotPasswordView: View {
     @StateObject private var viewModel = ForgotPasswordViewModel()
 
     var body: some View {
-        Form {
-            Section {
-                VStack(spacing: 8) {
-                    HStack(spacing: 10) {
-                        BrandSymbolView(
-                            assetName: BrandAsset.appLogo,
-                            fallbackSystemName: "person.3.sequence.fill",
-                            size: 56,
-                            useTemplate: false
-                        )
-                        BrandSymbolView(
-                            assetName: BrandAsset.companyMark,
-                            fallbackSystemName: "building.2.fill",
-                            size: 28,
-                            useTemplate: false
-                        )
+        ZStack {
+            AuthModernBackground()
+
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 14) {
+                    AuthHeroCard {
+                        VStack(spacing: 10) {
+                            AuthBrandHeader(logoSize: 56, titleColor: .white)
+                            Text("Recover your account")
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(.white)
+                            Text("We’ll email you a secure reset link.")
+                                .font(.footnote)
+                                .foregroundStyle(.white.opacity(0.82))
+                        }
+                        .frame(maxWidth: .infinity)
                     }
-                    Text("Recover Your Account")
-                        .font(.title3.weight(.semibold))
-                    Text("Send a secure reset link for your app account")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity)
-            }
 
-            Section("Dashboard Home") {
-                Text("Reset works for Volunteer, Organizer, Employer, and Staff accounts.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+                    AuthModernCard {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Reset link email")
+                                .font(.headline.weight(.semibold))
+                                .foregroundStyle(.white)
+                            Text("Password reset works for Volunteer, Organizer, Employer, and staff accounts.")
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.76))
 
-            Section("Reset Password") {
-                TextField("Email", text: $viewModel.email)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled(true)
-                    .keyboardType(.emailAddress)
-                    .textContentType(.emailAddress)
-                    .submitLabel(.send)
-            }
+                            AuthModernTextField(
+                                title: "Email address",
+                                systemImage: "envelope.fill",
+                                text: $viewModel.email,
+                                keyboardType: .emailAddress,
+                                textContentType: .emailAddress,
+                                isSecure: false,
+                                submitLabel: .send
+                            )
+                        }
+                    }
 
-            Section {
-                Button(viewModel.isLoading ? "Sending..." : "Send Reset Link") {
-                    Task { await viewModel.sendResetLink() }
-                }
-                .disabled(viewModel.isLoading)
-            }
+                    if let errorMessage = viewModel.errorMessage {
+                        AuthModernBanner(tone: .error, message: errorMessage)
+                    }
 
-            if let statusMessage = viewModel.statusMessage {
-                Section("Status") {
-                    Text(statusMessage).foregroundStyle(.green)
-                }
-            }
+                    if let statusMessage = viewModel.statusMessage {
+                        AuthModernBanner(tone: .success, message: statusMessage)
+                    }
 
-            Section("Navigation") {
-                Button("Back to Login") {
-                    dismiss()
-                }
-                NavigationLink("Enter verification code") {
-                    EmailVerificationView(prefilledEmail: viewModel.email)
-                }
-                NavigationLink("Create Account") {
-                    SignUpView()
-                }
-            }
+                    Text("Password recovery uses the reset link sent to your email. It does not use the account verification code screen.")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.64))
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
-            if let errorMessage = viewModel.errorMessage {
-                Section("Error") {
-                    Text(errorMessage).foregroundStyle(.red)
+                    HStack(spacing: 14) {
+                        Button {
+                            dismiss()
+                        } label: {
+                            AuthModernTextButtonLabel(title: "Back to login", systemImage: "chevron.left")
+                        }
+                        .buttonStyle(.plain)
+
+                        NavigationLink { SignUpView() } label: {
+                            AuthModernTextButtonLabel(title: "Create account", systemImage: "person.badge.plus")
+                        }
+                        .buttonStyle(.plain)
+
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.top, 2)
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 120)
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 10) {
+                AuthModernPrimaryButton(
+                    title: viewModel.isLoading ? "Sending..." : "Send Reset Link",
+                    isLoading: viewModel.isLoading,
+                    isDisabled: viewModel.isLoading
+                ) {
+                    Task { await viewModel.sendResetLink() }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 12)
+            .background(
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .opacity(0.72)
+            )
+        }
         .navigationTitle("Forgot Password")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

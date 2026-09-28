@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import FirebaseCore
 
 @MainActor
 final class EventsListViewModel: ObservableObject {
@@ -52,4 +53,3 @@ final class EventsListViewModel: ObservableObject {
         }
     }
 }
-

@@ -1,0 +1,17 @@
+// Shared app configuration (safe to commit).
+//
+// Secrets and third-party **client** keys live in `ClientKeys.xcconfig` (same folder),
+// which is gitignored. Copy `ClientKeys.xcconfig.example` → `ClientKeys.xcconfig` and fill values.
+// Later assignments win: `#include?` pulls in `ClientKeys.xcconfig` when present.
+//
+// Keys exposed to the app (each key is set twice: `StripeClientInfo.plist` + target `INFOPLIST_KEY_*` so merges stay redundant).
+// - MAPS_API_KEY, GMSApiKey (Google Maps SDK), GEMINI_API_KEY, AGORA_APP_ID
+// - STRIPE_PUBLISHABLE_KEY, stripe_publishable_key (Android parity)
+
+MAPS_API_KEY =
+GEMINI_API_KEY =
+AGORA_APP_ID =
+STRIPE_PUBLISHABLE_KEY =
+INFOPLIST_KEY_NSFaceIDUsageDescription = "Volunteers App uses Face ID to quickly and securely unlock your wallet."
+
+#include? "ClientKeys.xcconfig"

@@ -1,5 +1,7 @@
 package com.example.volunteersApp.wallet
 
+import android.content.Intent
+import android.net.Uri
 import android.text.format.DateUtils
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
@@ -47,9 +49,27 @@ import com.stripe.android.model.DelicateCardDetailsApi
 import com.stripe.android.model.Token
 import com.stripe.android.view.CardInputWidget
 import com.stripe.android.ApiResultCallback
+import java.text.SimpleDateFormat
 import java.text.NumberFormat
 import java.util.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private fun normalizeMobileMoneyPhoneForDialCode(phone: String, dialCode: String): String {
+    val dialDigits = dialCode.filter { it.isDigit() }
+    var phoneDigits = phone.filter { it.isDigit() }
+    if (dialDigits.isNotEmpty() && phoneDigits.startsWith("0") && !phoneDigits.startsWith(dialDigits)) {
+        val stripped = phoneDigits.dropWhile { it == '0' }
+        if (stripped.length in 8..15) {
+            phoneDigits = stripped
+        }
+    }
+    return if (dialDigits.isNotEmpty() && !phoneDigits.startsWith(dialDigits)) {
+        "+$dialDigits$phoneDigits"
+    } else {
+        "+$phoneDigits"
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -87,9 +107,15 @@ fun TransactScreen(
     var isMobileMoneyMode by remember { mutableStateOf(false) }
     var appUserRecentRecipients by remember { mutableStateOf(emptyList<User>()) }
 
-    val amountValue = amount.toDoubleOrNull() ?: 0.0
-    val walletInsufficient = amountValue > uiState.currentBalance
     val selectedSource = uiState.selectedPaymentMethod
+    val isMobileMoneyRecipient = selectedRecipient is Beneficiary
+    val externalFundingAllowed = isMobileMoneyRecipient
+    val amountValue = amount.toDoubleOrNull() ?: 0.0
+    val walletInsufficient = selectedSource == null && amountValue > uiState.currentBalance
+    val mobileMoneyConversionReady =
+        viewModel.hasLiveConversionForRecipient(selectedRecipient, amountValue)
+    val mobileMoneyConversionMessage =
+        viewModel.liveConversionStatusMessage(selectedRecipient, amountValue)
     val appUserRecipientPool = remember(appUserRecentRecipients, uiState.searchResults) {
         (appUserRecentRecipients + uiState.searchResults)
             .filter { it.uid.isNotBlank() }
@@ -128,6 +154,20 @@ fun TransactScreen(
             }
         }
         viewModel.autoSelectFundingForBeneficiary(selectedRecipient, amountValue)
+    }
+
+    LaunchedEffect(
+        selectedRecipient,
+        amountValue,
+        uiState.currentCurrency,
+        selectedSource?.id,
+        uiState.isFirebaseReady
+    ) {
+        if (selectedRecipient is Beneficiary && amountValue > 0 && uiState.isFirebaseReady) {
+            // Wait for the user to finish typing and for funding selection to settle.
+            delay(350)
+            viewModel.ensureLiveConversionForRecipient(selectedRecipient, amountValue)
+        }
     }
 
     Scaffold(
@@ -399,12 +439,6 @@ fun TransactScreen(
                         amount = it
                         val nextAmount = it.toDoubleOrNull() ?: 0.0
                         viewModel.autoSelectFundingForBeneficiary(selectedRecipient, nextAmount)
-                        if (nextAmount > 0 && uiState.conversionRate == null && !uiState.isRateLoading) {
-                            when (val recipient = selectedRecipient) {
-                                is User -> viewModel.onRecipientSelected(recipient)
-                                is Beneficiary -> viewModel.onBeneficiarySelected(recipient)
-                            }
-                        }
                     }
                 },
                 label = { Text("Amount to send") },
@@ -418,7 +452,10 @@ fun TransactScreen(
                     is User -> uiState.recipientCountry ?: ""
                     else -> ""
                 }
-                if (uiState.conversionRate != null) {
+                if (!uiState.isRateLoading &&
+                    uiState.conversionRate != null &&
+                    (!isMobileMoneyRecipient || mobileMoneyConversionReady)
+                ) {
                     ConversionPreviewCard(amountValue, uiState, recipientCountry)
                 } else {
                     ExchangeRateStatusCard(
@@ -434,19 +471,70 @@ fun TransactScreen(
                 currentBalance = uiState.currentBalance,
                 currency = uiState.currentCurrency,
                 isWalletInsufficient = walletInsufficient,
-                selectedSource = selectedSource
+                selectedSource = selectedSource,
+                allowExternalFunding = externalFundingAllowed
             ) { showSourcePicker = true }
 
             // --- RECENT ACTIVITY DROPDOWN ---
             RecentTransactionsSection(uiState.recentTransactions)
 
+            uiState.transferSupportContext?.let { supportContext ->
+                TransferSupportCard(
+                    context = supportContext,
+                    message = viewModel.afriexProviderBlockMessage(supportContext),
+                    guidance = viewModel.afriexApiApprovalGuidance(supportContext),
+                    onContactSupport = {
+                        val intent = buildTransferSupportEmailIntent(supportContext)
+                        try {
+                            context.startActivity(intent)
+                        } catch (_: Exception) {
+                            Toast.makeText(
+                                context,
+                                "No email app found. Contact support@softsolutionstech.com.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    },
+                    onDismiss = { viewModel.clearTransferSupportContext() }
+                )
+            }
+
             // --- ACTION BUTTON ---
             Spacer(Modifier.height(16.dp)) // Provides space before the final button
+            if (!mobileMoneyConversionMessage.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = mobileMoneyConversionMessage,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isMobileMoneyRecipient && !uiState.isRateLoading) {
+                        TextButton(
+                            onClick = {
+                                viewModel.refreshLiveConversionForRecipient(
+                                    selectedRecipient,
+                                    amountValue
+                                )
+                            }
+                        ) {
+                            Text("Refresh quote")
+                        }
+                    }
+                }
+            }
             Button(
                 onClick = { showConfirmDialog = true },
                 enabled = !uiState.isProcessing
                     && amountValue > 0
                     && selectedRecipient != null
+                    && !walletInsufficient
+                    && mobileMoneyConversionReady
+                    && (selectedRecipient !is User || selectedSource == null)
                     && (selectedRecipient !is User
                         || uiState.selectedDestinationType == DestinationType.WALLET
                         || uiState.selectedRecipientMethod != null),
@@ -489,10 +577,10 @@ fun TransactScreen(
                 }
                 
                 // Calculate recipient amount for mobile money
-                val confirmationText = if (isMobileMoney && uiState.conversionRate != null && uiState.targetCurrency != null) {
+                val confirmationText = if (isMobileMoney && uiState.conversionRate != null) {
                     val recipientAmount = amountValue * (uiState.conversionRate ?: 1.0)
                     val formatter = NumberFormat.getCurrencyInstance().apply {
-                        this.currency = try { Currency.getInstance(uiState.targetCurrency!!) } catch (e: Exception) { Currency.getInstance("USD") }
+                        this.currency = try { Currency.getInstance(uiState.targetCurrency) } catch (e: Exception) { Currency.getInstance("USD") }
                     }
                     "You are sending ${formatter.format(recipientAmount)} ${uiState.targetCurrency} to $recipientName's $destinationLabel.\n\nYou will be charged: $${String.format("%.2f", amountValue)} USD\n\nMobile money fees will apply."
                 } else {
@@ -523,7 +611,7 @@ fun TransactScreen(
         ModalBottomSheet(onDismissRequest = { showSourcePicker = false }) {
             PaymentSourceSheet(
                 methods = uiState.paymentMethods,
-                allowExternalFunding = true,
+                allowExternalFunding = externalFundingAllowed,
                 onMethodSelected = { method ->
                     viewModel.selectPaymentMethod(method)
                     showSourcePicker = false
@@ -542,11 +630,19 @@ fun TransactScreen(
                 viewModel = viewModel,
                 onDismiss = { showRegistrationSheet = false },
                 onProceed = { newBeneficiary ->
-                    viewModel.saveBeneficiaryIfNeeded(newBeneficiary)
-                    // Set this new, unsaved beneficiary as the selected recipient
-                    selectedRecipient = newBeneficiary
-                    // You might also want to trigger an exchange rate fetch here
-                    viewModel.onBeneficiarySelected(newBeneficiary)
+                    viewModel.registerVerifiedMobileMoneyBeneficiary(newBeneficiary) { savedBeneficiary, errorMessage ->
+                        if (savedBeneficiary == null) {
+                            Toast.makeText(
+                                context,
+                                errorMessage ?: "We could not save this recipient. Please try again.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } else {
+                            selectedRecipient = savedBeneficiary
+                            viewModel.onBeneficiarySelected(savedBeneficiary)
+                            showRegistrationSheet = false
+                        }
+                    }
                 }
             )
         }
@@ -789,7 +885,10 @@ private fun BeneficiaryPickerSheet(
                 "No recipients saved yet.",
                 style = MaterialTheme.typography.bodyMedium
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Button(onClick = onAddNew) { Text("Add Recipient") }
                 OutlinedButton(onClick = onDismiss) { Text("Close") }
             }
@@ -1240,6 +1339,14 @@ fun BeneficiaryRegistrationSheet(
         viewModel.onCountrySelected(country)
     }
 
+    LaunchedEffect(uiState.availableNetworks) {
+        // A country change replaces its provider list. Do not carry a network
+        // from the previous country into the verification request.
+        if (network !in uiState.availableNetworks) {
+            network = uiState.availableNetworks.firstOrNull().orEmpty()
+        }
+    }
+
     Column(
         Modifier
             .padding(24.dp)
@@ -1293,9 +1400,11 @@ fun BeneficiaryRegistrationSheet(
 
         OutlinedTextField(
             value = phone,
-            onValueChange = {
-                phone = it.filter { ch -> ch.isDigit() }
-                phoneError = validatePhoneNumberLive(phone)
+            onValueChange = { input ->
+                val digits = input.filter { it.isDigit() }
+                phone = digits
+                // Validate the just-entered value, not the prior Compose state.
+                phoneError = validatePhoneNumberLive(digits)
             },
             label = { Text("Phone Number") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
@@ -1319,7 +1428,12 @@ fun BeneficiaryRegistrationSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(56.dp),
-            enabled = name.isNotBlank() && phone.isNotBlank() && network.isNotBlank() && country.isNotBlank(),
+            enabled = name.trim().isNotEmpty() &&
+                phone.isNotBlank() &&
+                network.isNotBlank() &&
+                country.isNotBlank() &&
+                phoneError == null &&
+                !uiState.isProcessing,
             onClick = {
                 val phoneValidation = validatePhoneNumberLive(phone)
                 if (phoneValidation != null) {
@@ -1327,24 +1441,25 @@ fun BeneficiaryRegistrationSheet(
                     Toast.makeText(context, phoneValidation, Toast.LENGTH_LONG).show()
                     return@Button
                 }
-                // 1. Create a temporary Beneficiary object. The ID is blank because it's not saved yet.
-                val fullPhone = "${countryDialCode(country)}${phone}"
+                val fullPhone = normalizeMobileMoneyPhoneForDialCode(phone, countryDialCode(country))
                 val newBeneficiary = Beneficiary(
-                    id = "", // Blank ID signifies this is a new, unsaved recipient
-                    name = name,
+                    name = name.trim(),
                     phone = fullPhone,
-                    network = network,
-                    country = country,
+                    network = network.trim(),
+                    country = country.trim(),
                     isAppUser = false
                 )
-                // 2. Pass this object back to the main screen to be used for the transfer.
                 onProceed(newBeneficiary)
-                // 3. Dismiss the sheet.
-                onDismiss()
             }
         ) {
-            // 4. Update the button text to reflect the new action.
-            Text("PROCEED TO TRANSFER")
+            if (uiState.isProcessing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp
+                )
+            } else {
+                Text("VERIFY & SAVE RECIPIENT")
+            }
         }
     }
 }
@@ -1490,6 +1605,105 @@ private fun ExchangeRateStatusCard(isLoading: Boolean, targetCurrency: String) {
                 color = Color.Gray
             )
         }
+    }
+}
+
+@Composable
+private fun TransferSupportCard(
+    context: TransferSupportContext,
+    message: String,
+    guidance: String?,
+    onContactSupport: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    ElevatedCard(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+            Text(
+                transferSupportSummary(context),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (!guidance.isNullOrBlank()) {
+                Text(
+                    guidance,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onContactSupport,
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Icon(Icons.Default.Email, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Contact Support")
+                }
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
+                    Text("Dismiss")
+                }
+            }
+        }
+    }
+}
+
+private fun transferSupportSummary(context: TransferSupportContext): String {
+    val timestamp = SimpleDateFormat("MMM d, yyyy h:mm a", Locale.getDefault())
+        .format(context.timestamp)
+    val payoutRequestId = context.payoutRequestId?.trim()?.takeIf { it.isNotBlank() } ?: "N/A"
+    val verificationId = context.beneficiaryVerificationId?.trim()?.takeIf { it.isNotBlank() } ?: "N/A"
+    val lines = mutableListOf(
+        "User ID: ${context.userId.ifBlank { "unknown" }}",
+        "Timestamp: $timestamp",
+        "Payout Request ID: $payoutRequestId",
+        "Beneficiary verification ID: $verificationId"
+    )
+    context.backendReason?.trim()?.takeIf { it.isNotBlank() }?.let { reason ->
+        lines += "Server message: $reason"
+    }
+    return lines.joinToString("\n")
+}
+
+private fun buildTransferSupportEmailIntent(context: TransferSupportContext): Intent {
+    val body = listOf(
+        "Afriex payout issue report",
+        "User ID: ${context.userId.ifBlank { "unknown" }}",
+        "Timestamp: ${SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US).format(context.timestamp)}",
+        "Payout Request ID: ${context.payoutRequestId?.takeIf { it.isNotBlank() } ?: "N/A"}",
+        "Beneficiary verification ID: ${context.beneficiaryVerificationId?.takeIf { it.isNotBlank() } ?: "N/A"}",
+        "Backend reason: ${context.backendReason?.takeIf { it.isNotBlank() } ?: "N/A"}"
+    ).joinToString("\n")
+
+    return Intent(Intent.ACTION_SENDTO).apply {
+        data = Uri.parse("mailto:support@softsolutionstech.com")
+        putExtra(Intent.EXTRA_SUBJECT, "Afriex Payout Support Request")
+        putExtra(Intent.EXTRA_TEXT, body)
     }
 }
 
@@ -1677,6 +1891,7 @@ private fun RecipientMethodSelector(
         currency: String,
         isWalletInsufficient: Boolean,
         selectedSource: PaymentMethod?,
+        allowExternalFunding: Boolean,
         onClick: () -> Unit
     ) {
         val externalLabel = if (selectedSource == null) {
@@ -1738,26 +1953,34 @@ private fun RecipientMethodSelector(
                 }
             }
 
-            OutlinedCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onClick)
-            ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+            if (allowExternalFunding) {
+                OutlinedCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onClick)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "External Funding (Card / Bank / Mobile Money)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.Gray
-                        )
-                        Text(externalLabel, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "External Funding (Card / Bank / Mobile Money)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.Gray
+                            )
+                            Text(externalLabel, fontWeight = FontWeight.Bold)
+                        }
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = "Change funding source")
                     }
-                    Icon(Icons.Default.ArrowDropDown, contentDescription = "Change funding source")
                 }
+            } else {
+                Text(
+                    "App user transfers use wallet balance only. External funding is available for mobile money recipients.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.Gray
+                )
             }
         }
     }
@@ -1825,4 +2048,3 @@ private fun FeeSummaryCard(amount: Double, fees: TransactionFees, total: Double,
         }
     }
 }
-

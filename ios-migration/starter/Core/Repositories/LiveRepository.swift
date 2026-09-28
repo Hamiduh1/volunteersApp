@@ -1,10 +1,10 @@
 import Foundation
 import FirebaseFirestore
-import FirebaseFirestoreSwift
 import FirebaseFunctions
 
 enum LiveRepositoryError: LocalizedError {
     case missingChannel
+    case missingSessionId
     case missingUid
     case tokenNotFound
     case tokenFunctionNotFound
@@ -14,6 +14,8 @@ enum LiveRepositoryError: LocalizedError {
         switch self {
         case .missingChannel:
             return "Session channel is missing."
+        case .missingSessionId:
+            return "Live session id is missing."
         case .missingUid:
             return "Current user id is missing."
         case .tokenNotFound:
@@ -24,6 +26,11 @@ enum LiveRepositoryError: LocalizedError {
             return message
         }
     }
+}
+
+struct LiveRtcCredentials {
+    let token: String
+    let appId: String?
 }
 
 final class LiveRepository {
@@ -42,9 +49,16 @@ final class LiveRepository {
         }
     }
 
-    func getRtcToken(channelName: String, uid: String) async throws -> String {
+    func getRtcToken(sessionId: String, channelName: String, uid: String) async throws -> String {
+        let credentials = try await getRtcCredentials(sessionId: sessionId, channelName: channelName, uid: uid)
+        return credentials.token
+    }
+
+    func getRtcCredentials(sessionId: String, channelName: String, uid: String) async throws -> LiveRtcCredentials {
+        let cleanSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanChannel = channelName.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSessionId.isEmpty else { throw LiveRepositoryError.missingSessionId }
         guard !cleanChannel.isEmpty else { throw LiveRepositoryError.missingChannel }
         guard !cleanUid.isEmpty else { throw LiveRepositoryError.missingUid }
 
@@ -52,12 +66,14 @@ final class LiveRepository {
             let result = try await FunctionsService.shared.call(
                 function: .getAgoraRtcToken,
                 data: [
+                    "sessionId": cleanSessionId,
                     "channelName": cleanChannel,
-                    "uid": cleanUid
+                    "uid": 0
                 ]
             )
             if let token = parseToken(from: result), !token.isEmpty {
-                return token
+                let appId = parseAppId(from: result)
+                return LiveRtcCredentials(token: token, appId: appId)
             }
             throw LiveRepositoryError.tokenNotFound
         } catch let error as LiveRepositoryError {
@@ -132,6 +148,116 @@ final class LiveRepository {
         ], merge: true)
     }
 
+    @discardableResult
+    func observeLiveLikes(
+        sessionId: String,
+        onUpdate: @escaping (Set<String>) -> Void,
+        onError: @escaping (Error) -> Void
+    ) -> ListenerRegistration? {
+        let cleanSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSessionId.isEmpty else { return nil }
+
+        return db.collection(FirestoreCollection.liveSessions.rawValue)
+            .document(cleanSessionId)
+            .collection("likes")
+            .addSnapshotListener { snapshot, error in
+                if let error {
+                    onError(error)
+                    return
+                }
+                guard let snapshot else {
+                    onUpdate([])
+                    return
+                }
+                let ids = Set(
+                    snapshot.documents.compactMap { doc -> String? in
+                        let data = doc.data()
+                        if let userId = data.firstNonEmptyString(keys: ["userId", "uid", "authorId"]) {
+                            return userId
+                        }
+                        let docId = doc.documentID.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return docId.isEmpty ? nil : docId
+                    }
+                )
+                onUpdate(ids)
+            }
+    }
+
+    @discardableResult
+    func observeLiveComments(
+        sessionId: String,
+        onUpdate: @escaping ([LiveRoomCommentRecord]) -> Void,
+        onError: @escaping (Error) -> Void
+    ) -> ListenerRegistration? {
+        let cleanSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSessionId.isEmpty else { return nil }
+
+        return db.collection(FirestoreCollection.liveSessions.rawValue)
+            .document(cleanSessionId)
+            .collection("comments")
+            .order(by: "createdAt", descending: false)
+            .limit(toLast: 200)
+            .addSnapshotListener { snapshot, error in
+                if let error {
+                    onError(error)
+                    return
+                }
+                guard let snapshot else {
+                    onUpdate([])
+                    return
+                }
+                let comments = snapshot.documents.compactMap(self.parseLiveComment)
+                onUpdate(comments)
+            }
+    }
+
+    func setLiveLike(sessionId: String, userId: String, isLiked: Bool) async throws {
+        let cleanSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanUserId = userId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSessionId.isEmpty else { return }
+        guard !cleanUserId.isEmpty else { throw LiveRepositoryError.missingUid }
+
+        let ref = db.collection(FirestoreCollection.liveSessions.rawValue)
+            .document(cleanSessionId)
+            .collection("likes")
+            .document(cleanUserId)
+
+        if isLiked {
+            try await ref.setData([
+                "userId": cleanUserId,
+                "createdAt": FieldValue.serverTimestamp()
+            ], merge: true)
+        } else {
+            try await ref.delete()
+        }
+    }
+
+    func postLiveComment(
+        sessionId: String,
+        authorId: String,
+        authorName: String,
+        text: String
+    ) async throws {
+        let cleanSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAuthorId = authorId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAuthorName = authorName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !cleanSessionId.isEmpty else { return }
+        guard !cleanAuthorId.isEmpty else { throw LiveRepositoryError.missingUid }
+        guard !cleanText.isEmpty else { return }
+
+        try await db.collection(FirestoreCollection.liveSessions.rawValue)
+            .document(cleanSessionId)
+            .collection("comments")
+            .addDocument(data: [
+                "authorId": cleanAuthorId,
+                "authorName": cleanAuthorName.isEmpty ? "User" : cleanAuthorName,
+                "text": cleanText,
+                "createdAt": FieldValue.serverTimestamp()
+            ])
+    }
+
     private func parseLiveSession(_ doc: QueryDocumentSnapshot) -> LiveSessionRecord? {
         let data = doc.data()
         return parseLiveSessionSnapshot(documentId: doc.documentID, data: data)
@@ -200,6 +326,50 @@ final class LiveRepository {
             return token
         }
         return nil
+    }
+
+    private func parseAppId(from result: Any?) -> String? {
+        if let appId = (result as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !appId.isEmpty,
+           appId.count > 12 {
+            return appId
+        }
+
+        guard let map = result as? [String: Any] else { return nil }
+        for key in ["appId", "agoraAppId", "agora_app_id", "app_id"] {
+            if let appId = (map[key] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !appId.isEmpty {
+                return appId
+            }
+        }
+        if let nested = map["data"] as? [String: Any],
+           let appId = parseAppId(from: nested) {
+            return appId
+        }
+        if let nested = map["result"] as? [String: Any],
+           let appId = parseAppId(from: nested) {
+            return appId
+        }
+        return nil
+    }
+
+    private func parseLiveComment(_ doc: QueryDocumentSnapshot) -> LiveRoomCommentRecord? {
+        let data = doc.data()
+        let authorId = data.firstNonEmptyString(keys: ["authorId", "userId", "uid"]) ?? ""
+        let authorName = data.firstNonEmptyString(keys: ["authorName", "displayName", "name"]) ?? "User"
+        let text = data.firstNonEmptyString(keys: ["text", "message", "body"]) ?? ""
+        guard !text.isEmpty else { return nil }
+
+        let createdAt = data.firstDate(keys: ["createdAt", "timestamp", "sentAt", "updatedAt"])
+        return LiveRoomCommentRecord(
+            id: doc.documentID,
+            authorId: authorId,
+            authorName: authorName,
+            text: text,
+            createdAt: createdAt
+        )
     }
 }
 

@@ -1,0 +1,129 @@
+import Foundation
+import FirebaseAuth
+import FirebaseFirestore
+
+final class SupportSubmissionsRepository {
+    private let db = Firestore.firestore()
+
+    private func assertCurrentUser(uid: String) throws {
+        let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUid.isEmpty else {
+            throw NSError(
+                domain: "SupportSubmissionsRepository",
+                code: 3000,
+                userInfo: [NSLocalizedDescriptionKey: "User session unavailable."]
+            )
+        }
+        let authed = (Auth.auth().currentUser?.uid ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !authed.isEmpty else {
+            throw NSError(
+                domain: "SupportSubmissionsRepository",
+                code: 3001,
+                userInfo: [NSLocalizedDescriptionKey: "Please log in again."]
+            )
+        }
+        guard authed == cleanUid else {
+            throw NSError(
+                domain: "SupportSubmissionsRepository",
+                code: 3002,
+                userInfo: [NSLocalizedDescriptionKey: "Session mismatch. Please sign in again."]
+            )
+        }
+    }
+
+    func submitFeedback(
+        uid: String,
+        rating: Int,
+        message: String,
+        source: String
+    ) async throws {
+        try assertCurrentUser(uid: uid)
+
+        let cleanMessage = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanMessage.isEmpty else {
+            throw NSError(
+                domain: "SupportSubmissionsRepository",
+                code: 3010,
+                userInfo: [NSLocalizedDescriptionKey: "Feedback message is required."]
+            )
+        }
+        guard cleanMessage.count <= 2_000 else {
+            throw NSError(
+                domain: "SupportSubmissionsRepository",
+                code: 3011,
+                userInfo: [NSLocalizedDescriptionKey: "Feedback is too long (max 2000 characters)."]
+            )
+        }
+        guard (1...5).contains(rating) else {
+            throw NSError(
+                domain: "SupportSubmissionsRepository",
+                code: 3012,
+                userInfo: [NSLocalizedDescriptionKey: "Invalid rating."]
+            )
+        }
+
+        try await db.collection("feedback").addDocument(data: [
+            "uid": uid,
+            "rating": rating,
+            "message": cleanMessage,
+            "source": source,
+            "createdAt": FieldValue.serverTimestamp()
+        ])
+    }
+
+    func submitUserReport(
+        uid: String,
+        title: String,
+        details: String,
+        category: String,
+        source: String
+    ) async throws {
+        try assertCurrentUser(uid: uid)
+
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanDetails = details.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !cleanTitle.isEmpty else {
+            throw NSError(
+                domain: "SupportSubmissionsRepository",
+                code: 3020,
+                userInfo: [NSLocalizedDescriptionKey: "Issue title is required."]
+            )
+        }
+        guard cleanTitle.count <= 120 else {
+            throw NSError(
+                domain: "SupportSubmissionsRepository",
+                code: 3021,
+                userInfo: [NSLocalizedDescriptionKey: "Issue title is too long (max 120 characters)."]
+            )
+        }
+        guard !cleanDetails.isEmpty else {
+            throw NSError(
+                domain: "SupportSubmissionsRepository",
+                code: 3022,
+                userInfo: [NSLocalizedDescriptionKey: "Issue details are required."]
+            )
+        }
+        guard cleanDetails.count <= 4_000 else {
+            throw NSError(
+                domain: "SupportSubmissionsRepository",
+                code: 3023,
+                userInfo: [NSLocalizedDescriptionKey: "Issue details are too long (max 4000 characters)."]
+            )
+        }
+
+        let cleanCategory = category.trimmingCharacters(in: .whitespacesAndNewlines)
+        let categoryOut = cleanCategory.isEmpty ? "General" : cleanCategory
+
+        try await db.collection("user_reports").addDocument(data: [
+            "reportedByUid": uid,
+            "title": cleanTitle,
+            "description": cleanDetails,
+            "category": categoryOut,
+            "status": "open",
+            "source": source,
+            "createdAt": FieldValue.serverTimestamp()
+        ])
+    }
+}
+

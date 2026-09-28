@@ -1,0 +1,73 @@
+{
+  "hosting": {
+    "public": "docs/web",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**"
+    ],
+    "redirects": [
+      {
+        "source": "/privacy.html",
+        "destination": "/privacy/",
+        "type": 301
+      },
+      {
+        "source": "/terms.html",
+        "destination": "/terms/",
+        "type": 301
+      },
+      {
+        "source": "/aml-cft.html",
+        "destination": "/aml-cft-guide/",
+        "type": 301
+      },
+      {
+        "source": "/how-to-use.html",
+        "destination": "/how-to-use/",
+        "type": 301
+      },
+      {
+        "source": "/contact.html",
+        "destination": "/contact/",
+        "type": 301
+      },
+      {
+        "source": "/support",
+        "destination": "/contact/",
+        "type": 301
+      }
+    ],
+    "headers": [
+      {
+        "source": "styles.css",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "public, max-age=3600"
+          }
+        ]
+      },
+      {
+        "source": "**/*.html",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "public, max-age=300"
+          }
+        ]
+      },
+      {
+        "source": "404.html",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "public, max-age=300"
+          }
+        ]
+      }
+    ],
+    "cleanUrls": true,
+    "trailingSlash": true
+  }
+}

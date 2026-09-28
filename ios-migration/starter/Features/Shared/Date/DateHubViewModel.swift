@@ -1,16 +1,10 @@
 import Foundation
+import Combine
 
 enum DateGateResult {
     case proceed
     case requireAge
     case requirePreferences
-}
-
-enum DateHubTab: String, CaseIterable, Identifiable {
-    case datingLoop = "Dating Loop"
-    case blindDate = "Blind Date"
-
-    var id: String { rawValue }
 }
 
 enum BlindGenderFilter: String, CaseIterable, Identifiable {
@@ -37,7 +31,6 @@ enum BlindGenderFilter: String, CaseIterable, Identifiable {
 
 @MainActor
 final class DateHubViewModel: ObservableObject {
-    @Published var selectedTab: DateHubTab = .datingLoop
     @Published var isLoading = false
     @Published var errorMessage: String?
     @Published var statusMessage: String?
@@ -50,7 +43,7 @@ final class DateHubViewModel: ObservableObject {
     @Published var profileName = ""
     @Published var profileBio = ""
     @Published var profilePhone = ""
-    @Published var profileCountry = Locale.current.localizedString(forRegionCode: Locale.current.region?.identifier ?? "US") ?? "United States"
+    @Published var profileCountry = CountryDirectory.defaultGlobalCountry
     @Published var profileGender: DatingGender = .other
     @Published var profileLookingFor: DatingLookingFor = .everyone
     @Published var existingDatingImageUrls: [String] = []
@@ -68,6 +61,10 @@ final class DateHubViewModel: ObservableObject {
     @Published var blindBio = ""
     @Published var blindGender: DatingGender = .other
     @Published var matchedChatId: String?
+    @Published var blindDateFeeUsd: Double = 10.0
+    @Published var walletBalance: Double = 0.0
+    @Published var walletCurrency: String = "USD"
+    @Published var hasBlindPaymentPreview = false
 
     private let user: AppSessionUser
     private let repository = DateRepository()
@@ -78,6 +75,32 @@ final class DateHubViewModel: ObservableObject {
 
     var canJoinBlindDate: Bool {
         blindStatus == .notJoined || blindStatus == .expired
+    }
+
+    var canAffordBlindDateFee: Bool {
+        if isStaffExempt { return true }
+        // Without a preview, wallet balance is unknown — do not treat as affordable (backend still enforces).
+        guard hasBlindPaymentPreview else { return false }
+        return walletBalance >= blindDateFeeUsd
+    }
+
+    var blindDateFeeLabel: String {
+        currencyLabel(amount: blindDateFeeUsd, currency: "USD")
+    }
+
+    var walletBalanceLabel: String {
+        guard hasBlindPaymentPreview else { return "Unavailable" }
+        return currencyLabel(amount: walletBalance, currency: walletCurrency)
+    }
+
+    var postJoinBalanceLabel: String {
+        guard hasBlindPaymentPreview else { return "Calculated at checkout" }
+        let next = max(0, walletBalance - blindDateFeeUsd)
+        return currencyLabel(amount: next, currency: walletCurrency)
+    }
+
+    var blindJoinButtonTitle: String {
+        isStaffExempt ? "Join Blind Date (No Fee)" : "Pay \(blindDateFeeLabel) and Join Blind Date"
     }
 
     var hasDatingProfile: Bool {
@@ -133,8 +156,31 @@ final class DateHubViewModel: ObservableObject {
             sentInvitations = overview.sentInvitations
             invitationTimeline = overview.invitationTimeline
             applyBlindFilters()
+
+            do {
+                let preview = try await repository.fetchBlindDatePaymentPreview(uid: user.uid)
+                blindDateFeeUsd = preview.feeUsd
+                walletBalance = preview.walletBalance
+                walletCurrency = preview.walletCurrency
+                hasBlindPaymentPreview = true
+            } catch {
+                // Keep defaults when payment preview docs are restricted.
+                hasBlindPaymentPreview = false
+            }
         } catch {
-            errorMessage = AppErrorMapper.message(from: error)
+            if isPermissionDenied(error) {
+                errorMessage = nil
+                statusMessage = "Date Hub data is currently restricted for this account by backend rules."
+                datingProfiles = []
+                myDatingProfile = nil
+                blindProfiles = []
+                filteredBlindProfiles = []
+                receivedInvitations = []
+                sentInvitations = []
+                invitationTimeline = []
+            } else {
+                errorMessage = AppErrorMapper.message(from: error)
+            }
         }
     }
 
@@ -152,7 +198,7 @@ final class DateHubViewModel: ObservableObject {
                 gender: profileGender,
                 lookingFor: profileLookingFor,
                 phone: profilePhone,
-                country: profileCountry,
+                country: CountryDirectory.canonicalGlobalCountry(from: profileCountry) ?? profileCountry.trimmingCharacters(in: .whitespacesAndNewlines),
                 existingImageUrls: existingDatingImageUrls,
                 newImageData: newImageData
             )
@@ -212,6 +258,14 @@ final class DateHubViewModel: ObservableObject {
             sentInvitations = overview.sentInvitations
             invitationTimeline = overview.invitationTimeline
             applyBlindFilters()
+            if let preview = try? await repository.fetchBlindDatePaymentPreview(uid: user.uid) {
+                blindDateFeeUsd = preview.feeUsd
+                walletBalance = preview.walletBalance
+                walletCurrency = preview.walletCurrency
+                hasBlindPaymentPreview = true
+            } else {
+                hasBlindPaymentPreview = false
+            }
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }
@@ -236,6 +290,14 @@ final class DateHubViewModel: ObservableObject {
             sentInvitations = overview.sentInvitations
             invitationTimeline = overview.invitationTimeline
             applyBlindFilters()
+            if let preview = try? await repository.fetchBlindDatePaymentPreview(uid: user.uid) {
+                blindDateFeeUsd = preview.feeUsd
+                walletBalance = preview.walletBalance
+                walletCurrency = preview.walletCurrency
+                hasBlindPaymentPreview = true
+            } else {
+                hasBlindPaymentPreview = false
+            }
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }
@@ -309,7 +371,11 @@ final class DateHubViewModel: ObservableObject {
         profileName = profile.name
         profileBio = profile.bio
         profilePhone = profile.phone
-        profileCountry = profile.country.isEmpty ? profileCountry : profile.country
+        if let canonicalCountry = CountryDirectory.canonicalGlobalCountry(from: profile.country) {
+            profileCountry = canonicalCountry
+        } else if !profile.country.isEmpty {
+            profileCountry = profile.country
+        }
         existingDatingImageUrls = profile.imageUrls
         profileGender = DatingGender(rawValue: profile.gender.uppercased()) ?? .other
         profileLookingFor = DatingLookingFor(rawValue: profile.lookingFor.uppercased()) ?? .everyone
@@ -325,5 +391,22 @@ final class DateHubViewModel: ObservableObject {
             let matchesGender = genderRaw == nil || profile.gender.uppercased() == genderRaw
             return matchesQuery && matchesGender
         }
+    }
+
+    private func isPermissionDenied(_ error: Error) -> Bool {
+        let message = (error as NSError).localizedDescription.lowercased()
+        return message.contains("permission_denied")
+            || message.contains("insufficient permissions")
+            || message.contains("missing or insufficient permissions")
+    }
+
+    private func currencyLabel(amount: Double, currency: String) -> String {
+        let code = currency.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "USD" : currency
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .currency
+        formatter.currencyCode = code
+        formatter.maximumFractionDigits = 2
+        formatter.minimumFractionDigits = 2
+        return formatter.string(from: NSNumber(value: amount)) ?? "\(code) \(String(format: "%.2f", amount))"
     }
 }
