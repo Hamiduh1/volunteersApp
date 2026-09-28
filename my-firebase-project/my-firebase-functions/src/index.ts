@@ -45012,3 +45012,32 @@ export const adminReconcilePayoutRequests = functions.https.onRequest(async (req
   const result = await reconcilePayoutRequestsAdmin(body, "adminReconcilePayoutRequests");
   res.status(200).json(result);
 });
+
+// Keep the currently deployed-only functions under source control until each is
+// individually migrated or intentionally retired from production.
+export {
+  createAfriexSandboxCheckoutSession,
+  createCallSession,
+  deleteEmployerJob,
+  deleteOrganizerEvent,
+  ensureDatingEligibility,
+  getPortalProfile,
+  getRecipientPayoutMethods,
+  onChatMessageCreated,
+  onLiveSessionBecameLiveNotifyFollowers,
+  onMindLoomPostDeletedCleanupMedia,
+  reconcilePendingAfriexBankSwiftPayouts,
+  reconcilePendingMobileMoneyProviderPayouts,
+  reconcilePendingStripeConnectPayouts,
+  refreshSavedBeneficiaryVerification,
+  requestGarageSalePurchase,
+  requestMarketplacePurchase,
+  saveAppUserReceiveRoute,
+  saveVerifiedBeneficiary,
+  searchRecipientAddress,
+  sendToAppUser,
+  setDefaultPaymentMethod,
+  stampBeneficiaryTransferRecency,
+  syncStripePlatformIncomeMirror,
+  verifyAfriexCustomer,
+} from "./deployedFunctionsRecovery";
