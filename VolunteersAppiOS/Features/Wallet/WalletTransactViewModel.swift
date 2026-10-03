@@ -1,4 +1,4 @@
-import Foundation
+ import Foundation
 import Combine
 import FirebaseFirestore
 
@@ -88,6 +88,7 @@ struct TransferSupportContext {
 final class WalletTransactViewModel: ObservableObject {
     private enum Constants {
         static let minCurrencyLength = 3
+        static let usdReferenceRateMaxAgeSeconds: TimeInterval = 600
     }
 
     private enum FundingKind {
@@ -154,6 +155,7 @@ final class WalletTransactViewModel: ObservableObject {
             conversionError = nil
             syncFundingSelection()
             rebuildAppUserFundingOptions()
+            resyncLocalReferenceIfCurrencyChanged()
             scheduleConversionQuoteRefresh()
         }
     }
@@ -169,15 +171,8 @@ final class WalletTransactViewModel: ObservableObject {
             // Keep each Send Money route's draft independent. Switching from
             // Mobile Money to Bank Account must never reuse the old amount.
             amountTextByTransferLane[currentTransferLane] = amountText
-            if !isApplyingLocalReferenceConversion, oldValue != amountText, localReferenceText.trimmedNonEmpty != nil {
-                // A hand-edited USD principal no longer matches the local reference.
-                localReferenceTask?.cancel()
-                isDeferringReactiveUpdates = true
-                localReferenceText = ""
-                isDeferringReactiveUpdates = false
-                localReferenceTextByTransferLane[currentTransferLane] = ""
-                isConvertingLocalReference = false
-                localReferenceError = nil
+            if !isApplyingLocalReferenceConversion, oldValue != amountText {
+                syncLocalReferenceFromUsd()
             }
             quote = nil
             rebuildAppUserFundingOptions()
@@ -215,13 +210,22 @@ final class WalletTransactViewModel: ObservableObject {
             scheduleLocalReferenceConversion()
         }
     }
+    /// Sender-chosen local currency; nil follows profile/funding/device.
+    @Published var localCurrencyOverride: String? = nil {
+        didSet {
+            guard oldValue != localCurrencyOverride else { return }
+            resyncLocalReferenceAfterCurrencyChange()
+        }
+    }
     @Published private(set) var isConvertingLocalReference = false
     @Published private(set) var localReferenceError: String?
     private var localReferenceTextByTransferLane: [WalletTransferLane: String] = [:]
     private var localReferenceTask: Task<Void, Never>?
     private var isApplyingLocalReferenceConversion = false
+    private var lastResolvedLocalCurrency: String?
     /// Units of each currency per 1 USD, used for informative estimates only.
     @Published private var usdReferenceRates: [String: Double] = [:]
+    private var usdReferenceRateFetchedAt: [String: Date] = [:]
 
     @Published var note = ""
 
@@ -339,6 +343,7 @@ final class WalletTransactViewModel: ObservableObject {
         usesProviderHostedWallet = newSummary.isFullyActivatedHostedWallet
         providerDisplayTitle = newSummary.provider.displayTitle
         rebuildAppUserFundingOptions()
+        resyncLocalReferenceIfCurrencyChanged()
     }
 
     private func publishFinancialStateChange() {
@@ -849,22 +854,55 @@ final class WalletTransactViewModel: ObservableObject {
         resolvedTargetCurrencyCode()
     }
 
-    /// Country shown on the "You send" pill — funding method, then profile, then currency map.
+    /// Sender's country, always consistent with `senderLocalCurrency` so the route never reads "United States → …" for a GBP sender.
     var senderCountryDisplay: String {
-        if let fundingCountry = remittanceCountryName(from: selectedFundingMethod?.country)
-            ?? remittanceCountryName(from: selectedFundingMethod?.cardCountry) {
-            return fundingCountry
+        let localCurrency = senderLocalCurrency
+        var candidates: [String?] = []
+        if let method = selectedFundingMethod, fundingKind(for: method) == .mobileMoney {
+            candidates.append(remittanceCountryName(from: method.country))
         }
-        if let profileCountry = remittanceCountryName(from: summary.country) {
-            return profileCountry
+        candidates.append(remittanceCountryName(from: summary.country))
+        candidates.append(remittanceCountryName(from: selectedFundingMethod?.cardCountry))
+        candidates.append(remittanceCountryName(from: selectedFundingMethod?.country))
+        candidates.append(CountryDirectory.canonicalGlobalCountry(from: Locale.current.region?.identifier))
+        let resolved = candidates.compactMap { $0 }
+        if let match = resolved.first(where: { currencyCode(forCountry: $0) == localCurrency }) {
+            return match
         }
-        if let inferred = CountryDirectory.canonicalGlobalCountry(from: senderLocalCurrency) {
+        if let inferred = CountryDirectory.canonicalGlobalCountry(from: localCurrency) {
             return inferred
         }
-        if walletLedgerCurrency == "USD" {
+        if localCurrency == "USD" {
             return "United States"
         }
-        return remittanceCountryName(from: summary.country) ?? "Your country"
+        return "Your country"
+    }
+
+    /// Local → USD → recipient only when the sender's currency differs from the USD principal.
+    var showsThreeStepTransferRoute: Bool {
+        showsLocalReferenceEntry
+    }
+
+    var transferRouteLocalAmountLabel: String? {
+        localEquivalentBreakdownLabel
+    }
+
+    var transferRouteUsdAmountLabel: String? {
+        amountValue > 0 ? youSendAmountLabel : nil
+    }
+
+    var transferRouteRecipientAmountLabel: String? {
+        guard activeConversionQuote != nil else { return nil }
+        return transferRecipientGetsBreakdownLabel
+    }
+
+    /// "United Kingdom (GBP) → USD → Uganda (UGX)".
+    var transferCorridorRouteSummary: String {
+        let recipient = "\(targetCountryDisplay) (\(targetCurrencyDisplay))"
+        guard showsThreeStepTransferRoute else {
+            return "\(senderCountryDisplay) (\(walletLedgerCurrency)) → \(recipient)"
+        }
+        return "\(senderCountryDisplay) (\(senderLocalCurrency)) → \(walletLedgerCurrency) → \(recipient)"
     }
 
     /// The amount field is always the USD principal; local currency is an informative reference.
@@ -873,13 +911,16 @@ final class WalletTransactViewModel: ObservableObject {
     }
 
     /// Sender's local reference currency (funding method, then profile country).
+    /// Order: sender's pick, mobile money collection currency, profile country, card country/currency, device region, then USD.
     var senderLocalCurrency: String {
-        if let method = selectedFundingMethod {
+        if let override = canonicalIsoCurrencyCode(localCurrencyOverride) {
+            return override
+        }
+        if let method = selectedFundingMethod, fundingKind(for: method) == .mobileMoney {
             if let code = canonicalIsoCurrencyCode(method.currency) {
                 return code
             }
-            if let country = remittanceCountryName(from: method.country)
-                ?? remittanceCountryName(from: method.cardCountry),
+            if let country = remittanceCountryName(from: method.country),
                let code = currencyCode(forCountry: country) {
                 return code
             }
@@ -888,7 +929,44 @@ final class WalletTransactViewModel: ObservableObject {
            let code = currencyCode(forCountry: profileCountry) {
             return code
         }
+        if let method = selectedFundingMethod, fundingKind(for: method) != .bank {
+            if let country = remittanceCountryName(from: method.cardCountry)
+                ?? remittanceCountryName(from: method.country),
+               let code = currencyCode(forCountry: country) {
+                return code
+            }
+            if let code = canonicalIsoCurrencyCode(method.currency) {
+                return code
+            }
+        }
+        if let deviceCurrency = canonicalIsoCurrencyCode(
+            (Locale.current as NSLocale).object(forKey: .currencyCode) as? String
+        ) {
+            return deviceCurrency
+        }
         return walletLedgerCurrency
+    }
+
+    /// Currencies the sender can pick for the local-amount box.
+    var localCurrencyOptions: [String] {
+        var codes = Set(countryCurrencyMap.values.compactMap { canonicalIsoCurrencyCode($0) })
+        codes.formUnion(Locale.commonISOCurrencyCodes.compactMap { canonicalIsoCurrencyCode($0) })
+        codes.insert(walletLedgerCurrency)
+        codes.insert(senderLocalCurrency)
+        return codes.sorted()
+    }
+
+    func selectLocalCurrency(_ code: String) {
+        localCurrencyOverride = canonicalIsoCurrencyCode(code)
+    }
+
+    /// Local amount shown on review/receipt: "GBP 100.00".
+    var localEquivalentBreakdownLabel: String? {
+        guard showsLocalReferenceEntry,
+              let text = localReferenceText.trimmedNonEmpty,
+              let value = Double(text.replacingOccurrences(of: ",", with: ".")),
+              value > 0 else { return nil }
+        return "\(senderLocalCurrency) \(String(format: "%.2f", value))"
     }
 
     var usesLocalAmountEntry: Bool {
@@ -901,9 +979,12 @@ final class WalletTransactViewModel: ObservableObject {
 
     var localReferenceHint: String? {
         if let localReferenceError { return localReferenceError }
-        if isConvertingLocalReference { return "Converting to \(walletLedgerCurrency)…" }
-        guard showsLocalReferenceEntry, localReferenceText.trimmedNonEmpty != nil else { return nil }
-        return "Reference only. You send the \(walletLedgerCurrency) amount above."
+        if isConvertingLocalReference { return "Converting…" }
+        guard showsLocalReferenceEntry else { return nil }
+        if let rate = usdReferenceRates[senderLocalCurrency], rate > 0 {
+            return "1 \(walletLedgerCurrency) ≈ \(String(format: "%.4f", rate)) \(senderLocalCurrency). Estimate only—the \(walletLedgerCurrency) amount and live quote set the final price."
+        }
+        return "Enter your \(senderLocalCurrency) amount and we'll convert it to \(walletLedgerCurrency)."
     }
 
     /// Funding-specific estimate: card statement total, US ACH local equivalent, or MM exact collection.
@@ -948,13 +1029,87 @@ final class WalletTransactViewModel: ObservableObject {
         case .bank: currency = senderLocalCurrency
         case .mobileMoney, .other: return
         }
-        guard currency != walletLedgerCurrency, usdReferenceRates[currency] == nil else { return }
-        let ledger = walletLedgerCurrency
+        guard currency != walletLedgerCurrency, freshUsdReferenceRate(for: currency) == nil else { return }
         Task { [weak self] in
-            guard let self else { return }
-            guard let fx = try? await self.repository.getQuote(amount: 1, fromCurrency: ledger, toCurrency: currency),
-                  fx.rate > 0 else { return }
-            self.usdReferenceRates[currency] = fx.rate
+            _ = await self?.fetchUsdReferenceRate(for: currency)
+        }
+    }
+
+    private func freshUsdReferenceRate(for currency: String) -> Double? {
+        guard let rate = usdReferenceRates[currency], rate > 0,
+              let fetchedAt = usdReferenceRateFetchedAt[currency],
+              Date().timeIntervalSince(fetchedAt) < Constants.usdReferenceRateMaxAgeSeconds else {
+            return nil
+        }
+        return rate
+    }
+
+    /// Mirrors a hand-edited USD principal back into the local box using the live rate.
+    private func syncLocalReferenceFromUsd() {
+        localReferenceTask?.cancel()
+        isConvertingLocalReference = false
+        localReferenceError = nil
+        let localCurrency = senderLocalCurrency
+        let ledger = walletLedgerCurrency
+        let usdAmount = amountValue
+        guard localCurrency != ledger, usdAmount > 0 else {
+            setLocalReferenceSilently("")
+            return
+        }
+        if let rate = freshUsdReferenceRate(for: localCurrency) {
+            setLocalReferenceSilently(String(format: "%.2f", usdAmount * rate))
+            return
+        }
+        localReferenceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard let self, !Task.isCancelled else { return }
+            guard let rate = await self.fetchUsdReferenceRate(for: localCurrency),
+                  !Task.isCancelled,
+                  self.senderLocalCurrency == localCurrency,
+                  abs(self.amountValue - usdAmount) <= 0.000_001 else { return }
+            self.setLocalReferenceSilently(String(format: "%.2f", usdAmount * rate))
+        }
+    }
+
+    /// Units of `currency` per 1 USD, cached.
+    private func fetchUsdReferenceRate(for currency: String) async -> Double? {
+        if let cached = freshUsdReferenceRate(for: currency) { return cached }
+        guard let rate = try? await repository.getReferenceFxRate(
+            fromCurrency: walletLedgerCurrency,
+            toCurrency: currency
+        ), rate > 0 else { return nil }
+        usdReferenceRates[currency] = rate
+        usdReferenceRateFetchedAt[currency] = Date()
+        return rate
+    }
+
+    private func setLocalReferenceSilently(_ text: String) {
+        let wasDeferring = isDeferringReactiveUpdates
+        isDeferringReactiveUpdates = true
+        localReferenceText = text
+        isDeferringReactiveUpdates = wasDeferring
+        localReferenceTextByTransferLane[currentTransferLane] = text
+    }
+
+    private func resyncLocalReferenceIfCurrencyChanged() {
+        let current = senderLocalCurrency
+        guard current != lastResolvedLocalCurrency else { return }
+        lastResolvedLocalCurrency = current
+        resyncLocalReferenceAfterCurrencyChange()
+    }
+
+    private func resyncLocalReferenceAfterCurrencyChange() {
+        lastResolvedLocalCurrency = senderLocalCurrency
+        if amountValue > 0 {
+            syncLocalReferenceFromUsd()
+        } else {
+            setLocalReferenceSilently("")
+        }
+        if showsLocalReferenceEntry {
+            Task { [weak self] in
+                guard let self else { return }
+                _ = await self.fetchUsdReferenceRate(for: self.senderLocalCurrency)
+            }
         }
     }
 
@@ -968,6 +1123,11 @@ final class WalletTransactViewModel: ObservableObject {
               let localAmount = Double(raw.replacingOccurrences(of: ",", with: ".")),
               localAmount > 0 else {
             isConvertingLocalReference = false
+            if localCurrency != ledger, raw.trimmedNonEmpty == nil, !amountText.isEmpty {
+                isApplyingLocalReferenceConversion = true
+                amountText = ""
+                isApplyingLocalReferenceConversion = false
+            }
             return
         }
         isConvertingLocalReference = true
@@ -975,24 +1135,17 @@ final class WalletTransactViewModel: ObservableObject {
             try? await Task.sleep(nanoseconds: 350_000_000)
             guard let self, !Task.isCancelled else { return }
             defer { self.isConvertingLocalReference = false }
-            do {
-                let fx = try await self.repository.getQuote(
-                    amount: localAmount,
-                    fromCurrency: localCurrency,
-                    toCurrency: ledger
-                )
-                guard !Task.isCancelled,
-                      self.localReferenceText == raw,
-                      self.senderLocalCurrency == localCurrency,
-                      fx.recipientAmount > 0 else { return }
-                self.usdReferenceRates[localCurrency] = localAmount / fx.recipientAmount
-                self.isApplyingLocalReferenceConversion = true
-                self.amountText = String(format: "%.2f", fx.recipientAmount)
-                self.isApplyingLocalReferenceConversion = false
-            } catch {
+            guard let rate = await self.fetchUsdReferenceRate(for: localCurrency) else {
                 guard !Task.isCancelled, self.localReferenceText == raw else { return }
                 self.localReferenceError = "Couldn't convert \(localCurrency) right now. Enter the \(ledger) amount directly."
+                return
             }
+            guard !Task.isCancelled,
+                  self.localReferenceText == raw,
+                  self.senderLocalCurrency == localCurrency else { return }
+            self.isApplyingLocalReferenceConversion = true
+            self.amountText = String(format: "%.2f", localAmount / rate)
+            self.isApplyingLocalReferenceConversion = false
         }
     }
 
@@ -2181,7 +2334,8 @@ final class WalletTransactViewModel: ObservableObject {
     }
 
     var transferYouSendBreakdownLabel: String {
-        youSendAmountLabel
+        guard let local = localEquivalentBreakdownLabel, amountValue > 0 else { return youSendAmountLabel }
+        return "\(youSendAmountLabel) (≈ \(local))"
     }
 
     var transferRecipientGetsBreakdownLabel: String? {

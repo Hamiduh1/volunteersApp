@@ -1971,24 +1971,7 @@ struct WalletTransactView: View {
     @ViewBuilder
     private var modernMobileMoneyAmountSection: some View {
         VStack(spacing: 14) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(viewModel.amountEntryCurrencyPrefix)
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                TextField("0.00", text: $viewModel.amountText)
-                    .keyboardType(.decimalPad)
-                    .font(.system(size: 36, weight: .bold, design: .rounded))
-                    .multilineTextAlignment(.center)
-            }
-            .frame(maxWidth: .infinity)
-
-            if let walletEquivalent = viewModel.amountEntryWalletEquivalentLabel {
-                Text(walletEquivalent)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-
-            localReferenceEntryField
+            transferAmountEntryStack
 
             Text(viewModel.transferMinimumMessage)
                 .font(.footnote)
@@ -1996,23 +1979,7 @@ struct WalletTransactView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
 
             if isMobileMoneyRecipientStepComplete {
-                HStack(spacing: 10) {
-                    transferCountryPill(
-                        title: "You send",
-                        country: viewModel.senderCountryDisplay,
-                        currency: viewModel.amountEntryCurrency,
-                        accent: beneficiaryAccentColor
-                    )
-                    Image(systemName: "arrow.right")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.secondary)
-                    transferCountryPill(
-                        title: "They get",
-                        country: viewModel.targetCountryDisplay,
-                        currency: viewModel.targetCurrencyDisplay,
-                        accent: beneficiaryAccentColor
-                    )
-                }
+                transferRouteProgressView(accent: beneficiaryAccentColor)
 
                 if let routingPreview = viewModel.recipientRoutingPreview, !routingPreview.isEmpty {
                     HStack(spacing: 10) {
@@ -2264,24 +2231,7 @@ struct WalletTransactView: View {
     @ViewBuilder
     private var modernAppUserAmountSection: some View {
         VStack(spacing: 14) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(viewModel.amountEntryCurrencyPrefix)
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                TextField("0.00", text: $viewModel.amountText)
-                    .keyboardType(.decimalPad)
-                    .font(.system(size: 36, weight: .bold, design: .rounded))
-                    .multilineTextAlignment(.center)
-            }
-            .frame(maxWidth: .infinity)
-
-            if let walletEquivalent = viewModel.amountEntryWalletEquivalentLabel {
-                Text(walletEquivalent)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-
-            localReferenceEntryField
+            transferAmountEntryStack
 
             Text(viewModel.transferMinimumMessage)
                 .font(.footnote)
@@ -2289,23 +2239,7 @@ struct WalletTransactView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
 
             if isAppUserRecipientStepComplete, isAppUserDestinationStepComplete {
-                HStack(spacing: 10) {
-                    transferCountryPill(
-                        title: "You send",
-                        country: viewModel.senderCountryDisplay,
-                        currency: viewModel.amountEntryCurrency,
-                        accent: .blue
-                    )
-                    Image(systemName: "arrow.right")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.secondary)
-                    transferCountryPill(
-                        title: "They get",
-                        country: viewModel.targetCountryDisplay,
-                        currency: viewModel.targetCurrencyDisplay,
-                        accent: .blue
-                    )
-                }
+                transferRouteProgressView(accent: .blue)
 
                 if viewModel.isFetchingQuote && viewModel.activeConversionQuote == nil {
                     ProgressView("Calculating recipient amount...")
@@ -2355,36 +2289,218 @@ struct WalletTransactView: View {
         }
     }
 
+    /// Local currency first, then its USD equivalent; the quote preview below shows what the recipient gets.
     @ViewBuilder
-    private var localReferenceEntryField: some View {
+    private var transferAmountEntryStack: some View {
         if viewModel.showsLocalReferenceEntry {
-            VStack(spacing: 4) {
-                HStack(spacing: 8) {
-                    Text(viewModel.senderLocalCurrency)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    TextField("Enter \(viewModel.senderLocalCurrency) amount (optional)", text: $viewModel.localReferenceText)
-                        .keyboardType(.decimalPad)
-                        .font(.subheadline)
-                    if viewModel.isConvertingLocalReference {
-                        ProgressView()
-                            .controlSize(.small)
+            VStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("You enter")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        localCurrencyMenu(label: viewModel.senderLocalCurrency)
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(viewModel.senderLocalCurrency)
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        TextField("0.00", text: $viewModel.localReferenceText)
+                            .keyboardType(.decimalPad)
+                            .font(.system(size: 32, weight: .bold, design: .rounded))
+                        if viewModel.isConvertingLocalReference {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(12)
                 .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(Color(.tertiarySystemFill))
                 )
+
+                Image(systemName: "arrow.down")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("You send (\(viewModel.amountEntryCurrency))")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(viewModel.amountEntryCurrencyPrefix)
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        TextField("0.00", text: $viewModel.amountText)
+                            .keyboardType(.decimalPad)
+                            .font(.system(size: 24, weight: .bold, design: .rounded))
+                    }
+                    if let walletEquivalent = viewModel.amountEntryWalletEquivalentLabel {
+                        Text(walletEquivalent)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(12)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color(.tertiarySystemFill))
+                )
+
                 if let hint = viewModel.localReferenceHint {
                     Text(hint)
                         .font(.caption2)
                         .foregroundStyle(viewModel.localReferenceError == nil ? Color.secondary : Color.orange)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
+        } else {
+            VStack(spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(viewModel.amountEntryCurrencyPrefix)
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    TextField("0.00", text: $viewModel.amountText)
+                        .keyboardType(.decimalPad)
+                        .font(.system(size: 36, weight: .bold, design: .rounded))
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+
+                if let walletEquivalent = viewModel.amountEntryWalletEquivalentLabel {
+                    Text(walletEquivalent)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+
+                localCurrencyMenu(label: "Enter in another currency")
+            }
         }
+    }
+
+    private func localCurrencyMenu(label: String) -> some View {
+        Menu {
+            if viewModel.localCurrencyOverride != nil {
+                Button("Use my country's currency") {
+                    viewModel.localCurrencyOverride = nil
+                }
+            }
+            Picker(
+                "Currency",
+                selection: Binding(
+                    get: { viewModel.senderLocalCurrency },
+                    set: { viewModel.selectLocalCurrency($0) }
+                )
+            ) {
+                ForEach(viewModel.localCurrencyOptions, id: \.self) { code in
+                    Text(code).tag(code)
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(label)
+                    .font(.caption.weight(.semibold))
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.bold))
+            }
+            .foregroundStyle(Color.accentColor)
+        }
+    }
+
+    /// Sender country (local) → USD principal → recipient country; two steps when the sender is already in USD.
+    @ViewBuilder
+    private func transferRouteProgressView(accent: Color) -> some View {
+        HStack(alignment: .center, spacing: 6) {
+            if viewModel.showsThreeStepTransferRoute {
+                transferRouteNode(
+                    title: "You pay",
+                    country: viewModel.senderCountryDisplay,
+                    currency: viewModel.senderLocalCurrency,
+                    amount: viewModel.transferRouteLocalAmountLabel,
+                    accent: accent
+                )
+                transferRouteArrow
+                transferRouteNode(
+                    title: "Charged in",
+                    country: nil,
+                    currency: viewModel.amountEntryCurrency,
+                    amount: viewModel.transferRouteUsdAmountLabel,
+                    accent: accent
+                )
+            } else {
+                transferRouteNode(
+                    title: "You send",
+                    country: viewModel.senderCountryDisplay,
+                    currency: viewModel.amountEntryCurrency,
+                    amount: viewModel.transferRouteUsdAmountLabel,
+                    accent: accent
+                )
+            }
+            transferRouteArrow
+            transferRouteNode(
+                title: "They get",
+                country: viewModel.targetCountryDisplay,
+                currency: viewModel.targetCurrencyDisplay,
+                amount: viewModel.transferRouteRecipientAmountLabel,
+                accent: accent
+            )
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(viewModel.transferCorridorRouteSummary)
+    }
+
+    private var transferRouteArrow: some View {
+        Image(systemName: "arrow.right")
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(.secondary)
+    }
+
+    /// `country == nil` renders the USD settlement step.
+    private func transferRouteNode(
+        title: String,
+        country: String?,
+        currency: String,
+        amount: String?,
+        accent: Color
+    ) -> some View {
+        VStack(spacing: 4) {
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            if let country {
+                CountryFlagBadge(country: country, size: 28)
+                Text(country)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            } else {
+                Image(systemName: "dollarsign.circle.fill")
+                    .font(.system(size: 26))
+                    .foregroundStyle(accent)
+                    .frame(height: 28)
+                Text(Locale.current.localizedString(forCurrencyCode: currency) ?? currency)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            Text(amount ?? currency)
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(accent)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(.tertiarySystemFill))
+        )
     }
 
     @ViewBuilder
@@ -2859,6 +2975,7 @@ private struct AppUserTransferReviewSheet: View {
 
                     TransferReviewSectionCard(title: "Transfer details") {
                         TransferReviewRow(label: "Recipient", value: viewModel.selectedAppUserName)
+                        TransferReviewRow(label: "Corridor", value: viewModel.transferCorridorRouteSummary)
                         TransferReviewRow(label: "Send amount", value: viewModel.transferAmountBreakdownLabel)
                         TransferReviewRow(label: "Delivery", value: receiveMethod)
                         if let detail = viewModel.appUserReceiveRouteDetailSummary, !detail.isEmpty {
@@ -3622,6 +3739,7 @@ private struct MobileMoneyTransferReviewSheet: View {
                     }
 
                     TransferReviewSectionCard(title: "Transfer details") {
+                        TransferReviewRow(label: "Corridor", value: viewModel.transferCorridorRouteSummary)
                         TransferReviewRow(label: "Send amount", value: viewModel.transferAmountBreakdownLabel)
                         if let route = viewModel.recipientRoutingPreview?.trimmedNonEmpty {
                             TransferReviewRow(label: "Route", value: route)

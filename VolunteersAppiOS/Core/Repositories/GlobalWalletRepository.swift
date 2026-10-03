@@ -2035,6 +2035,29 @@ final class GlobalWalletRepository {
         )
     }
 
+    /// Mid-market units of `toCurrency` per 1 `fromCurrency` for display estimates; never used for pricing.
+    func getReferenceFxRate(fromCurrency: String, toCurrency: String) async throws -> Double {
+        let from = fromCurrency.uppercased()
+        let to = toCurrency.uppercased()
+        if from == to { return 1 }
+        let sampleAmount = 100.0
+        let map = try await FunctionsService.shared.callMap(
+            function: .getSecureExchangeRate,
+            data: buildQuotePayload(amount: sampleAmount, fromCurrency: from, toCurrency: to)
+        )
+        let data = (map["data"] as? [String: Any]) ?? map
+        if let realRate = data.double(keys: ["realRate"]), realRate > 0 {
+            return realRate
+        }
+        if let rate = data.double(keys: ["rate", "exchangeRate"]), rate > 0 {
+            return rate
+        }
+        if let recipientAmount = data.double(keys: ["recipientAmount"]), recipientAmount > 0 {
+            return recipientAmount / sampleAmount
+        }
+        throw WalletTransferError.transferFailed(reason: "Live exchange rate for \(from) → \(to) is unavailable.")
+    }
+
     func getTransferQuote(
         amount: Double,
         fromCurrency: String,
