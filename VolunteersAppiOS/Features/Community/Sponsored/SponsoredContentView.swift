@@ -294,7 +294,6 @@ struct SponsoredContentView: View {
                         saleTitle: sale.title ?? "Garage Sale",
                         platformFeeRate: viewModel.publicFees?.garageSalePlatformFeeRate ?? 0.02,
                         amountText: $payAmountText,
-                        hasVerifiedMobileMoneyFundingMethod: viewModel.hasVerifiedMobileMoneyGarageSaleFundingMethod,
                         isSubmitting: isSubmittingGaragePayment,
                         onCancel: {
                             paymentTargetSale = nil
@@ -2006,7 +2005,6 @@ private struct GarageSalePaymentSheet: View {
     let saleTitle: String
     let platformFeeRate: Double
     @Binding var amountText: String
-    let hasVerifiedMobileMoneyFundingMethod: Bool
     let isSubmitting: Bool
     let onCancel: () -> Void
     let onPayNow: (GarageSaleCheckoutFundingPreference) -> Void
@@ -2044,23 +2042,10 @@ private struct GarageSalePaymentSheet: View {
             }
 
             Section("Pay With") {
-                if hasVerifiedMobileMoneyFundingMethod {
-                    Picker("Payment method", selection: $fundingPreference) {
-                        Text("Saved card").tag(GarageSaleCheckoutFundingPreference.stripeCard)
-                        Text("Mobile money").tag(GarageSaleCheckoutFundingPreference.afriexMobileMoney)
-                    }
-                    .pickerStyle(.segmented)
-                    Text(fundingPreference == .stripeCard
-                        ? "Card acceptance is confirmed securely at checkout."
-                        : "Approve the collection prompt on your phone to complete payment.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("Saved card")
-                    Text("Add and verify mobile money in Wallet to use it where your collection country is eligible.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text("Saved card")
+                Text("Card payments settle directly to the seller's Stripe-connected account.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             if validatedAmount != nil {

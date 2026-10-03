@@ -71,6 +71,10 @@ final class EventDetailViewModel: ObservableObject {
         user: AppSessionUser,
         fundingPreference: EventTicketFundingPreference = .stripeCard
     ) async {
+        guard fundingPreference == .stripeCard else {
+            errorMessage = "Mobile money checkout is not available for organizer payments. Use a card so the organizer is paid through Stripe Connect."
+            return
+        }
         guard !eventId.isEmpty else { return }
         guard actionState == .canApply else { return }
         guard !isApplying else { return }

@@ -239,22 +239,6 @@ struct MarketplaceView: View {
             .disabled(
                 (pendingBuyItem?.id).map { viewModel.buyingItemIds.contains($0) } ?? false
             )
-            if viewModel.hasVerifiedMobileMoneyCheckoutMethod {
-                Button(MarketplaceCheckoutFundingPreference.afriexMobileMoney.buttonTitle) {
-                    guard let item = pendingBuyItem else { return }
-                    Task {
-                        let ok = await viewModel.buy(
-                            user: user,
-                            item: item,
-                            fundingPreference: .afriexMobileMoney
-                        )
-                        if ok { pendingBuyItem = nil }
-                    }
-                }
-                .disabled(
-                    (pendingBuyItem?.id).map { viewModel.buyingItemIds.contains($0) } ?? false
-                )
-            }
         } message: {
             if let item = pendingBuyItem {
                 let price = item.price ?? 0
@@ -269,8 +253,7 @@ struct MarketplaceView: View {
                 Seller receives: \(MarketplaceCurrency.format(sellerNet))
 
                 The submitted request uses the live listing price in Firestore at confirm time (it may differ if the seller changed the price).
-                Card acceptance is confirmed securely by Stripe at checkout.
-                \(viewModel.hasVerifiedMobileMoneyCheckoutMethod ? "A verified mobile money method is also available for your eligible collection country." : "")
+                Pay by card. Funds go directly to the seller's Stripe-connected account, and card acceptance is confirmed securely at checkout.
                 """)
             } else {
                 Text("You're about to buy this item.")

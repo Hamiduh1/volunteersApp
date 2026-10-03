@@ -41,7 +41,6 @@ final class MarketplaceViewModel: ObservableObject {
     @Published private(set) var deletingItemIds: Set<String> = []
     @Published private(set) var updatingItemIds: Set<String> = []
     @Published private(set) var marketplacePlatformFeeRate: Double = 0.02
-    @Published private(set) var hasVerifiedMobileMoneyCheckoutMethod = false
     @Published var statusMessage: String?
     @Published var errorMessage: String?
     /// Post / edit sheet validation or write failures (not the full-screen feed `errorMessage`).
@@ -223,7 +222,6 @@ final class MarketplaceViewModel: ObservableObject {
 
         await refreshUserLocation(user: user)
         await refreshPublicFees()
-        await refreshCheckoutFundingAvailability(uid: user.uid)
 
         if items.isEmpty {
             do {
@@ -382,6 +380,10 @@ final class MarketplaceViewModel: ObservableObject {
         item: MarketplaceItemRecord,
         fundingPreference: MarketplaceCheckoutFundingPreference
     ) async -> Bool {
+        guard fundingPreference == .stripeCard else {
+            errorMessage = "Mobile money checkout is not available for seller payments. Use a card so the seller is paid through Stripe Connect."
+            return false
+        }
         let itemId = item.id ?? ""
         guard !itemId.isEmpty else { return false }
         guard !buyingItemIds.contains(itemId) else { return false }
@@ -408,34 +410,6 @@ final class MarketplaceViewModel: ObservableObject {
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
             return false
-        }
-    }
-
-    private func refreshCheckoutFundingAvailability(uid: String) async {
-        do {
-            let methods = try await paymentsRepository.fetchPaymentMethods(uid: uid)
-            hasVerifiedMobileMoneyCheckoutMethod = methods.contains { method in
-                guard (method.type ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .uppercased() == "MOBILE_MONEY",
-                      method.phoneOwnershipVerified == true,
-                      (method.verificationStatus ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .uppercased() == "VERIFIED",
-                      method.phoneNumber?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
-                      method.network?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
-                      let rawCountry = method.country?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !rawCountry.isEmpty else {
-                    return false
-                }
-
-                let country = CountryDirectory.canonicalGlobalCountry(from: rawCountry)
-                    ?? CountryDirectory.localizedCountryName(forRegionCode: rawCountry)
-                return country.map { MobileMoneyCountryProfile.mobileMoneyDepositCountries.contains($0) } ?? false
-            }
-        } catch {
-            // Card checkout remains available even if this optional method check cannot load.
-            hasVerifiedMobileMoneyCheckoutMethod = false
         }
     }
 

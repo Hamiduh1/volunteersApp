@@ -116,18 +116,9 @@ struct EventDetailView: View {
                     )
                 }
             }
-            Button(EventTicketFundingPreference.afriexMobileMoney.buttonTitle) {
-                Task {
-                    await viewModel.apply(
-                        eventId: eventId,
-                        user: user,
-                        fundingPreference: .afriexMobileMoney
-                    )
-                }
-            }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Choose a saved card or verified mobile money. The selected method is checked securely before the event application is created.")
+            Text("Pay by card. Funds go directly to the organizer's Stripe-connected account, and card acceptance is checked securely before the event application is created.")
         }
     }
 

@@ -74,10 +74,6 @@ final class SponsoredContentViewModel: ObservableObject {
     private var lastRefreshAt: Date?
     private let minRefreshInterval: TimeInterval = 1.5
 
-    var hasVerifiedMobileMoneyGarageSaleFundingMethod: Bool {
-        hasVerifiedMobileMoneyAdFundingMethod
-    }
-
     var garageShopProfilesByOwnerId: [String: GarageShopProfileRecord] {
         Dictionary(
             uniqueKeysWithValues: garageShopProfiles.compactMap { profile in
@@ -542,6 +538,11 @@ final class SponsoredContentViewModel: ObservableObject {
     ) async -> Bool {
         errorMessage = nil
         statusMessage = nil
+
+        guard fundingPreference == .stripeCard else {
+            errorMessage = "Mobile money checkout is not available for seller payments. Use a card so the seller is paid through Stripe Connect."
+            return false
+        }
 
         let cleanSellerId = sellerId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanSellerId.isEmpty else {
