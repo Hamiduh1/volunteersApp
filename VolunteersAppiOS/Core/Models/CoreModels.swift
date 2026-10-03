@@ -1106,6 +1106,11 @@ enum LiveViewAccessMode: String, Codable, CaseIterable, Identifiable {
         case .acceptedEventVolunteers: return "Only accepted event guests can watch."
         }
     }
+
+    /// Restricted streams can't be opened from a MindLoom card or an unsigned link.
+    var isOpenToFeedAudience: Bool {
+        self == .public || self == .followersOnly
+    }
 }
 
 enum LiveStageAccessMode: String, Codable, CaseIterable, Identifiable {
@@ -1182,6 +1187,16 @@ enum LiveReplayVisibility: String, Codable, CaseIterable, Identifiable {
         case .followersOnly: return "Followers can open the replay after the stream ends."
         case .public: return "Anyone signed in can open the replay after the stream ends."
         }
+    }
+
+    /// MindLoom feed viewers can only play replays that are open to followers or everyone.
+    var isWatchableFromMindLoom: Bool {
+        self == .public || self == .followersOnly
+    }
+
+    /// The server only honours replay share links while visibility allows link access.
+    var allowsLinkSharing: Bool {
+        self == .sharedLink || self == .public
     }
 }
 
@@ -1273,6 +1288,7 @@ struct LiveSessionRecord: Codable, Identifiable {
         (archiveStatus ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .uppercased() == "READY"
+            && !(archivePrimaryFile ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }
 

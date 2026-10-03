@@ -12,7 +12,12 @@ enum LiveSessionStatusFilter: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     var title: String {
-        rawValue.capitalized
+        switch self {
+        case .all: return "All"
+        case .live: return "Live"
+        case .scheduled: return "Upcoming"
+        case .ended: return "Past streams"
+        }
     }
 }
 
@@ -26,6 +31,10 @@ final class LiveSessionsViewModel: ObservableObject {
     @Published var hostStageAccessMode: LiveStageAccessMode = .requestToJoin
     @Published var hostReplayVisibility: LiveReplayVisibility = .ownerOnly
     @Published var hostNotifyFollowers = true
+    /// Organizer event the next broadcast is linked to; empty for a standalone stream.
+    @Published private(set) var hostLinkedEventId = ""
+    @Published private(set) var hostLinkableEvents: [EventRecord] = []
+    @Published private(set) var isLoadingHostLinkableEvents = false
     @Published var isLoading = false
     @Published var isRequestingToken = false
     @Published var isHostOperationInProgress = false
@@ -36,18 +45,96 @@ final class LiveSessionsViewModel: ObservableObject {
     @Published var tokenPreview = ""
     @Published var errorMessage: String?
     @Published private(set) var blockedUserIds: Set<String> = []
+    /// Session id → active viewer count for "N watching" on live cards.
+    @Published private(set) var viewerCounts: [String: Int] = [:]
     static let hostedSessionsPageSize = 4
 
     @Published private(set) var hostedSessionsVisibleLimit = hostedSessionsPageSize
 
     private let repository = LiveRepository()
     private let safetyRepository = UserSafetyRepository()
+    private let organizerRepository = OrganizerRepository()
+    /// Event-only streams never come back from list queries; these were verified against the guest's application.
+    private var verifiedEventGuestSessionIds: Set<String> = []
     private var sessionsListener: ListenerRegistration?
+    private var viewerCountsTask: Task<Void, Never>?
     private var currentUserId = ""
     private var followingIds: Set<String> = []
+    private static let viewerCountRefreshSeconds: UInt64 = 30
+    private static let maxViewerCountLookups = 20
 
     deinit {
         sessionsListener?.remove()
+        viewerCountsTask?.cancel()
+    }
+
+    /// YouTube-style shelves for viewers (the host's own broadcasts live in "Your Broadcasts").
+    var liveNowSessions: [LiveSessionRecord] {
+        discoverSessions
+            .filter { isLiveSession($0) }
+            .sorted { lhs, rhs in
+                let lhsViewers = viewerCount(for: lhs) ?? 0
+                let rhsViewers = viewerCount(for: rhs) ?? 0
+                if lhsViewers != rhsViewers { return lhsViewers > rhsViewers }
+                return hostedSessionDate(lhs) > hostedSessionDate(rhs)
+            }
+    }
+
+    var upcomingSessions: [LiveSessionRecord] {
+        discoverSessions
+            .filter { !isLiveSession($0) && matchesStatus($0.status, filter: .scheduled) }
+            .sorted { hostedSessionDate($0) < hostedSessionDate($1) }
+    }
+
+    var pastStreamSessions: [LiveSessionRecord] {
+        discoverSessions
+            .filter { !isLiveSession($0) && !matchesStatus($0.status, filter: .scheduled) }
+            .sorted { hostedSessionDate($0) > hostedSessionDate($1) }
+    }
+
+    func viewerCount(for session: LiveSessionRecord) -> Int? {
+        guard let id = session.id?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else {
+            return nil
+        }
+        return viewerCounts[id]
+    }
+
+    private func startViewerCountRefresh() {
+        viewerCountsTask?.cancel()
+        viewerCountsTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshViewerCounts()
+                try? await Task.sleep(nanoseconds: Self.viewerCountRefreshSeconds * 1_000_000_000)
+            }
+        }
+    }
+
+    private func refreshViewerCounts() async {
+        let liveIds = sessions
+            .filter { isLiveSession($0) }
+            .compactMap { $0.id?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .prefix(Self.maxViewerCountLookups)
+        var updated: [String: Int] = [:]
+        for id in liveIds {
+            guard !Task.isCancelled else { return }
+            if let count = await repository.fetchActiveViewerCount(sessionId: id) {
+                updated[id] = count
+            }
+        }
+        guard !Task.isCancelled else { return }
+        viewerCounts = updated
+    }
+
+    private func refreshViewerCountsIfNewLiveSessions() {
+        let hasUncounted = sessions.contains { session in
+            guard isLiveSession(session),
+                  let id = session.id?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !id.isEmpty else { return false }
+            return viewerCounts[id] == nil
+        }
+        guard hasUncounted else { return }
+        Task { await refreshViewerCounts() }
     }
 
     var hostedSessions: [LiveSessionRecord] {
@@ -148,10 +235,14 @@ final class LiveSessionsViewModel: ObservableObject {
         hasValidatedShareToken: Bool = false
     ) -> Bool {
         let hostId = (session.hostId ?? session.hostUid ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !hostId.isEmpty, hostId == currentUserId {
+        guard !hostId.isEmpty else { return false }
+        if hostId == currentUserId {
             return true
         }
-        if hasValidatedShareToken {
+        if blockedUserIds.contains(hostId) {
+            return false
+        }
+        if hasValidatedShareToken, session.resolvedReplayVisibility.allowsLinkSharing {
             return true
         }
         switch session.resolvedReplayVisibility {
@@ -178,10 +269,14 @@ final class LiveSessionsViewModel: ObservableObject {
         guard isLiveSession(session) else { return false }
         let hostId = (session.hostId ?? session.hostUid ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !hostId.isEmpty, hostId == currentUserId {
+        guard !hostId.isEmpty else { return false }
+        if hostId == currentUserId {
             return true
         }
-        if hasValidatedShareToken {
+        if blockedUserIds.contains(hostId) {
+            return false
+        }
+        if hasValidatedShareToken, session.resolvedViewAccessMode != .acceptedEventVolunteers {
             return true
         }
         return canDiscoverLiveSession(session)
@@ -213,8 +308,9 @@ final class LiveSessionsViewModel: ObservableObject {
         do {
             if let user {
                 currentUserId = user.uid.trimmingCharacters(in: .whitespacesAndNewlines)
-                followingIds = try await repository.fetchFollowingIds(currentUserId: currentUserId)
-                blockedUserIds = try await safetyRepository.fetchBlockedUserIds(uid: currentUserId)
+                // Discovery context is best-effort; a denied side read must not block the Live screen.
+                followingIds = (try? await repository.fetchFollowingIds(currentUserId: currentUserId)) ?? followingIds
+                blockedUserIds = (try? await safetyRepository.fetchBlockedUserIds(uid: currentUserId)) ?? blockedUserIds
             }
             restartSessionsListener()
             let fetched = try await repository.fetchLiveSessions(
@@ -235,6 +331,7 @@ final class LiveSessionsViewModel: ObservableObject {
             currentUserId = user.uid.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         restartSessionsListener()
+        startViewerCountRefresh()
         Task {
             await loadDiscoveryContext()
         }
@@ -268,6 +365,7 @@ final class LiveSessionsViewModel: ObservableObject {
                 Task { @MainActor in
                     let visibleSessions = self.filterVisibleSessions(sessions)
                     self.sessions = visibleSessions
+                    self.refreshViewerCountsIfNewLiveSessions()
                     self.statusMessage = visibleSessions.isEmpty
                         ? "No streams found right now."
                         : "Loaded \(visibleSessions.count) streams (\(self.liveCount) live now)."
@@ -297,6 +395,116 @@ final class LiveSessionsViewModel: ObservableObject {
     func stopObserving() {
         sessionsListener?.remove()
         sessionsListener = nil
+        viewerCountsTask?.cancel()
+        viewerCountsTask = nil
+    }
+
+    // MARK: - Organizer event-linked broadcasts
+
+    var hostLinkedEvent: EventRecord? {
+        guard !hostLinkedEventId.isEmpty else { return nil }
+        return hostLinkableEvents.first { $0.id == hostLinkedEventId }
+    }
+
+    func canLinkEvents(user: AppSessionUser) -> Bool {
+        switch user.role {
+        case .organizer, .owner, .admin:
+            return true
+        default:
+            return false
+        }
+    }
+
+    func loadHostLinkableEvents(user: AppSessionUser) async {
+        guard canLinkEvents(user: user) else { return }
+        let uid = user.uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !uid.isEmpty else { return }
+        isLoadingHostLinkableEvents = true
+        defer { isLoadingHostLinkableEvents = false }
+        let events = (try? await organizerRepository.fetchHostedEvents(uid: uid, limit: 100)) ?? []
+        let owned = events.filter { event in
+            let ownerId = (event.organizerId ?? event.organizerUid ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let status = (event.status ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return !(event.id ?? "").isEmpty
+                && ownerId == uid
+                && event.isDeleted != true
+                && !["cancelled", "canceled", "deleted"].contains(status)
+        }
+        // Linked mode can be preset (e.g. "Go Live" from an event) before this list arrives.
+        if let linked = hostLinkableEvents.first(where: { $0.id == hostLinkedEventId }),
+           !owned.contains(where: { $0.id == linked.id }) {
+            hostLinkableEvents = [linked] + owned
+        } else {
+            hostLinkableEvents = owned
+        }
+    }
+
+    func linkHostEvent(_ event: EventRecord?) {
+        guard let event, let eventId = event.id?.trimmingCharacters(in: .whitespacesAndNewlines), !eventId.isEmpty else {
+            unlinkHostEvent()
+            return
+        }
+        if !hostLinkableEvents.contains(where: { $0.id == eventId }) {
+            hostLinkableEvents.insert(event, at: 0)
+        }
+        let previousTitle = hostLinkedEvent?.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let currentTitle = hostSessionTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        hostLinkedEventId = eventId
+        if currentTitle.isEmpty || currentTitle == previousTitle {
+            hostSessionTitle = String((event.title ?? "").prefix(120))
+        }
+        hostViewAccessMode = .acceptedEventVolunteers
+    }
+
+    func linkHostEvent(id eventId: String) {
+        linkHostEvent(hostLinkableEvents.first { $0.id == eventId })
+    }
+
+    func unlinkHostEvent() {
+        let linkedTitle = hostLinkedEvent?.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !linkedTitle.isEmpty, hostSessionTitle.trimmingCharacters(in: .whitespacesAndNewlines) == linkedTitle {
+            hostSessionTitle = ""
+        }
+        hostLinkedEventId = ""
+        if hostViewAccessMode == .acceptedEventVolunteers {
+            hostViewAccessMode = .public
+        }
+        if hostStageAccessMode == .openToAcceptedVolunteers {
+            hostStageAccessMode = .requestToJoin
+        }
+    }
+
+    var availableHostViewAccessModes: [LiveViewAccessMode] {
+        LiveViewAccessMode.allCases.filter { $0 != .acceptedEventVolunteers || !hostLinkedEventId.isEmpty }
+    }
+
+    var availableHostStageAccessModes: [LiveStageAccessMode] {
+        LiveStageAccessMode.allCases.filter { mode in
+            if mode == .openToAcceptedVolunteers {
+                return !hostLinkedEventId.isEmpty && hostViewAccessMode == .acceptedEventVolunteers
+            }
+            if hostViewAccessMode == .inviteOnly {
+                return mode.supportsInviteOnlyAudienceEntry
+            }
+            return true
+        }
+    }
+
+    // MARK: - Event guest access
+
+    /// Accepted guests reach event-only streams through push/deep links; verify before opening the room.
+    func verifyEventGuestAccess(for session: LiveSessionRecord) async -> Bool {
+        guard session.resolvedViewAccessMode == .acceptedEventVolunteers else { return false }
+        let sessionId = (session.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let eventId = (session.sourceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let hostId = (session.hostId ?? session.hostUid ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sessionId.isEmpty, !eventId.isEmpty, !currentUserId.isEmpty,
+              session.resolvedSourceType == .organizerEvent,
+              !blockedUserIds.contains(hostId) else { return false }
+        if verifiedEventGuestSessionIds.contains(sessionId) { return true }
+        let approved = await repository.hasApprovedEventApplication(eventId: eventId, uid: currentUserId)
+        if approved { verifiedEventGuestSessionIds.insert(sessionId) }
+        return approved
     }
 
     func startLiveSession(user: AppSessionUser) async {
@@ -304,8 +512,18 @@ final class LiveSessionsViewModel: ObservableObject {
             errorMessage = "This account cannot host live sessions yet."
             return
         }
-        if hostViewAccessMode == .acceptedEventVolunteers || hostStageAccessMode == .openToAcceptedVolunteers {
-            errorMessage = "Event-only live access needs an event-linked launch path. Use Everyone, Followers, or Invite Only for this in-app broadcast."
+        let linkedEventId = hostLinkedEventId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if linkedEventId.isEmpty,
+           hostViewAccessMode == .acceptedEventVolunteers || hostStageAccessMode == .openToAcceptedVolunteers {
+            errorMessage = "Link one of your events to stream to its accepted guests."
+            return
+        }
+        if !linkedEventId.isEmpty, !canLinkEvents(user: user) {
+            errorMessage = "Only the event organizer can stream to an event audience."
+            return
+        }
+        if hostStageAccessMode == .openToAcceptedVolunteers, hostViewAccessMode != .acceptedEventVolunteers {
+            errorMessage = "Open stage for accepted guests needs the Accepted Event Guests audience."
             return
         }
         if hostViewAccessMode == .inviteOnly && !hostStageAccessMode.supportsInviteOnlyAudienceEntry {
@@ -329,10 +547,13 @@ final class LiveSessionsViewModel: ObservableObject {
                     viewAccessMode: hostViewAccessMode,
                     stageAccessMode: hostStageAccessMode,
                     replayVisibility: hostReplayVisibility,
-                    notifyFollowers: hostNotifyFollowers
+                    notifyFollowers: hostNotifyFollowers,
+                    sourceType: linkedEventId.isEmpty ? .standalone : .organizerEvent,
+                    sourceId: linkedEventId.isEmpty ? nil : linkedEventId
                 )
             )
             hostSessionTitle = ""
+            hostLinkedEventId = ""
             hostViewAccessMode = .public
             hostStageAccessMode = .requestToJoin
             hostReplayVisibility = .ownerOnly
@@ -511,9 +732,8 @@ final class LiveSessionsViewModel: ObservableObject {
             // Invitees can still open them through a direct share path / approval flow.
             return false
         case .acceptedEventVolunteers:
-            // Event-linked discovery needs event application context before we can safely
-            // surface these rooms in the generic list.
-            return false
+            let sessionId = (session.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return !sessionId.isEmpty && verifiedEventGuestSessionIds.contains(sessionId)
         }
     }
 }

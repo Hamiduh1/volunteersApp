@@ -537,7 +537,7 @@ struct MindLoomProfileView: View {
                 Image(systemName: "dot.radiowaves.left.and.right")
                     .font(.title2)
                     .foregroundStyle(.red)
-                Text("Live now")
+                Text("Live stream")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
             }

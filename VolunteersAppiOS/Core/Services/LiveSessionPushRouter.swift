@@ -64,7 +64,8 @@ final class LiveSessionPushRouter: ObservableObject {
         flat: [String: String],
         deepLinkManager: DeepLinkManager
     ) async {
-        if let sessionId = resolvedLiveSessionId(from: flat), !sessionId.isEmpty {
+        // For MindLoom posts `referenceId` is the post id, so only explicit session keys count here.
+        if let sessionId = resolvedLiveSessionId(from: flat, includeReferenceId: false), !sessionId.isEmpty {
             deepLinkManager.openLiveSession(
                 sessionId: sessionId,
                 hostId: resolvedLiveHostId(from: flat),
@@ -91,11 +92,11 @@ final class LiveSessionPushRouter: ObservableObject {
         )
     }
 
-    private func resolvedLiveSessionId(from flat: [String: String]) -> String? {
+    private func resolvedLiveSessionId(from flat: [String: String], includeReferenceId: Bool = true) -> String? {
         let candidates = [
             flat["sessionid"],
-            flat["referenceid"],
             flat["livesessionid"],
+            includeReferenceId ? flat["referenceid"] : nil,
         ]
         for candidate in candidates {
             let trimmed = (candidate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

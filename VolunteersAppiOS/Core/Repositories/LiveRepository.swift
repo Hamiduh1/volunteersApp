@@ -55,12 +55,26 @@ enum LiveShareAccessKind: String {
 }
 
 struct LiveShareAccessResolution: Sendable {
+    enum State: String, Sendable {
+        case live
+        case replay
+        case ended
+        case processing
+        case restricted
+        case unknown
+    }
+
     let state: String
     let sessionId: String
     let hostId: String
     let title: String
+    let hostName: String
     let playbackURL: URL?
     let channelName: String?
+    let replayAvailable: Bool
+    let message: String?
+
+    var resolvedState: State { State(rawValue: state) ?? .unknown }
 }
 
 struct LiveRtcCredentials {
@@ -68,6 +82,8 @@ struct LiveRtcCredentials {
     let appId: String?
     let requestedRole: LiveRtcJoinRole
     let canPublish: Bool
+    /// Server-assigned Agora uid the token is bound to; joining with any other uid fails.
+    let agoraUid: UInt
 }
 
 final class LiveRepository {
@@ -310,7 +326,8 @@ final class LiveRepository {
                     token: token,
                     appId: appId,
                     requestedRole: serverRole,
-                    canPublish: canPublish
+                    canPublish: canPublish,
+                    agoraUid: parseAgoraUid(from: result) ?? 0
                 )
             }
             throw LiveRepositoryError.tokenNotFound
@@ -331,18 +348,25 @@ final class LiveRepository {
 
     func createReplayAccessLink(
         sessionId: String,
-        purpose: LiveReplayAccessPurpose = .playback
+        purpose: LiveReplayAccessPurpose = .playback,
+        shareAccessToken: String? = nil
     ) async throws -> URL {
         let cleanSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanSessionId.isEmpty else { throw LiveRepositoryError.missingSessionId }
 
+        var requestData: [String: Any] = [
+            "sessionId": cleanSessionId,
+            "purpose": purpose.rawValue,
+        ]
+        let cleanShareToken = (shareAccessToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if purpose == .playback, !cleanShareToken.isEmpty {
+            requestData["shareAccessToken"] = cleanShareToken
+        }
+
         do {
             let payload = try await FunctionsService.shared.callMap(
                 function: .createLiveReplayAccessLink,
-                data: [
-                    "sessionId": cleanSessionId,
-                    "purpose": purpose.rawValue,
-                ],
+                data: requestData,
                 requiresAppCheck: true
             )
 
@@ -391,6 +415,45 @@ final class LiveRepository {
             }
             throw LiveRepositoryError.functionsFailure(nsError.localizedDescription)
         }
+    }
+
+    /// Validates a signed invite link server-side so Firestore rules let this viewer read the
+    /// session, chat, likes and presence. Must run before room listeners attach.
+    func grantShareViewerAccess(sessionId: String, shareAccessToken: String) async throws {
+        let cleanSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanToken = shareAccessToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSessionId.isEmpty, !cleanToken.isEmpty else { return }
+        do {
+            _ = try await FunctionsService.shared.callMap(
+                function: .grantLiveShareViewerAccess,
+                data: [
+                    "sessionId": cleanSessionId,
+                    "shareAccessToken": cleanToken,
+                ],
+                requiresAppCheck: true
+            )
+        } catch let nsError as NSError {
+            if let message = nsError.userInfo[NSLocalizedDescriptionKey] as? String,
+               !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw LiveRepositoryError.functionsFailure(message)
+            }
+            throw LiveRepositoryError.functionsFailure(nsError.localizedDescription)
+        }
+    }
+
+    /// One-shot "N watching" count for discovery cards (no listener).
+    func fetchActiveViewerCount(sessionId: String) async -> Int? {
+        let cleanSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSessionId.isEmpty else { return nil }
+        let threshold = Timestamp(date: Date().addingTimeInterval(-viewerPresenceStaleAfter))
+        guard let snapshot = try? await db.collection(FirestoreCollection.liveSessions.rawValue)
+            .document(cleanSessionId)
+            .collection("viewers")
+            .whereField("lastSeenAt", isGreaterThanOrEqualTo: threshold)
+            .limit(to: 500)
+            .getDocuments() else { return nil }
+        let viewers = snapshot.documents.compactMap(parseLiveViewer)
+        return activeViewerCount(from: viewers)
     }
 
     /// Deletes an ended broadcast through the server so private archive data
@@ -451,23 +514,29 @@ final class LiveRepository {
         }
 
         let payload = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-        if !(200...299).contains(http.statusCode) {
-            let message = (payload["error"] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            throw LiveRepositoryError.functionsFailure(
-                message?.isEmpty == false ? message! : "This live share link is invalid or expired."
-            )
-        }
-
         let state = (payload["state"] as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
+        let serverMessage = (payload["error"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // ended / processing / restricted come back as 4xx with a body describing the session,
+        // so the app can explain what happened instead of showing a generic failure.
+        let isDescribedTerminalState = ["ended", "processing", "restricted"].contains(state)
+        if !(200...299).contains(http.statusCode), !isDescribedTerminalState {
+            throw LiveRepositoryError.functionsFailure(
+                serverMessage?.isEmpty == false ? serverMessage! : "This live share link is invalid or expired."
+            )
+        }
+
         let sessionId = (payload["sessionId"] as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let hostId = (payload["hostId"] as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let title = (payload["title"] as? String ?? "Live Session")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let hostName = (payload["hostName"] as? String ?? "Host")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let replayAvailable = (payload["replayAvailable"] as? Bool) ?? false
 
         var playbackURL: URL?
         var channelName: String?
@@ -488,8 +557,11 @@ final class LiveRepository {
             sessionId: sessionId,
             hostId: hostId,
             title: title.isEmpty ? "Live Session" : title,
+            hostName: hostName.isEmpty ? "Host" : hostName,
             playbackURL: playbackURL,
-            channelName: channelName
+            channelName: channelName,
+            replayAvailable: replayAvailable,
+            message: isDescribedTerminalState ? serverMessage : nil
         )
     }
 
@@ -655,6 +727,23 @@ final class LiveRepository {
         return parseLiveSessionSnapshot(documentId: snapshot.documentID, data: data)
     }
 
+    /// Mirrors the server/rules check: event live access is keyed by events/{eventId}/applications/{uid}.
+    func hasApprovedEventApplication(eventId: String, uid: String) async -> Bool {
+        let cleanEventId = eventId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanEventId.isEmpty, !cleanUid.isEmpty else { return false }
+        guard let snapshot = try? await db.collection(FirestoreCollection.events.rawValue)
+            .document(cleanEventId)
+            .collection("applications")
+            .document(cleanUid)
+            .getDocument(),
+              let data = snapshot.data() else { return false }
+        let status = (data["status"] as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return ["approved", "accepted", "attended", "completed"].contains(status)
+    }
+
     func currentUserFollows(hostUid: String, currentUserId: String) async throws -> Bool {
         let cleanHostUid = hostUid.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanCurrentUserId = currentUserId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -738,6 +827,19 @@ final class LiveRepository {
                 let comments = snapshot.documents.compactMap(self.parseLiveComment)
                 onUpdate(comments)
             }
+    }
+
+    /// One-shot chat history for replays; replays don't need a live listener.
+    func fetchLiveComments(sessionId: String, limit: Int = 500) async throws -> [LiveRoomCommentRecord] {
+        let cleanSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSessionId.isEmpty else { return [] }
+        let snapshot = try await db.collection(FirestoreCollection.liveSessions.rawValue)
+            .document(cleanSessionId)
+            .collection("comments")
+            .order(by: "createdAt", descending: false)
+            .limit(to: limit)
+            .getDocuments()
+        return snapshot.documents.compactMap(parseLiveComment)
     }
 
     @discardableResult
@@ -1445,6 +1547,23 @@ final class LiveRepository {
         }
         if let nested = map["result"] as? [String: Any] {
             return parseLiveJoinRole(from: nested)
+        }
+        return nil
+    }
+
+    private func parseAgoraUid(from result: Any?) -> UInt? {
+        guard let map = result as? [String: Any] else { return nil }
+        if let number = map["uid"] as? NSNumber, number.int64Value > 0 {
+            return UInt(number.int64Value)
+        }
+        if let text = map["uid"] as? String, let value = UInt(text.trimmingCharacters(in: .whitespacesAndNewlines)), value > 0 {
+            return value
+        }
+        if let nested = map["data"] as? [String: Any] {
+            return parseAgoraUid(from: nested)
+        }
+        if let nested = map["result"] as? [String: Any] {
+            return parseAgoraUid(from: nested)
         }
         return nil
     }

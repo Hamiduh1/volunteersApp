@@ -3,6 +3,29 @@ import FirebaseAuth
 import FirebaseFirestore
 import FirebaseStorage
 
+enum MindLoomLiveShareError: LocalizedError {
+    case notHost
+    case missingSession
+    case replayNotReady
+    case replayNotWatchable(LiveReplayVisibility)
+    case liveNotWatchable(LiveViewAccessMode)
+
+    var errorDescription: String? {
+        switch self {
+        case .notHost:
+            return "Only the broadcaster can share this stream to MindLoom."
+        case .missingSession:
+            return "Live session id is missing."
+        case .replayNotReady:
+            return "The replay is still processing. Try again when it's ready."
+        case .replayNotWatchable(let visibility):
+            return "MindLoom viewers can't watch a \(visibility.title) replay. Make the replay Public or Followers first."
+        case .liveNotWatchable(let mode):
+            return "\(mode.title) streams can't be opened from MindLoom. Use Invite to share a private link instead."
+        }
+    }
+}
+
 final class CommunityRepository {
     private let db = Firestore.firestore()
     private let storage = Storage.storage()
@@ -413,64 +436,22 @@ final class CommunityRepository {
         session: LiveSessionRecord,
         sessionId overrideSessionId: String? = nil
     ) async throws -> String {
-        let cleanHostUid = resolvedMindLoomHostUid(session: session, user: user)
-        let cleanSessionId = resolvedMindLoomSessionId(session: session, override: overrideSessionId)
-        guard let cleanHostUid else {
-            throw NSError(
-                domain: "CommunityRepository",
-                code: 9025,
-                userInfo: [NSLocalizedDescriptionKey: "Only the broadcaster can post this replay to MindLoom."]
-            )
+        guard session.isReplayArchiveReady else {
+            throw MindLoomLiveShareError.replayNotReady
         }
-        guard let cleanSessionId, !cleanSessionId.isEmpty else {
-            throw NSError(
-                domain: "CommunityRepository",
-                code: 9026,
-                userInfo: [NSLocalizedDescriptionKey: "Live replay session id is missing."]
-            )
+        let visibility = session.resolvedReplayVisibility
+        guard visibility.isWatchableFromMindLoom else {
+            throw MindLoomLiveShareError.replayNotWatchable(visibility)
         }
-
-        let postCollection = db.collection(FirestoreCollection.users.rawValue)
-            .document(user.uid)
-            .collection(FirestoreSubcollection.jokes.rawValue)
-
-        let existingSnapshot = try? await postCollection
-            .whereField("sourceLiveSessionId", isEqualTo: cleanSessionId)
-            .limit(to: 1)
-            .getDocuments()
-
-        let (displayName, profileUrl) = try await fetchUserIdentity(user: user)
         let cleanTitle = (session.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let replayText = cleanTitle.isEmpty ? "Replay from my live stream." : "Replay: \(cleanTitle)"
-        var payload: [String: Any] = [
-            "authorId": user.uid,
-            "authorName": displayName,
-            "authorProfileUrl": profileUrl as Any,
-            "text": replayText,
-            "mediaUrl": NSNull(),
-            "mediaType": "LIVE_REPLAY",
-            "status": "ACTIVE",
-            "sourceType": "LIVE_REPLAY",
-            "sourceLiveSessionId": cleanSessionId,
-            "sourceLiveHostId": cleanHostUid,
-            "sourceLiveShareUrl": stableMindLoomLiveRoute(sessionId: cleanSessionId, hostId: cleanHostUid),
-            "sourceReplayVisibility": session.resolvedReplayVisibility.rawValue,
-            "timestamp": FieldValue.serverTimestamp()
-        ]
-
-        if let existing = existingSnapshot?.documents.first {
-            try await existing.reference.setData(
-                mindLoomPostUpdatePayload(from: payload),
-                merge: true
-            )
-            return existing.documentID
-        }
-
-        payload["likes"] = []
-        payload["commentsCount"] = 0
-        let postRef = postCollection.document()
-        try await postRef.setData(payload, merge: true)
-        return postRef.documentID
+        return try await upsertMindLoomLivePost(
+            user: user,
+            session: session,
+            overrideSessionId: overrideSessionId,
+            mediaType: "LIVE_REPLAY",
+            text: cleanTitle.isEmpty ? "Replay from my live stream." : "Replay: \(cleanTitle)",
+            extraFields: ["sourceReplayVisibility": visibility.rawValue]
+        )
     }
 
     @discardableResult
@@ -479,63 +460,78 @@ final class CommunityRepository {
         session: LiveSessionRecord,
         sessionId overrideSessionId: String? = nil
     ) async throws -> String {
-        let cleanHostUid = resolvedMindLoomHostUid(session: session, user: user)
-        let cleanSessionId = resolvedMindLoomSessionId(session: session, override: overrideSessionId)
-        guard let cleanHostUid else {
-            throw NSError(
-                domain: "CommunityRepository",
-                code: 9027,
-                userInfo: [NSLocalizedDescriptionKey: "Only the broadcaster can share this live stream to MindLoom."]
-            )
+        let viewAccess = session.resolvedViewAccessMode
+        guard viewAccess.isOpenToFeedAudience else {
+            throw MindLoomLiveShareError.liveNotWatchable(viewAccess)
         }
-        guard let cleanSessionId, !cleanSessionId.isEmpty else {
-            throw NSError(
-                domain: "CommunityRepository",
-                code: 9028,
-                userInfo: [NSLocalizedDescriptionKey: "Live session id is missing."]
-            )
+        let cleanTitle = (session.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return try await upsertMindLoomLivePost(
+            user: user,
+            session: session,
+            overrideSessionId: overrideSessionId,
+            mediaType: "LIVE_SESSION",
+            text: cleanTitle.isEmpty ? "I'm live on MindLoom right now." : "Live now: \(cleanTitle)",
+            extraFields: [:]
+        )
+    }
+
+    /// One MindLoom post per broadcast: re-sharing updates the existing card in place instead of
+    /// creating duplicates or bumping it back to the top of followers' feeds.
+    private func upsertMindLoomLivePost(
+        user: AppSessionUser,
+        session: LiveSessionRecord,
+        overrideSessionId: String?,
+        mediaType: String,
+        text: String,
+        extraFields: [String: Any]
+    ) async throws -> String {
+        guard let cleanHostUid = resolvedMindLoomHostUid(session: session, user: user) else {
+            throw MindLoomLiveShareError.notHost
+        }
+        guard let cleanSessionId = resolvedMindLoomSessionId(session: session, override: overrideSessionId),
+              !cleanSessionId.isEmpty else {
+            throw MindLoomLiveShareError.missingSession
         }
 
         let postCollection = db.collection(FirestoreCollection.users.rawValue)
             .document(user.uid)
             .collection(FirestoreSubcollection.jokes.rawValue)
 
-        let existingSnapshot = try? await postCollection
-            .whereField("sourceLiveSessionId", isEqualTo: cleanSessionId)
-            .limit(to: 1)
-            .getDocuments()
-
         let (displayName, profileUrl) = try await fetchUserIdentity(user: user)
-        let cleanTitle = (session.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let liveText = cleanTitle.isEmpty ? "I'm live on MindLoom right now." : "Live now: \(cleanTitle)"
         var payload: [String: Any] = [
             "authorId": user.uid,
             "authorName": displayName,
             "authorProfileUrl": profileUrl as Any,
-            "text": liveText,
+            "text": text,
             "mediaUrl": NSNull(),
-            "mediaType": "LIVE_SESSION",
+            "mediaType": mediaType,
             "status": "ACTIVE",
-            "sourceType": "LIVE_SESSION",
+            "sourceType": mediaType,
             "sourceLiveSessionId": cleanSessionId,
             "sourceLiveHostId": cleanHostUid,
-            // This route is durable; the player requests short-lived playback access when needed.
-            "sourceLiveShareUrl": stableMindLoomLiveRoute(sessionId: cleanSessionId, hostId: cleanHostUid),
-            "timestamp": FieldValue.serverTimestamp()
+            "sourceLiveShareUrl": stableMindLoomLiveRoute(sessionId: cleanSessionId, hostId: cleanHostUid)
         ]
+        extraFields.forEach { payload[$0.key] = $0.value }
 
-        if let existing = existingSnapshot?.documents.first {
-            try await existing.reference.setData(
-                mindLoomPostUpdatePayload(from: payload),
-                merge: true
-            )
+        let legacySnapshot = try await postCollection
+            .whereField("sourceLiveSessionId", isEqualTo: cleanSessionId)
+            .limit(to: 1)
+            .getDocuments()
+        if let existing = legacySnapshot.documents.first {
+            try await existing.reference.setData(mindLoomPostUpdatePayload(from: payload), merge: true)
             return existing.documentID
         }
 
-        payload["likes"] = []
-        payload["commentsCount"] = 0
-        let postRef = postCollection.document()
-        try await postRef.setData(payload, merge: true)
+        let postRef = postCollection.document("live_\(cleanSessionId)")
+        let existingDoc = try await postRef.getDocument()
+        if existingDoc.exists {
+            try await postRef.setData(mindLoomPostUpdatePayload(from: payload), merge: true)
+        } else {
+            payload["likes"] = []
+            payload["commentsCount"] = 0
+            payload["timestamp"] = FieldValue.serverTimestamp()
+            try await postRef.setData(payload)
+        }
         return postRef.documentID
     }
 
@@ -2132,8 +2128,9 @@ final class CommunityRepository {
     }
 
     private func resolvedMindLoomHostUid(session: LiveSessionRecord, user: AppSessionUser) -> String? {
-        let hostUid = (session.hostId ?? session.hostUid ?? user.uid)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let hostUid = [session.hostId, session.hostUid]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty } ?? ""
         guard !hostUid.isEmpty, hostUid == user.uid else { return nil }
         return hostUid
     }

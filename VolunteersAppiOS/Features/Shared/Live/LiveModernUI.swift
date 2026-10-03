@@ -634,3 +634,293 @@ struct LiveMindLoomSuccessToast: View {
         .shadow(color: Color.black.opacity(0.22), radius: 10, x: 0, y: 4)
     }
 }
+
+// MARK: - YouTube-style discovery
+
+enum LiveStreamFormat {
+    static func compactCount(_ value: Int) -> String {
+        let number = Double(max(0, value))
+        switch number {
+        case 1_000_000...:
+            return trimmed(number / 1_000_000) + "M"
+        case 1_000...:
+            return trimmed(number / 1_000) + "K"
+        default:
+            return "\(Int(number))"
+        }
+    }
+
+    static func watchingLabel(_ count: Int?) -> String? {
+        guard let count else { return nil }
+        return "\(compactCount(count)) watching"
+    }
+
+    static func relative(_ date: Date?, now: Date = Date()) -> String? {
+        guard let date else { return nil }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .full
+        return formatter.localizedString(for: date, relativeTo: now)
+    }
+
+    static func duration(from start: Date?, to end: Date?) -> String? {
+        guard let start, let end else { return nil }
+        let seconds = Int(end.timeIntervalSince(start))
+        guard seconds > 0 else { return nil }
+        let hours = seconds / 3600
+        let minutes = (seconds % 3600) / 60
+        let secs = seconds % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, secs)
+        }
+        return String(format: "%d:%02d", minutes, secs)
+    }
+
+    private static func trimmed(_ value: Double) -> String {
+        let rounded = (value * 10).rounded() / 10
+        if rounded == rounded.rounded() {
+            return "\(Int(rounded))"
+        }
+        return String(format: "%.1f", rounded)
+    }
+}
+
+struct LiveDiscoveryChipBar<Option: Hashable>: View {
+    let options: [Option]
+    let selection: Option
+    let title: (Option) -> String
+    let onSelect: (Option) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(options, id: \.self) { option in
+                    let isSelected = option == selection
+                    Button {
+                        onSelect(option)
+                    } label: {
+                        Text(title(option))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(isSelected ? Color(.systemBackground) : Color.primary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(isSelected ? Color.primary : Color(.tertiarySystemFill))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+}
+
+struct LiveChannelAvatar: View {
+    let name: String
+    var size: CGFloat = 36
+    var isLive: Bool = false
+
+    var body: some View {
+        Circle()
+            .fill(
+                LinearGradient(
+                    colors: LiveStreamPalette.colors(for: name),
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+            .frame(width: size, height: size)
+            .overlay(
+                Text(initials)
+                    .font(.system(size: size * 0.38, weight: .bold))
+                    .foregroundStyle(.white)
+            )
+            .overlay(
+                Circle()
+                    .stroke(isLive ? Color.red : Color.clear, lineWidth: 2)
+                    .padding(-3)
+            )
+            .accessibilityHidden(true)
+    }
+
+    private var initials: String {
+        let parts = name.split(separator: " ").filter { !$0.isEmpty }
+        if parts.count >= 2 {
+            return "\(parts[0].prefix(1))\(parts[1].prefix(1))".uppercased()
+        }
+        if let first = parts.first {
+            return String(first.prefix(2)).uppercased()
+        }
+        return "?"
+    }
+}
+
+enum LiveStreamPalette {
+    private static let palettes: [[Color]] = [
+        [Color(red: 0.93, green: 0.27, blue: 0.29), Color(red: 0.55, green: 0.12, blue: 0.43)],
+        [Color(red: 0.20, green: 0.47, blue: 0.96), Color(red: 0.36, green: 0.20, blue: 0.75)],
+        [Color(red: 0.06, green: 0.65, blue: 0.56), Color(red: 0.10, green: 0.33, blue: 0.55)],
+        [Color(red: 0.98, green: 0.58, blue: 0.16), Color(red: 0.82, green: 0.22, blue: 0.31)],
+        [Color(red: 0.55, green: 0.33, blue: 0.95), Color(red: 0.16, green: 0.20, blue: 0.53)],
+        [Color(red: 0.12, green: 0.62, blue: 0.86), Color(red: 0.05, green: 0.36, blue: 0.40)]
+    ]
+
+    static func colors(for seed: String) -> [Color] {
+        let hash = seed.unicodeScalars.reduce(UInt32(5381)) { ($0 &* 33) &+ $1.value }
+        return palettes[Int(hash % UInt32(palettes.count))]
+    }
+}
+
+struct LiveStreamThumbnail: View {
+    let seed: String
+    let title: String
+    let hostName: String
+    let isLive: Bool
+    var durationText: String?
+    var statusText: String?
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: LiveStreamPalette.colors(for: seed),
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+            Image(systemName: isLive ? "dot.radiowaves.left.and.right" : "play.rectangle.fill")
+                .font(.system(size: 120, weight: .bold))
+                .foregroundStyle(.white.opacity(0.10))
+                .offset(x: 70, y: 18)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Spacer(minLength: 0)
+                HStack(spacing: 10) {
+                    LiveChannelAvatar(name: hostName, size: 34)
+                    Text(title)
+                        .font(.headline.weight(.heavy))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .shadow(color: .black.opacity(0.25), radius: 4, y: 1)
+                    Spacer(minLength: 0)
+                }
+            }
+            .padding(14)
+            .padding(.trailing, 70)
+        }
+        .aspectRatio(16 / 9, contentMode: .fit)
+        .overlay(alignment: .bottomTrailing) {
+            badge.padding(8)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var badge: some View {
+        if isLive {
+            HStack(spacing: 4) {
+                Image(systemName: "dot.radiowaves.left.and.right")
+                    .font(.caption2.weight(.bold))
+                Text("LIVE")
+                    .font(.caption.weight(.heavy))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.red))
+        } else if let text = durationText ?? statusText {
+            Text(text)
+                .font(.caption.weight(.bold).monospacedDigit())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.black.opacity(0.8)))
+        }
+    }
+}
+
+struct LiveStreamCard<MenuContent: View>: View {
+    let seed: String
+    let title: String
+    let hostName: String
+    let isLive: Bool
+    let metadata: String
+    var durationText: String?
+    var statusText: String?
+    let onTap: () -> Void
+    @ViewBuilder let menu: MenuContent
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button(action: onTap) {
+                LiveStreamThumbnail(
+                    seed: seed,
+                    title: title,
+                    hostName: hostName,
+                    isLive: isLive,
+                    durationText: durationText,
+                    statusText: statusText
+                )
+            }
+            .buttonStyle(.plain)
+
+            HStack(alignment: .top, spacing: 12) {
+                LiveChannelAvatar(name: hostName, size: 36, isLive: isLive)
+                Button(action: onTap) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        Text(metadata)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+
+                Menu {
+                    menu
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.subheadline.weight(.bold))
+                        .rotationEffect(.degrees(90))
+                        .foregroundStyle(.primary)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("More options")
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
+struct LiveShelfHeader: View {
+    let title: String
+    var systemImage: String?
+    var tint: Color = .primary
+    var trailing: String?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(tint)
+            }
+            Text(title)
+                .font(.title3.weight(.bold))
+            Spacer(minLength: 8)
+            if let trailing {
+                Text(trailing)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}

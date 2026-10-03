@@ -167,6 +167,7 @@ enum CallableFunction: String, CaseIterable {
     case createLiveReplayAccessLink
     case createLiveShareAccessLink
     case deleteLiveBroadcast
+    case grantLiveShareViewerAccess
 }
 
 enum StorageFolder: String {

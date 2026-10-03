@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import FirebaseAuth
 import FirebaseFirestore
 
 struct MindLoomLiveReplayMediaView: View {
@@ -114,9 +115,12 @@ struct MindLoomLiveReplayMediaView: View {
 
 struct MindLoomLiveSessionMediaView: View {
     private enum Presentation {
+        case loading
         case live
         case replay
         case processing
+        case restricted
+        case ended
         case unavailable
     }
 
@@ -128,7 +132,7 @@ struct MindLoomLiveSessionMediaView: View {
     let onWatchLive: () -> Void
     let onOpenFullScreen: () -> Void
 
-    @State private var presentation: Presentation = .live
+    @State private var presentation: Presentation = .loading
     @State private var sessionListener: ListenerRegistration?
     private let liveRepository = LiveRepository()
 
@@ -154,9 +158,40 @@ struct MindLoomLiveSessionMediaView: View {
                 onDoubleTapLike: onDoubleTapLike,
                 onOpenFullScreen: onOpenFullScreen
             )
+        case .loading:
+            MindLoomLiveSessionPromoView(
+                title: title,
+                badgeTitle: "LOADING",
+                badgeTint: .gray,
+                actionTitle: "Checking stream",
+                actionSystemImage: "hourglass",
+                isActionEnabled: false,
+                onWatchLive: onWatchLive
+            )
+            .redacted(reason: .placeholder)
         case .live:
             MindLoomLiveSessionPromoView(
                 title: title,
+                onWatchLive: onWatchLive
+            )
+        case .restricted:
+            MindLoomLiveSessionPromoView(
+                title: title.isEmpty ? "This broadcast is private." : title,
+                badgeTitle: "PRIVATE",
+                badgeTint: .secondary,
+                actionTitle: "Not available to you",
+                actionSystemImage: "lock.fill",
+                isActionEnabled: false,
+                onWatchLive: onWatchLive
+            )
+        case .ended:
+            MindLoomLiveSessionPromoView(
+                title: title.isEmpty ? "This live stream has ended." : "Stream ended: \(title)",
+                badgeTitle: "ENDED",
+                badgeTint: .secondary,
+                actionTitle: "Stream ended",
+                actionSystemImage: "stop.circle",
+                isActionEnabled: false,
                 onWatchLive: onWatchLive
             )
         case .processing:
@@ -195,7 +230,8 @@ struct MindLoomLiveSessionMediaView: View {
             },
             onError: { _ in
                 DispatchQueue.main.async {
-                    self.presentation = .unavailable
+                    // Session reads are denied for viewers outside the stream's audience.
+                    self.presentation = .restricted
                 }
             }
         )
@@ -212,18 +248,25 @@ struct MindLoomLiveSessionMediaView: View {
             .uppercased()
         let replayFile = (session.archivePrimaryFile ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if archiveStatus == "READY" && !replayFile.isEmpty {
-            presentation = .replay
-            return
-        }
-
         let status = (session.status ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         if ["live", "active", "started"].contains(status) {
             presentation = .live
+            return
+        }
+
+        if archiveStatus == "READY" && !replayFile.isEmpty {
+            let hostId = [session.hostId, session.hostUid]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty } ?? ""
+            let isHost = !hostId.isEmpty && hostId == Auth.auth().currentUser?.uid
+            // Followers-only access is confirmed by the server when the playback link is minted.
+            presentation = (isHost || session.resolvedReplayVisibility.isWatchableFromMindLoom) ? .replay : .restricted
         } else if ["starting", "recording", "processing"].contains(archiveStatus.lowercased()) {
             presentation = .processing
+        } else if archiveStatus.isEmpty || archiveStatus == "NOT_CONFIGURED" {
+            presentation = .ended
         } else {
             presentation = .unavailable
         }

@@ -112,12 +112,6 @@ private enum LiveArchiveDisplayState: String {
     }
 }
 
-private struct LiveArchivePlaybackRoute: Identifiable {
-    let id: String
-    let title: String
-    let url: URL
-}
-
 private func humanizeLiveArchiveMessage(
     _ raw: String?,
     isHost: Bool,
@@ -147,16 +141,16 @@ private func liveReplayIsReady(for session: LiveSessionRecord) -> Bool {
     session.isReplayArchiveReady
 }
 
-private func resolvedLiveSessionHostUid(_ session: LiveSessionRecord, currentUid: String) -> String {
-    let host = (session.hostId ?? session.hostUid ?? currentUid)
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-    let cleanCurrentUid = currentUid.trimmingCharacters(in: .whitespacesAndNewlines)
-    return host.isEmpty ? cleanCurrentUid : host
+/// Never falls back to the viewer: a session without a host id must not make the viewer its owner.
+private func resolvedLiveSessionHostUid(_ session: LiveSessionRecord) -> String {
+    [session.hostId, session.hostUid]
+        .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .first { !$0.isEmpty } ?? ""
 }
 
-private func hostAlignedLiveSession(_ session: LiveSessionRecord, currentUid: String) -> LiveSessionRecord {
+private func hostAlignedLiveSession(_ session: LiveSessionRecord) -> LiveSessionRecord {
     var aligned = session
-    let hostUid = resolvedLiveSessionHostUid(session, currentUid: currentUid)
+    let hostUid = resolvedLiveSessionHostUid(session)
     aligned.hostId = hostUid
     aligned.hostUid = hostUid
     if (aligned.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -188,6 +182,8 @@ private func resolvedMindLoomSessionId(
 
 struct LiveSessionsView: View {
     let user: AppSessionUser
+    /// Preselects an organizer event so the studio opens ready to stream to its accepted guests.
+    let launchEvent: EventRecord?
     @EnvironmentObject private var deepLinkManager: DeepLinkManager
     @StateObject private var viewModel = LiveSessionsViewModel()
     @State private var activeRoom: LiveRoomRoute?
@@ -200,7 +196,7 @@ struct LiveSessionsView: View {
     @State private var sharingReplaySessionKey: String?
     @State private var postingReplaySessionKey: String?
     @State private var postingLiveToMindLoomSessionKey: String?
-    @State private var showHostStudioExpanded = true
+    @State private var showHostStudioExpanded = false
     @State private var showHostedBroadcastsExpanded = true
     @State private var showBroadcastPrecheck = false
     @State private var heroPulse = false
@@ -208,31 +204,33 @@ struct LiveSessionsView: View {
     @State private var mindLoomActionToast: String?
     @State private var mindLoomActionToastToken = UUID()
     @State private var pendingBroadcastDeletion: LiveSessionRecord?
+    @State private var pendingListVisibilityPrompt: LiveListVisibilityPromptContext?
+    @State private var didApplyLaunchEvent = false
 
     private let liveRepository = LiveRepository()
     private let communityRepository = CommunityRepository()
 
-    private var availableHostStageAccessModes: [LiveStageAccessMode] {
-        LiveStageAccessMode.allCases.filter { mode in
-            if mode == .openToAcceptedVolunteers {
-                return false
-            }
-            if viewModel.hostViewAccessMode == .inviteOnly {
-                return mode.supportsInviteOnlyAudienceEntry
-            }
-            return true
-        }
+    init(user: AppSessionUser, launchEvent: EventRecord? = nil) {
+        self.user = user
+        self.launchEvent = launchEvent
     }
 
     var body: some View {
+        ScrollViewReader { scrollProxy in
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                LiveStudioHeroHeader(
-                    liveCount: viewModel.liveCount,
-                    canHost: viewModel.canHostLive(user: user)
-                )
-                .scaleEffect(heroPulse ? 1.015 : 1.0)
-                .animation(.spring(response: 0.34, dampingFraction: 0.78), value: heroPulse)
+            VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 12) {
+                    LiveModernSearchField(text: $viewModel.query)
+                    LiveDiscoveryChipBar(
+                        options: LiveSessionStatusFilter.allCases,
+                        selection: viewModel.statusFilter,
+                        title: { $0.title }
+                    ) { filter in
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            viewModel.statusFilter = filter
+                        }
+                    }
+                }
 
                 if let status = viewModel.statusMessage, !status.isEmpty {
                     LiveModernCard {
@@ -271,85 +269,29 @@ struct LiveSessionsView: View {
                 }
                 #endif
 
-                liveOverviewCards
-
-                VStack(alignment: .leading, spacing: 12) {
-                    LiveModernSectionHeader(
-                        "Discover",
-                        subtitle: "\(viewModel.filteredSessions.count) shown · \(viewModel.liveCount) live"
-                    )
-                    LiveModernSearchField(text: $viewModel.query)
-                    LazyVGrid(
-                        columns: [
-                            GridItem(.flexible(), spacing: 8),
-                            GridItem(.flexible(), spacing: 8)
-                        ],
-                        spacing: 8
-                    ) {
-                        ForEach(LiveSessionStatusFilter.allCases) { filter in
-                            LiveFilterChip(
-                                title: filter.title,
-                                isSelected: viewModel.statusFilter == filter
-                            ) {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    viewModel.statusFilter = filter
-                                }
-                            }
-                        }
+                if viewModel.canHostLive(user: user) {
+                    goLiveBanner(scrollProxy: scrollProxy)
+                    if showHostStudioExpanded {
+                        hostStudioSection
+                            .id(Self.hostStudioAnchor)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
                     }
                 }
+
+                discoveryShelves
 
                 if viewModel.canHostLive(user: user) {
-                    hostStudioSection
                     hostedBroadcastsSection
-                }
-
-                VStack(alignment: .leading, spacing: 12) {
-                    LiveModernSectionHeader(
-                        "Streams",
-                        subtitle: "Tap a card to join live or open a saved replay"
-                    )
-
-                    if viewModel.isLoading && viewModel.discoverSessions.isEmpty {
-                        VStack(spacing: 12) {
-                            ForEach(0..<3, id: \.self) { _ in
-                                LiveModernSkeletonCard()
-                            }
-                        }
-                    } else if viewModel.discoverSessions.isEmpty {
-                        LiveModernCard {
-                            VStack(spacing: 8) {
-                                Image(systemName: "video.slash")
-                                    .font(.title2)
-                                    .foregroundStyle(.secondary)
-                                Text(viewModel.hostedSessions.isEmpty
-                                     ? "No streams match your filters"
-                                     : "No other streams match your filters")
-                                    .font(.subheadline.weight(.semibold))
-                                Text(viewModel.hostedSessions.isEmpty
-                                     ? "Try another status filter or start your own broadcast."
-                                     : "Your hosted broadcasts are listed above. Try another filter to discover more rooms.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .multilineTextAlignment(.center)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                        }
-                    } else {
-                        ForEach(viewModel.discoverSessions) { session in
-                            liveSessionRow(session)
-                        }
-                    }
                 }
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 28)
         }
+        }
         .scrollIndicators(.hidden)
-        .background(Color(.systemGroupedBackground).ignoresSafeArea())
-        .navigationTitle("Live Studio")
+        .background(Color(.systemBackground).ignoresSafeArea())
+        .navigationTitle("Live")
         .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(item: $activeRoom) { route in
             MindLoomLiveRoomView(
@@ -358,13 +300,31 @@ struct LiveSessionsView: View {
                 shareAccessToken: route.shareAccessToken
             )
         }
-        .sheet(item: $activeReplay) { route in
+        .fullScreenCover(item: $activeReplay) { route in
             NavigationStack {
-                LiveArchivePlayerView(title: route.title, url: route.url)
+                LiveReplayWatchView(route: route, currentUser: user)
             }
         }
         .sheet(isPresented: $showShareSheet) {
             LiveSystemShareSheet(activityItems: shareItems)
+        }
+        .confirmationDialog(
+            pendingListVisibilityPrompt?.prompt.title ?? "",
+            isPresented: Binding(
+                get: { pendingListVisibilityPrompt != nil },
+                set: { if !$0 { pendingListVisibilityPrompt = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingListVisibilityPrompt
+        ) { context in
+            ForEach(context.prompt.options) { visibility in
+                Button(context.prompt.buttonTitle(for: visibility)) {
+                    Task { await applyListVisibilityAndContinue(visibility, context: context) }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { context in
+            Text(context.prompt.message(current: context.session.resolvedReplayVisibility))
         }
         .confirmationDialog(
             "Delete this broadcast?",
@@ -407,10 +367,16 @@ struct LiveSessionsView: View {
             )
         }
         .task {
+            if !didApplyLaunchEvent, let launchEvent, viewModel.canLinkEvents(user: user) {
+                didApplyLaunchEvent = true
+                viewModel.linkHostEvent(launchEvent)
+                showHostStudioExpanded = true
+            }
             viewModel.startObserving(user: user)
             await viewModel.refresh(user: user)
             lastKnownLiveCount = viewModel.liveCount
             handlePendingDeepLinkIfNeeded()
+            await viewModel.loadHostLinkableEvents(user: user)
         }
         .refreshable { await refreshLiveStudio() }
         .onReceive(deepLinkManager.$pendingRequest) { _ in
@@ -444,30 +410,238 @@ struct LiveSessionsView: View {
         }
     }
 
+    private static let hostStudioAnchor = "live-host-studio"
+
+    private let streamGridColumns = [GridItem(.adaptive(minimum: 320), spacing: 16, alignment: .top)]
+
     @ViewBuilder
-    private var liveOverviewCards: some View {
-        HStack(spacing: 10) {
-            LiveModernStatCard(
-                title: "Live Now",
-                value: "\(viewModel.liveCount)",
-                detail: "Active rooms",
-                systemImage: "record.circle",
-                tint: .red
-            )
-            LiveModernStatCard(
-                title: "Hosting",
-                value: viewModel.canHostLive(user: user) ? "Ready" : "View",
-                detail: viewModel.canHostLive(user: user) ? "You can broadcast" : "Watch only",
-                systemImage: "video.badge.waveform",
-                tint: .blue
-            )
-            LiveModernStatCard(
-                title: "Replays",
-                value: "\(viewModel.replayReadyCount)",
-                detail: "Ready to watch",
-                systemImage: "play.rectangle.on.rectangle",
-                tint: .green
-            )
+    private func goLiveBanner(scrollProxy: ScrollViewProxy) -> some View {
+        let active = viewModel.activeHostedSession(for: user.uid)
+        HStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(Color.red.opacity(0.14))
+                    .frame(width: 44, height: 44)
+                Image(systemName: active == nil ? "video.fill" : "dot.radiowaves.left.and.right")
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(.red)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(active == nil ? "Go live" : "You're live")
+                    .font(.headline.weight(.bold))
+                Text(active.map { ($0.title ?? "Untitled stream") } ?? "Stream to your followers and community")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Button {
+                if let active {
+                    activeRoom = LiveRoomRoute(id: liveRoomRouteId(for: active), session: active)
+                } else {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                        showHostStudioExpanded.toggle()
+                    }
+                    if showHostStudioExpanded {
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 150_000_000)
+                            withAnimation { scrollProxy.scrollTo(Self.hostStudioAnchor, anchor: .top) }
+                        }
+                    }
+                }
+            } label: {
+                Text(active == nil ? (showHostStudioExpanded ? "Close" : "Create") : "Return")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(Capsule(style: .continuous).fill(Color.red))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color(.secondarySystemBackground))
+        )
+    }
+
+    @ViewBuilder
+    private var discoveryShelves: some View {
+        let live = viewModel.liveNowSessions
+        let upcoming = viewModel.upcomingSessions
+        let past = viewModel.pastStreamSessions
+
+        if viewModel.isLoading && viewModel.discoverSessions.isEmpty {
+            LazyVGrid(columns: streamGridColumns, spacing: 20) {
+                ForEach(0..<3, id: \.self) { _ in
+                    LiveModernSkeletonCard()
+                }
+            }
+        } else if viewModel.discoverSessions.isEmpty {
+            VStack(spacing: 10) {
+                Image(systemName: "play.tv")
+                    .font(.system(size: 40, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text(viewModel.query.isEmpty ? "No streams right now" : "No streams match \"\(viewModel.query)\"")
+                    .font(.headline)
+                Text(viewModel.canHostLive(user: user)
+                     ? "Check back soon, or go live and be the first."
+                     : "Live streams and saved replays from hosts you can watch will appear here.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 36)
+        } else {
+            if !live.isEmpty {
+                VStack(alignment: .leading, spacing: 14) {
+                    LiveShelfHeader(
+                        title: "Live now",
+                        systemImage: "dot.radiowaves.left.and.right",
+                        tint: .red,
+                        trailing: live.count == 1 ? "1 stream" : "\(live.count) streams"
+                    )
+                    LazyVGrid(columns: streamGridColumns, spacing: 22) {
+                        ForEach(live) { session in
+                            streamCard(session)
+                        }
+                    }
+                }
+            }
+
+            if !upcoming.isEmpty {
+                VStack(alignment: .leading, spacing: 14) {
+                    LiveShelfHeader(title: "Upcoming", systemImage: "calendar", tint: .blue)
+                    LazyVGrid(columns: streamGridColumns, spacing: 22) {
+                        ForEach(upcoming) { session in
+                            streamCard(session)
+                        }
+                    }
+                }
+            }
+
+            if !past.isEmpty {
+                VStack(alignment: .leading, spacing: 14) {
+                    LiveShelfHeader(title: "Past live streams", systemImage: "clock.arrow.circlepath")
+                    LazyVGrid(columns: streamGridColumns, spacing: 22) {
+                        ForEach(past) { session in
+                            streamCard(session)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func streamCard(_ session: LiveSessionRecord) -> some View {
+        let isLive = viewModel.isLiveSession(session)
+        let statusLower = (session.status ?? "").lowercased()
+        let isUpcoming = !isLive && ["scheduled", "upcoming", "pending"].contains { statusLower.contains($0) }
+        let replayReady = liveReplayIsReady(for: session)
+        let canWatchReplay = !isLive && replayReady && viewModel.canViewReplay(session)
+        let archiveState = LiveArchiveDisplayState(rawStatus: session.archiveStatus)
+        let sessionKey = liveSessionActionKey(for: session)
+        let isOpeningReplay = openingReplaySessionKey == sessionKey
+        let title = (session.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let hostName = (session.hostName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayTitle = title.isEmpty ? "Untitled stream" : title
+        let displayHost = hostName.isEmpty ? "Host" : hostName
+        let startDate = (session.startTime ?? session.createdAt)?.dateValue()
+        let endDate = (session.endedAt ?? session.archiveStoppedAt)?.dateValue()
+
+        let metadata: String = {
+            var parts = [displayHost]
+            if isLive {
+                if let watching = LiveStreamFormat.watchingLabel(viewModel.viewerCount(for: session)) {
+                    parts.append(watching)
+                }
+                if let started = LiveStreamFormat.relative(startDate) {
+                    parts.append("Started \(started)")
+                }
+            } else if isUpcoming {
+                if let startDate {
+                    parts.append("Scheduled for \(startDate.formatted(date: .abbreviated, time: .shortened))")
+                }
+            } else {
+                if let streamed = LiveStreamFormat.relative(endDate ?? startDate) {
+                    parts.append("Streamed \(streamed)")
+                }
+                if !replayReady, let archiveState {
+                    parts.append(archiveState.title)
+                }
+            }
+            return parts.joined(separator: " · ")
+        }()
+
+        LiveStreamCard(
+            seed: sessionKey,
+            title: displayTitle,
+            hostName: displayHost,
+            isLive: isLive,
+            metadata: metadata,
+            durationText: canWatchReplay ? LiveStreamFormat.duration(from: startDate, to: endDate) : nil,
+            statusText: isUpcoming ? "UPCOMING" : (canWatchReplay ? "REPLAY" : archiveState?.title.uppercased()),
+            onTap: { handleStreamCardTap(session, isLive: isLive, isUpcoming: isUpcoming, canWatchReplay: canWatchReplay) }
+        ) {
+            if isLive {
+                Button {
+                    openLiveRoom(for: session)
+                } label: {
+                    Label("Watch live", systemImage: "play.fill")
+                }
+                if session.resolvedViewAccessMode.isOpenToFeedAudience {
+                    ShareLink(item: liveShareURL(for: session)) {
+                        Label("Share", systemImage: "square.and.arrow.up")
+                    }
+                }
+            } else if canWatchReplay {
+                Button {
+                    Task { await openReplay(for: session) }
+                } label: {
+                    Label("Watch replay", systemImage: "play.rectangle.fill")
+                }
+            }
+            #if DEBUG
+            Button {
+                Task { await viewModel.requestToken(session: session, uid: user.uid) }
+            } label: {
+                Label("Request RTC token (debug)", systemImage: "key.fill")
+            }
+            #endif
+        }
+        .overlay {
+            if isOpeningReplay {
+                ProgressView()
+                    .controlSize(.large)
+                    .padding(18)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+        }
+        .disabled(isOpeningReplay)
+    }
+
+    private func handleStreamCardTap(
+        _ session: LiveSessionRecord,
+        isLive: Bool,
+        isUpcoming: Bool,
+        canWatchReplay: Bool
+    ) {
+        if isLive {
+            openLiveRoom(for: session)
+        } else if canWatchReplay {
+            Task { await openReplay(for: session) }
+        } else if isUpcoming {
+            viewModel.statusMessage = "This stream hasn't started yet. It will appear under Live now when the host goes live."
+        } else {
+            let state = LiveArchiveDisplayState(rawStatus: session.archiveStatus)
+            viewModel.statusMessage = humanizeLiveArchiveMessage(
+                session.archiveError,
+                isHost: false,
+                state: state
+            ) ?? state?.detail ?? "The replay for this stream isn't available."
         }
     }
 
@@ -739,8 +913,12 @@ struct LiveSessionsView: View {
                         )
 
                     VStack(alignment: .leading, spacing: 10) {
+                        if viewModel.canLinkEvents(user: user) {
+                            hostEventLinkPicker
+                        }
+
                         Picker("Who can watch?", selection: $viewModel.hostViewAccessMode) {
-                            ForEach(LiveViewAccessMode.allCases.filter { $0 != .acceptedEventVolunteers }) { mode in
+                            ForEach(viewModel.availableHostViewAccessModes) { mode in
                                 Text(mode.title).tag(mode)
                             }
                         }
@@ -750,7 +928,7 @@ struct LiveSessionsView: View {
                             .foregroundStyle(.secondary)
 
                         Picker("Who can go on stage?", selection: $viewModel.hostStageAccessMode) {
-                            ForEach(availableHostStageAccessModes) { mode in
+                            ForEach(viewModel.availableHostStageAccessModes) { mode in
                                 Text(mode.title).tag(mode)
                             }
                         }
@@ -763,9 +941,6 @@ struct LiveSessionsView: View {
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
-                        Text("Event-linked audience modes stay hidden here until a dedicated linked-launch flow is wired end to end.")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
 
                         Picker("Replay access after live", selection: $viewModel.hostReplayVisibility) {
                             Text(LiveReplayVisibility.ownerOnly.title).tag(LiveReplayVisibility.ownerOnly)
@@ -778,12 +953,18 @@ struct LiveSessionsView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
 
-                        Toggle("Notify followers when live starts", isOn: $viewModel.hostNotifyFollowers)
-                            .font(.subheadline)
+                        if viewModel.hostViewAccessMode.isOpenToFeedAudience {
+                            Toggle("Notify followers when live starts", isOn: $viewModel.hostNotifyFollowers)
+                                .font(.subheadline)
+                        }
+                        if viewModel.hostLinkedEvent != nil {
+                            Label("Accepted guests of this event get a push when you go live.", systemImage: "bell.badge.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                    .onChange(of: viewModel.hostViewAccessMode) { _, newValue in
-                        guard newValue == .inviteOnly else { return }
-                        guard !viewModel.hostStageAccessMode.supportsInviteOnlyAudienceEntry else { return }
+                    .onChange(of: viewModel.hostViewAccessMode) { _, _ in
+                        guard !viewModel.availableHostStageAccessModes.contains(viewModel.hostStageAccessMode) else { return }
                         viewModel.hostStageAccessMode = .requestToJoin
                     }
 
@@ -817,10 +998,86 @@ struct LiveSessionsView: View {
         }
     }
 
+    @ViewBuilder
+    private var hostEventLinkPicker: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Picker("Stream for an event", selection: Binding(
+                    get: { viewModel.hostLinkedEventId },
+                    set: { newValue in
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            if newValue.isEmpty {
+                                viewModel.unlinkHostEvent()
+                            } else {
+                                viewModel.linkHostEvent(id: newValue)
+                            }
+                        }
+                    }
+                )) {
+                    Text("No event (standalone)").tag("")
+                    ForEach(viewModel.hostLinkableEvents, id: \.id) { event in
+                        Text(hostEventPickerLabel(event)).tag(event.id ?? "")
+                    }
+                }
+                .pickerStyle(.menu)
+                if viewModel.isLoadingHostLinkableEvents {
+                    ProgressView().controlSize(.small)
+                }
+            }
+
+            if let event = viewModel.hostLinkedEvent {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "calendar.badge.checkmark")
+                        .font(.headline)
+                        .foregroundStyle(.red)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(event.title ?? "Untitled Event")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(2)
+                        Text(hostLinkedEventDetail(event))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.red.opacity(0.08))
+                )
+            } else if !viewModel.isLoadingHostLinkableEvents && viewModel.hostLinkableEvents.isEmpty {
+                Text("Create an event to stream privately to its accepted guests.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func hostEventPickerLabel(_ event: EventRecord) -> String {
+        let title = (event.title ?? "Untitled Event").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let date = event.eventDateTime?.dateValue() else { return title }
+        return "\(title) · \(date.formatted(date: .abbreviated, time: .omitted))"
+    }
+
+    private func hostLinkedEventDetail(_ event: EventRecord) -> String {
+        var parts: [String] = []
+        if let date = event.eventDateTime?.dateValue() {
+            parts.append(date.formatted(date: .abbreviated, time: .shortened))
+        }
+        if let place = (event.locationName ?? event.locationAddress)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !place.isEmpty {
+            parts.append(place)
+        }
+        parts.append(viewModel.hostViewAccessMode == .acceptedEventVolunteers
+                     ? "Only accepted guests can watch"
+                     : "Linked to this event")
+        return parts.joined(separator: " · ")
+    }
+
     private var liveStudioSupportSummary: String {
         switch user.role {
         case .organizer:
-            return "Organizer streams can be used for event rooms, announcements, and post-event replays."
+            return "Stream to everyone, or link one of your events so only its accepted guests can watch and join the stage."
         case .employer:
             return "Employer streams can be used for hiring updates, candidate Q&A, and live company sessions."
         case .volunteer:
@@ -829,234 +1086,6 @@ struct LiveSessionsView: View {
             return "MindLoom and community users can go live, invite an audience, and share saved replays."
         default:
             return "Live Studio is ready for hosting, guest invites, and saved replays."
-        }
-    }
-
-    @ViewBuilder
-    private func liveSessionRow(_ session: LiveSessionRecord) -> some View {
-        let isLive = viewModel.isLiveSession(session)
-        let archiveState = LiveArchiveDisplayState(rawStatus: session.archiveStatus)
-        let replayReady = liveReplayIsReady(for: session)
-        let sessionKey = liveSessionActionKey(for: session)
-        let isSharingLive = sharingLiveSessionKey == sessionKey
-        let isOpeningReplay = openingReplaySessionKey == sessionKey
-        let isSharingReplay = sharingReplaySessionKey == sessionKey
-        let isPostingReplay = postingReplaySessionKey == sessionKey
-        let isHost = viewModel.isHostedByCurrentUser(session)
-        let canWatchReplay = !isLive && replayReady && viewModel.canViewReplay(session)
-        let canShareReplay = !isLive && replayReady && isHost
-        let canPostReplayToMindLoom = !isLive && replayReady && isHost
-        let archiveRowMessage = {
-            if archiveState == .notConfigured && !isHost {
-                return nil as String?
-            }
-            if let humanized = humanizeLiveArchiveMessage(
-                session.archiveError,
-                isHost: isHost,
-                state: archiveState
-            ) {
-                return humanized
-            }
-            let trimmed = (session.archiveError ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? archiveState?.detail : trimmed
-        }()
-        let replayAccessHint = {
-            guard !isLive, archiveState == .ready else { return nil as String? }
-            switch session.resolvedReplayVisibility {
-            case .sharedLink:
-                return isHost
-                    ? "Replay access is through Share Replay. Viewers open the replay from that link."
-                    : "Replay access is through the shared replay link."
-            case .followersOnly where !isHost:
-                return "Replay is available to the host's followers."
-            default:
-                return nil
-            }
-        }()
-
-        LiveModernCard {
-            VStack(alignment: .leading, spacing: 12) {
-                LiveAnimatedSessionPreview(
-                    title: session.title ?? "Untitled Session",
-                    hostName: session.hostName ?? "Unknown Host",
-                    isLive: isLive,
-                    accent: isLive ? .red : (archiveState?.tint ?? .indigo)
-                )
-
-                HStack(alignment: .top, spacing: 12) {
-                    LiveHostAvatarBadge(
-                        name: session.hostName ?? "Host",
-                        isLive: isLive
-                    )
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(session.title ?? "Untitled Session")
-                            .font(.headline.weight(.bold))
-                            .lineLimit(2)
-                        Text(session.hostName ?? "Unknown Host")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        HStack(spacing: 6) {
-                            LiveModernStatusPill(
-                                title: (session.status ?? "unknown").uppercased(),
-                                isLive: isLive
-                            )
-                            if let archiveState {
-                                LiveModernChip(
-                                    title: archiveState.title,
-                                    systemImage: archiveState == .ready ? "play.circle.fill" : "externaldrive.fill",
-                                    tint: archiveState.tint
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(minLength: 0)
-                }
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        LiveModernChip(
-                            title: session.resolvedViewAccessMode.title,
-                            systemImage: "eye",
-                            tint: .blue
-                        )
-                        LiveModernChip(
-                            title: session.resolvedStageAccessMode.title,
-                            systemImage: "person.crop.rectangle.stack.fill",
-                            tint: .purple
-                        )
-                        if !isLive {
-                            LiveModernChip(
-                                title: session.resolvedReplayVisibility.title,
-                                systemImage: "play.rectangle.fill",
-                                tint: .green
-                            )
-                        }
-                        if let createdAt = session.createdAt?.dateValue() {
-                            LiveModernChip(
-                                title: createdAt.formatted(date: .abbreviated, time: .shortened),
-                                systemImage: "clock",
-                                tint: .secondary
-                            )
-                        }
-                    }
-                }
-
-                if let archiveState, let archiveRowMessage {
-                    Text(archiveRowMessage)
-                        .font(.caption2)
-                        .foregroundStyle(archiveState.tint.opacity(0.92))
-                        .lineLimit(2)
-                }
-                if let replayAccessHint {
-                    Text(replayAccessHint)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-
-                VStack(spacing: 8) {
-                    if isLive {
-                        LiveModernPrimaryButton(
-                            title: "Watch Live",
-                            systemImage: "play.fill",
-                            tint: .red
-                        ) {
-                            openLiveRoom(for: session)
-                        }
-                    }
-
-                    if canWatchReplay {
-                        LiveModernPrimaryButton(
-                            title: isOpeningReplay ? "Opening Replay..." : "Watch Saved Replay",
-                            systemImage: "play.rectangle.fill",
-                            tint: .green,
-                            isLoading: isOpeningReplay
-                        ) {
-                            Task { await openReplay(for: session) }
-                        }
-                        .disabled(isSharingReplay || isPostingReplay)
-                    }
-
-                    HStack(spacing: 8) {
-                        if canShareReplay {
-                            LiveModernSecondaryButton(
-                                title: isSharingReplay ? "Preparing..." : "Share Replay",
-                                systemImage: "link",
-                                isLoading: isSharingReplay
-                            ) {
-                                Task { await shareReplay(for: session) }
-                            }
-                            .disabled(isOpeningReplay || isPostingReplay)
-                        }
-
-                        if isLive {
-                            if isHost {
-                                LiveModernSecondaryButton(
-                                    title: isSharingLive ? "Preparing..." : "Invite Audience",
-                                    systemImage: "person.crop.circle.badge.plus",
-                                    isLoading: isSharingLive
-                                ) {
-                                    Task { await shareLive(for: session) }
-                                }
-                                .disabled(isOpeningReplay || isPostingReplay || isSharingReplay || postingLiveToMindLoomSessionKey == sessionKey)
-
-                                LiveModernSecondaryButton(
-                                    title: postingLiveToMindLoomSessionKey == sessionKey
-                                        ? "Sharing..."
-                                        : "Share to MindLoom",
-                                    systemImage: "sparkles",
-                                    isLoading: postingLiveToMindLoomSessionKey == sessionKey
-                                ) {
-                                    Task { await shareLiveToMindLoom(for: session) }
-                                }
-                                .disabled(isOpeningReplay || isPostingReplay || isSharingReplay || isSharingLive)
-                            } else {
-                                ShareLink(item: liveShareURL(for: session)) {
-                                    Label("Share Stream", systemImage: "square.and.arrow.up")
-                                        .font(.caption.weight(.semibold))
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 9)
-                                        .background(
-                                            Capsule(style: .continuous)
-                                                .fill(Color(.tertiarySystemGroupedBackground))
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        } else if canPostReplayToMindLoom {
-                            LiveModernSecondaryButton(
-                                title: postingReplaySessionKey == sessionKey
-                                    ? "Posting..."
-                                    : "Post to MindLoom",
-                                systemImage: "sparkles",
-                                isLoading: postingReplaySessionKey == sessionKey
-                            ) {
-                                Task { await postReplayToMindLoom(for: session) }
-                            }
-                            .disabled(isOpeningReplay || isPostingReplay || isSharingReplay)
-                        }
-
-                        #if DEBUG
-                        LiveModernSecondaryButton(
-                            title: "RTC Token",
-                            systemImage: "key.fill"
-                        ) {
-                            Task { await viewModel.requestToken(session: session, uid: user.uid) }
-                        }
-                        .disabled(viewModel.isRequestingToken)
-                        #endif
-                    }
-                }
-                .overlay(alignment: .trailing) {
-                    if viewModel.isRequestingToken(for: session) {
-                        ProgressView()
-                            .controlSize(.small)
-                    }
-                }
-            }
         }
     }
 
@@ -1097,9 +1126,12 @@ struct LiveSessionsView: View {
     @MainActor
     private func replayPlaybackRoute(
         for session: LiveSessionRecord,
-        routeId: String
+        routeId: String,
+        shareAccessToken: String? = nil
     ) async throws -> LiveArchivePlaybackRoute {
-        guard liveReplayIsReady(for: session) else {
+        // A replay share token is validated server-side; the session doc may not be readable for that viewer.
+        let hasShareToken = !(shareAccessToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard hasShareToken || liveReplayIsReady(for: session) else {
             throw LiveRepositoryError.functionsFailure("Replay playback is not ready yet.")
         }
 
@@ -1110,13 +1142,15 @@ struct LiveSessionsView: View {
 
         let signedReplayUrl = try await liveRepository.createReplayAccessLink(
             sessionId: sessionId,
-            purpose: .playback
+            purpose: .playback,
+            shareAccessToken: shareAccessToken
         )
 
         return LiveArchivePlaybackRoute(
             id: routeId,
-            title: session.title ?? "Replay",
-            url: signedReplayUrl
+            session: session,
+            url: signedReplayUrl,
+            shareAccessToken: shareAccessToken
         )
     }
 
@@ -1170,6 +1204,10 @@ struct LiveSessionsView: View {
 
     @MainActor
     private func shareReplay(for session: LiveSessionRecord) async {
+        guard session.resolvedReplayVisibility.allowsLinkSharing else {
+            pendingListVisibilityPrompt = LiveListVisibilityPromptContext(prompt: .shareLink, session: session)
+            return
+        }
         let sessionKey = liveSessionActionKey(for: session)
         sharingReplaySessionKey = sessionKey
         defer { sharingReplaySessionKey = nil }
@@ -1201,6 +1239,11 @@ struct LiveSessionsView: View {
 
     @MainActor
     private func postReplayToMindLoom(for session: LiveSessionRecord) async {
+        guard postingReplaySessionKey == nil else { return }
+        guard session.resolvedReplayVisibility.isWatchableFromMindLoom else {
+            pendingListVisibilityPrompt = LiveListVisibilityPromptContext(prompt: .mindLoom, session: session)
+            return
+        }
         let sessionKey = liveSessionActionKey(for: session)
         postingReplaySessionKey = sessionKey
         defer { postingReplaySessionKey = nil }
@@ -1217,7 +1260,7 @@ struct LiveSessionsView: View {
         }
 
         do {
-            let alignedSession = hostAlignedLiveSession(session, currentUid: user.uid)
+            let alignedSession = hostAlignedLiveSession(session)
             _ = try await communityRepository.createMindLoomReplayPost(
                 user: user,
                 session: alignedSession,
@@ -1233,6 +1276,7 @@ struct LiveSessionsView: View {
 
     @MainActor
     private func shareLiveToMindLoom(for session: LiveSessionRecord) async {
+        guard postingLiveToMindLoomSessionKey == nil else { return }
         let sessionKey = liveSessionActionKey(for: session)
         postingLiveToMindLoomSessionKey = sessionKey
         defer { postingLiveToMindLoomSessionKey = nil }
@@ -1253,7 +1297,7 @@ struct LiveSessionsView: View {
         }
 
         do {
-            let alignedSession = hostAlignedLiveSession(session, currentUid: user.uid)
+            let alignedSession = hostAlignedLiveSession(session)
             _ = try await communityRepository.createMindLoomLiveSessionPost(
                 user: user,
                 session: alignedSession,
@@ -1278,6 +1322,35 @@ struct LiveSessionsView: View {
                 mindLoomActionToast = nil
             }
         }
+    }
+
+    @MainActor
+    private func applyListVisibilityAndContinue(
+        _ visibility: LiveReplayVisibility,
+        context: LiveListVisibilityPromptContext
+    ) async {
+        pendingListVisibilityPrompt = nil
+        let sessionId = (context.session.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sessionId.isEmpty else { return }
+        do {
+            try await liveRepository.setReplayVisibility(
+                sessionId: sessionId,
+                hostUid: user.uid,
+                visibility: visibility
+            )
+        } catch {
+            viewModel.errorMessage = AppErrorMapper.message(from: error)
+            return
+        }
+        var updated = context.session
+        updated.replayVisibility = visibility.rawValue
+        switch context.prompt {
+        case .shareLink:
+            await shareReplay(for: updated)
+        case .mindLoom:
+            await postReplayToMindLoom(for: updated)
+        }
+        await viewModel.refresh(user: user)
     }
 
     @MainActor
@@ -1318,117 +1391,124 @@ struct LiveSessionsView: View {
         accessToken: String?,
         requestId: UUID
     ) async {
-        let cleanSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanSessionId.isEmpty else {
+        func finish() {
             pendingLiveDeepLinkRequestId = nil
             deepLinkManager.consume(requestId: requestId)
+        }
+
+        let cleanSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSessionId.isEmpty else {
+            finish()
             return
         }
 
-        do {
-            await viewModel.refresh(user: user)
+        await viewModel.refresh(user: user)
 
-            var hasValidatedShareToken = false
-            var tokenPlaybackURL: URL?
-            var shareResolution: LiveShareAccessResolution?
-            let cleanAccessToken = (accessToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleanAccessToken.isEmpty {
+        let cleanAccessToken = (accessToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var shareResolution: LiveShareAccessResolution?
+        if !cleanAccessToken.isEmpty {
+            do {
                 let resolution = try await liveRepository.resolveShareAccessToken(cleanAccessToken)
-                if resolution.sessionId != cleanSessionId {
+                guard resolution.sessionId == cleanSessionId else {
                     viewModel.errorMessage = "This live link does not match the session."
-                    pendingLiveDeepLinkRequestId = nil
-                    deepLinkManager.consume(requestId: requestId)
+                    finish()
                     return
                 }
-                hasValidatedShareToken = true
                 shareResolution = resolution
-                tokenPlaybackURL = resolution.playbackURL
+            } catch {
+                // An expired or revoked link falls back to the viewer's normal access below.
+                shareResolution = nil
             }
+        }
 
-            let resolvedSession: LiveSessionRecord?
-            if let existing = viewModel.sessions.first(where: {
-                (($0.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) == cleanSessionId
-            }) {
-                resolvedSession = existing
-            } else if let fetched = try await LiveRepository().fetchLiveSession(sessionId: cleanSessionId) {
-                resolvedSession = fetched
-            } else if hasValidatedShareToken, let shareResolution {
-                resolvedSession = liveSessionFromShareResolution(shareResolution, sessionId: cleanSessionId)
-            } else {
-                resolvedSession = nil
-            }
-
-            guard let resolvedSession else {
-                viewModel.errorMessage = "This live session could not be found."
-                pendingLiveDeepLinkRequestId = nil
-                deepLinkManager.consume(requestId: requestId)
+        var hasLiveInvite = false
+        if let shareResolution, shareResolution.resolvedState == .live {
+            do {
+                try await liveRepository.grantShareViewerAccess(
+                    sessionId: cleanSessionId,
+                    shareAccessToken: cleanAccessToken
+                )
+                hasLiveInvite = true
+            } catch {
+                viewModel.errorMessage = AppErrorMapper.message(from: error)
+                finish()
                 return
             }
+        }
+        let hasReplayLink = shareResolution?.resolvedState == .replay
 
-            let sessionHostId = (resolvedSession.hostId ?? resolvedSession.hostUid ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let cleanLinkHostId = (hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleanLinkHostId.isEmpty,
-               !sessionHostId.isEmpty,
-               cleanLinkHostId != sessionHostId {
-                viewModel.errorMessage = "This live link does not match the broadcaster for this session."
-                pendingLiveDeepLinkRequestId = nil
-                deepLinkManager.consume(requestId: requestId)
-                return
+        let fetchedSession = (try? await liveRepository.fetchLiveSession(sessionId: cleanSessionId)) ?? nil
+        let cachedSession = viewModel.sessions.first {
+            (($0.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) == cleanSessionId
+        }
+        let resolvedSession: LiveSessionRecord? = fetchedSession
+            ?? cachedSession
+            ?? ((hasLiveInvite || hasReplayLink) ? shareResolution.map {
+                liveSessionFromShareResolution($0, sessionId: cleanSessionId)
+            } : nil)
+
+        guard let resolvedSession else {
+            viewModel.errorMessage = shareResolution?.message
+                ?? "This live session could not be found, or you don't have access to it."
+            finish()
+            return
+        }
+
+        let sessionHostId = resolvedLiveSessionHostUid(resolvedSession)
+        let linkHostIds = [hostId, shareResolution?.hostId]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if sessionHostId.isEmpty || linkHostIds.contains(where: { $0 != sessionHostId }) {
+            viewModel.errorMessage = "This live link does not match the broadcaster for this session."
+            finish()
+            return
+        }
+
+        if viewModel.isLiveSession(resolvedSession) {
+            if resolvedSession.resolvedViewAccessMode == .acceptedEventVolunteers {
+                _ = await viewModel.verifyEventGuestAccess(for: resolvedSession)
             }
-
-            guard viewModel.isLiveSession(resolvedSession) else {
-                if let tokenPlaybackURL {
-                    activeReplay = LiveArchivePlaybackRoute(
-                        id: "\(resolvedSession.id ?? cleanSessionId)-deep-link-replay",
-                        title: (resolvedSession.title ?? "Replay").trimmingCharacters(in: .whitespacesAndNewlines),
-                        url: tokenPlaybackURL
-                    )
-                    pendingLiveDeepLinkRequestId = nil
-                    deepLinkManager.consume(requestId: requestId)
-                    return
-                }
-                if liveReplayIsReady(for: resolvedSession),
-                   viewModel.canAccessReplayFromShareLink(
-                    resolvedSession,
-                    hasValidatedShareToken: hasValidatedShareToken
-                   ) {
-                    activeReplay = try await replayPlaybackRoute(
-                        for: resolvedSession,
-                        routeId: "\(resolvedSession.id ?? cleanSessionId)-deep-link-replay"
-                    )
-                    pendingLiveDeepLinkRequestId = nil
-                    deepLinkManager.consume(requestId: requestId)
-                    return
-                }
-                viewModel.statusMessage = "This live session is no longer active."
-                pendingLiveDeepLinkRequestId = nil
-                deepLinkManager.consume(requestId: requestId)
-                return
-            }
-
-            guard viewModel.canWatchLiveSession(
-                resolvedSession,
-                hasValidatedShareToken: hasValidatedShareToken
-            ) else {
+            guard viewModel.canWatchLiveSession(resolvedSession, hasValidatedShareToken: hasLiveInvite) else {
                 viewModel.errorMessage = "You do not have access to this live session."
-                pendingLiveDeepLinkRequestId = nil
-                deepLinkManager.consume(requestId: requestId)
+                finish()
                 return
             }
-
             activeRoom = LiveRoomRoute(
                 id: liveRoomRouteId(for: resolvedSession),
                 session: resolvedSession,
-                shareAccessToken: cleanAccessToken.isEmpty ? nil : cleanAccessToken
+                shareAccessToken: hasLiveInvite ? cleanAccessToken : nil
             )
-            pendingLiveDeepLinkRequestId = nil
-            deepLinkManager.consume(requestId: requestId)
-        } catch {
-            viewModel.errorMessage = AppErrorMapper.message(from: error)
-            pendingLiveDeepLinkRequestId = nil
-            deepLinkManager.consume(requestId: requestId)
+            finish()
+            return
         }
+
+        let canOpenReplay = hasReplayLink
+            || (liveReplayIsReady(for: resolvedSession) && viewModel.canViewReplay(resolvedSession))
+        if canOpenReplay {
+            do {
+                activeReplay = try await replayPlaybackRoute(
+                    for: resolvedSession,
+                    routeId: "\(cleanSessionId)-deep-link-replay",
+                    shareAccessToken: hasReplayLink ? cleanAccessToken : nil
+                )
+            } catch {
+                viewModel.errorMessage = AppErrorMapper.message(from: error)
+            }
+            finish()
+            return
+        }
+
+        switch shareResolution?.resolvedState {
+        case .processing:
+            viewModel.statusMessage = "The replay is still processing. Try the link again in a few minutes."
+        case .restricted:
+            viewModel.statusMessage = shareResolution?.message ?? "The host has turned off link access to this replay."
+        default:
+            viewModel.statusMessage = shareResolution?.replayAvailable == true
+                ? "This live stream has ended. Open the broadcaster's replay from Live."
+                : "This live stream has ended."
+        }
+        finish()
     }
 
     private func liveSessionFromShareResolution(
@@ -1439,9 +1519,19 @@ struct LiveSessionsView: View {
         record.id = sessionId
         record.hostId = resolution.hostId
         record.hostUid = resolution.hostId
+        record.hostName = resolution.hostName
         record.title = resolution.title
-        record.status = "LIVE"
-        record.agoraChannelName = resolution.channelName
+        switch resolution.resolvedState {
+        case .live:
+            record.status = "LIVE"
+            record.agoraChannelName = resolution.channelName
+        case .replay:
+            record.status = "ENDED"
+            record.archiveStatus = "READY"
+            record.replayVisibility = LiveReplayVisibility.sharedLink.rawValue
+        default:
+            record.status = "ENDED"
+        }
         return record
     }
 
@@ -1456,6 +1546,52 @@ struct LiveSessionsView: View {
     }
 }
 
+private struct LiveListVisibilityPromptContext: Identifiable {
+    let prompt: LiveReplayVisibilityPrompt
+    let session: LiveSessionRecord
+
+    var id: String { "\(prompt.rawValue)-\(session.id ?? "")" }
+}
+
+private enum LiveReplayVisibilityPrompt: String, Identifiable {
+    case shareLink
+    case mindLoom
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .shareLink: return "Turn on replay link sharing?"
+        case .mindLoom: return "Make the replay viewable on MindLoom?"
+        }
+    }
+
+    var options: [LiveReplayVisibility] {
+        switch self {
+        case .shareLink: return [.sharedLink, .public]
+        case .mindLoom: return [.public, .followersOnly]
+        }
+    }
+
+    func buttonTitle(for visibility: LiveReplayVisibility) -> String {
+        switch visibility {
+        case .sharedLink: return "Anyone with the link"
+        case .public: return "Public"
+        case .followersOnly: return "Followers only"
+        case .ownerOnly: return "Only me"
+        }
+    }
+
+    func message(current: LiveReplayVisibility) -> String {
+        switch self {
+        case .shareLink:
+            return "Your replay is set to \(current.title). Replay links only open while link sharing is on."
+        case .mindLoom:
+            return "Your replay is set to \(current.title), so MindLoom viewers couldn't play it."
+        }
+    }
+}
+
 private struct LiveRoomRoute: Identifiable {
     let id: String
     let session: LiveSessionRecord
@@ -1465,103 +1601,6 @@ private struct LiveRoomRoute: Identifiable {
         self.id = id
         self.session = session
         self.shareAccessToken = shareAccessToken
-    }
-}
-
-private struct LiveArchivePlayerView: View {
-    let title: String
-    let url: URL
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var player: AVPlayer?
-    @State private var loadErrorMessage: String?
-
-    var body: some View {
-        VStack(spacing: 0) {
-            if let loadErrorMessage {
-                ContentUnavailableView(
-                    "Replay Unavailable",
-                    systemImage: "play.slash.fill",
-                    description: Text(loadErrorMessage)
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let player {
-                VideoPlayer(player: player)
-                    .background(Color.black)
-                    .onAppear {
-                        player.play()
-                    }
-                    .onDisappear {
-                        player.pause()
-                    }
-            } else {
-                ProgressView("Loading replay...")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .background(Color.black.ignoresSafeArea())
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button("Done") {
-                    dismiss()
-                }
-            }
-        }
-        .task {
-            guard player == nil, loadErrorMessage == nil else { return }
-            do {
-                let playbackURL = try await LiveReplayPlaybackURLResolver.resolvePlaybackURL(url)
-                let item = AVPlayerItem(url: playbackURL)
-                let newPlayer = AVPlayer(playerItem: item)
-                player = newPlayer
-
-                NotificationCenter.default.addObserver(
-                    forName: .AVPlayerItemFailedToPlayToEndTime,
-                    object: item,
-                    queue: .main
-                ) { notification in
-                    let message = (notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError)?
-                        .localizedDescription
-                    loadErrorMessage = message?.isEmpty == false
-                        ? message
-                        : "This replay file could not be played."
-                }
-
-                newPlayer.play()
-            } catch {
-                loadErrorMessage = AppErrorMapper.message(from: error)
-            }
-        }
-    }
-}
-
-private enum LiveReplayPlaybackURLResolver {
-    static func resolvePlaybackURL(_ url: URL) async throws -> URL {
-        let absolute = url.absoluteString.lowercased()
-        if absolute.contains("livereplaymedia") {
-            return url
-        }
-
-        let pathExtension = url.pathExtension.lowercased()
-        if ["m3u8", "mp4", "mov"].contains(pathExtension) {
-            return url
-        }
-
-        let (_, response) = try await URLSession.shared.data(from: url)
-        if let finalURL = response.url {
-            let finalExtension = finalURL.pathExtension.lowercased()
-            if ["m3u8", "mp4", "mov"].contains(finalExtension) {
-                return finalURL
-            }
-        }
-
-        if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode >= 400 {
-            throw LiveRepositoryError.functionsFailure("Replay playback link returned HTTP \(httpResponse.statusCode).")
-        }
-
-        return response.url ?? url
     }
 }
 
@@ -1612,18 +1651,40 @@ private struct MindLoomLiveRoomView: View {
     @State private var showEndStreamConfirmation = false
     @State private var mindLoomActionToast: String?
     @State private var mindLoomActionToastToken = UUID()
+    @State private var isFullScreenRequested = false
+    @State private var isFollowingHost: Bool?
+    @State private var isUpdatingFollow = false
+    @State private var isChatComposerFocused = false
+    @State private var showFullScreenChat = true
+    @State private var pendingReplayVisibilityPrompt: LiveReplayVisibilityPrompt?
 
     private let liveRepository = LiveRepository()
     private let communityRepository = CommunityRepository()
 
+    private var usesViewerWatchLayout: Bool {
+        !isCurrentUserSessionHost && !agoraViewModel.isHost && !agoraViewModel.isStageParticipant
+    }
+
+    private var chromeAutoHideKey: String {
+        "\(showImmersiveChrome)-\(agoraViewModel.isJoined)-\(usesViewerWatchLayout)"
+    }
+
+    private var displaySessionTitle: String {
+        let title = (session.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.isEmpty ? "Live Session" : title
+    }
+
+    private var displayHostName: String {
+        let name = (session.hostName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "Host" : name
+    }
+
     private var sessionHostUid: String {
-        let hostId = (session.hostId ?? session.hostUid ?? currentUser.uid)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return hostId.isEmpty ? currentUser.uid : hostId
+        resolvedLiveSessionHostUid(session)
     }
 
     private var isCurrentUserSessionHost: Bool {
-        sessionHostUid == currentUser.uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        !sessionHostUid.isEmpty && sessionHostUid == currentUser.uid.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var resolvedSessionId: String {
@@ -1634,130 +1695,13 @@ private struct MindLoomLiveRoomView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            ZStack {
-                if agoraViewModel.isJoined {
-                    LiveAgoraVideoSurface(viewModel: agoraViewModel)
-                        .ignoresSafeArea()
+            Group {
+                if usesViewerWatchLayout {
+                    viewerWatchRoom(proxy: proxy)
                 } else {
-                    LinearGradient(
-                        colors: [
-                            Color.black,
-                            Color(red: 0.12, green: 0.03, blue: 0.05),
-                            Color(red: 0.15, green: 0.06, blue: 0.12)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .ignoresSafeArea()
+                    immersiveRoom(proxy: proxy)
                 }
-
-                LinearGradient(
-                    colors: [Color.clear, Color.black.opacity(0.12), Color.black.opacity(0.78)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .ignoresSafeArea()
-
-                Color.clear
-                    .contentShape(Rectangle())
-                    .ignoresSafeArea()
-                    .onTapGesture {
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                            showImmersiveChrome.toggle()
-                        }
-                    }
-
-                if liveRoomViewModel.isSessionActive,
-                   !agoraViewModel.isJoined,
-                   agoraViewModel.isBusy || !didAttemptAutoJoinRoom {
-                    VStack(spacing: 12) {
-                        ProgressView()
-                            .tint(.white)
-                        Text(agoraViewModel.statusMessage ?? "Connecting to live stream...")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.92))
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(20)
-                    .background(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .fill(Color.black.opacity(0.55))
-                    )
-                }
-
-                if agoraViewModel.isHost,
-                   let warning = agoraViewModel.networkHealth.warningMessage,
-                   liveRoomViewModel.isSessionActive,
-                   showImmersiveChrome {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                        Text(warning)
-                            .font(.caption.weight(.semibold))
-                            .multilineTextAlignment(.leading)
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(Color.orange.opacity(0.88))
-                    )
-                    .padding(.horizontal, 14)
-                    .padding(.top, 58)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                }
-
-                VStack(spacing: 0) {
-                    if showImmersiveChrome {
-                        topBar
-                            .padding(.horizontal, 14)
-                            .padding(.top, 8)
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                    }
-
-                    Spacer(minLength: 0)
-
-                    HStack(alignment: .bottom, spacing: 10) {
-                        if showImmersiveChrome {
-                            VStack(alignment: .leading, spacing: 10) {
-                                if liveRoomViewModel.chatEnabled || !liveRoomViewModel.comments.isEmpty {
-                                    LiveRoomInlineChatOverlay(
-                                        comments: liveRoomViewModel.comments,
-                                        canSend: liveRoomViewModel.canComment,
-                                        composerPlaceholder: liveRoomViewModel.commentComposerPlaceholder,
-                                        hostDisplayName: session.hostName ?? "Host",
-                                        hostUserId: session.hostId ?? session.hostUid ?? "",
-                                        onSend: { text in
-                                            liveRoomViewModel.sendComment(text: text)
-                                        },
-                                        onExpand: {
-                                            showComments = true
-                                        }
-                                    )
-                                }
-
-                                if agoraViewModel.isHost {
-                                    audienceStrip
-                                }
-
-                                bottomInfo
-                            }
-                            .frame(maxWidth: min(proxy.size.width * 0.74, 320), alignment: .leading)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                        }
-
-                        Spacer(minLength: 0)
-
-                        // Keep the right-side icon rail visible even in immersive mode
-                        // so mic/camera/like/share controls are never accidentally hidden.
-                        actionRail
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, max(20, proxy.safeAreaInsets.bottom + 10))
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
-            .animation(.spring(response: 0.32, dampingFraction: 0.86), value: showImmersiveChrome)
             .overlay(alignment: .top) {
                 if let toast = mindLoomActionToast {
                     LiveMindLoomSuccessToast(message: toast)
@@ -1771,6 +1715,7 @@ private struct MindLoomLiveRoomView: View {
         .navigationBarBackButtonHidden(true)
         .preferredColorScheme(.dark)
         .onAppear {
+            UIApplication.shared.isIdleTimerDisabled = true
             agoraViewModel.configure(
                 session: session,
                 currentUser: currentUser,
@@ -1778,6 +1723,15 @@ private struct MindLoomLiveRoomView: View {
             )
             connectTask?.cancel()
             connectTask = Task {
+                // Invite-only rules read the server-written invited_viewers marker, so it must exist before listeners attach.
+                let cleanShareToken = (shareAccessToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleanShareToken.isEmpty, !isCurrentUserSessionHost, !resolvedSessionId.isEmpty {
+                    try? await liveRepository.grantShareViewerAccess(
+                        sessionId: resolvedSessionId,
+                        shareAccessToken: cleanShareToken
+                    )
+                }
+                guard !Task.isCancelled else { return }
                 let currentUserName = await liveRepository.fetchLiveIdentityDisplayName(for: currentUser)
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
@@ -1803,7 +1757,23 @@ private struct MindLoomLiveRoomView: View {
             guard isBlocked else { return }
             agoraViewModel.leaveChannel()
         }
+        .task {
+            await loadHostFollowState()
+        }
+        .task(id: chromeAutoHideKey) {
+            guard usesViewerWatchLayout, showImmersiveChrome, agoraViewModel.isJoined else { return }
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.25)) {
+                showImmersiveChrome = false
+            }
+        }
         .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+            if isFullScreenRequested {
+                requestInterfaceOrientation(.portrait)
+                isFullScreenRequested = false
+            }
             connectTask?.cancel()
             connectTask = nil
             liveRoomViewModel.disconnect()
@@ -1906,9 +1876,9 @@ private struct MindLoomLiveRoomView: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
-        .sheet(item: $activeReplay) { route in
+        .fullScreenCover(item: $activeReplay) { route in
             NavigationStack {
-                LiveArchivePlayerView(title: route.title, url: route.url)
+                LiveReplayWatchView(route: route, currentUser: currentUser)
             }
         }
         .sheet(isPresented: $showShareSheet) {
@@ -1933,19 +1903,982 @@ private struct MindLoomLiveRoomView: View {
             titleVisibility: .visible
         ) {
             Button("End Stream", role: .destructive) {
-                Task { await agoraViewModel.endStream() }
+                Task {
+                    await agoraViewModel.endStream()
+                    if agoraViewModel.errorMessage == nil {
+                        dismiss()
+                    }
+                }
+            }
+            Button("Keep Streaming", role: .cancel) {}
+        } message: {
+            Text("Viewers will be disconnected, the room will close, and the replay will start processing.")
+        }
+        .confirmationDialog(
+            pendingReplayVisibilityPrompt?.title ?? "",
+            isPresented: Binding(
+                get: { pendingReplayVisibilityPrompt != nil },
+                set: { if !$0 { pendingReplayVisibilityPrompt = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingReplayVisibilityPrompt
+        ) { prompt in
+            ForEach(prompt.options) { visibility in
+                Button(prompt.buttonTitle(for: visibility)) {
+                    Task { await applyVisibilityAndContinue(visibility, prompt: prompt) }
+                }
             }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Viewers will be disconnected and the room will close.")
+        } message: { prompt in
+            Text(prompt.message(current: liveRoomViewModel.replayVisibility))
         }
+    }
+
+    @MainActor
+    private func applyVisibilityAndContinue(
+        _ visibility: LiveReplayVisibility,
+        prompt: LiveReplayVisibilityPrompt
+    ) async {
+        pendingReplayVisibilityPrompt = nil
+        guard await liveRoomViewModel.applyReplayVisibility(visibility, hostUid: sessionHostUid) else { return }
+        switch prompt {
+        case .shareLink:
+            await shareReplayLink()
+        case .mindLoom:
+            await postReplayToMindLoom()
+        }
+    }
+
+    // MARK: - Viewer watch layout
+
+    @ViewBuilder
+    private func viewerWatchRoom(proxy: GeometryProxy) -> some View {
+        let isLandscape = proxy.size.width > proxy.size.height
+        if isLandscape || isFullScreenRequested {
+            viewerPlayer(isFullScreen: true)
+                .statusBarHidden(true)
+                .persistentSystemOverlays(.hidden)
+                .onChange(of: isLandscape) { wasLandscape, nowLandscape in
+                    if wasLandscape && !nowLandscape {
+                        isFullScreenRequested = false
+                    }
+                }
+        } else {
+            VStack(spacing: 0) {
+                viewerPlayer(isFullScreen: false)
+                    .frame(width: proxy.size.width, height: proxy.size.width * 9 / 16)
+                    .clipped()
+
+                if !isChatComposerFocused {
+                    viewerWatchDetails
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+
+                Divider()
+
+                LiveWatchChatPanel(
+                    comments: liveRoomViewModel.comments,
+                    canSend: liveRoomViewModel.canComment,
+                    composerPlaceholder: liveRoomViewModel.commentComposerPlaceholder,
+                    statusMessage: liveRoomViewModel.commentComposerStatus,
+                    hostDisplayName: displayHostName,
+                    hostUserId: session.hostId ?? session.hostUid ?? "",
+                    isSessionActive: liveRoomViewModel.isSessionActive,
+                    isComposerFocused: $isChatComposerFocused,
+                    onSend: { text in
+                        liveRoomViewModel.sendComment(text: text)
+                    }
+                )
+            }
+            .animation(.easeInOut(duration: 0.2), value: isChatComposerFocused)
+            .background(Color(.systemBackground).ignoresSafeArea())
+        }
+    }
+
+    @ViewBuilder
+    private func viewerPlayer(isFullScreen: Bool) -> some View {
+        ZStack {
+            Color.black
+                .ignoresSafeArea()
+
+            if agoraViewModel.isJoined {
+                LiveAgoraVideoSurface(viewModel: agoraViewModel)
+                    .ignoresSafeArea()
+            }
+
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showImmersiveChrome.toggle()
+                    }
+                }
+
+            viewerPlayerStateOverlay
+
+            if showImmersiveChrome || !agoraViewModel.isJoined {
+                viewerPlayerChrome(isFullScreen: isFullScreen)
+                    .transition(.opacity)
+            }
+
+            if isFullScreen,
+               showFullScreenChat,
+               liveRoomViewModel.chatEnabled || !liveRoomViewModel.comments.isEmpty {
+                LiveRoomInlineChatOverlay(
+                    comments: liveRoomViewModel.comments,
+                    canSend: liveRoomViewModel.canComment,
+                    composerPlaceholder: liveRoomViewModel.commentComposerPlaceholder,
+                    hostDisplayName: displayHostName,
+                    hostUserId: session.hostId ?? session.hostUid ?? "",
+                    onSend: { text in
+                        liveRoomViewModel.sendComment(text: text)
+                    },
+                    onExpand: {
+                        showComments = true
+                    }
+                )
+                .frame(maxWidth: 340)
+                .padding(.leading, 12)
+                .padding(.bottom, 52)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .transition(.move(edge: .leading).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: showImmersiveChrome)
+        .animation(.easeInOut(duration: 0.2), value: showFullScreenChat)
+    }
+
+    @ViewBuilder
+    private var viewerPlayerStateOverlay: some View {
+        if !liveRoomViewModel.isSessionActive {
+            VStack(spacing: 10) {
+                Image(systemName: "antenna.radiowaves.left.and.right.slash")
+                    .font(.title.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                Text("This live stream has ended")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                if liveRoomViewModel.isReplayPlaybackReady, canCurrentUserOpenReplay {
+                    Button {
+                        Task { await openReplay() }
+                    } label: {
+                        Label(isResolvingReplay ? "Opening..." : "Watch replay", systemImage: "play.fill")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 9)
+                            .background(Capsule(style: .continuous).fill(Color.white))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isResolvingReplay)
+                } else if let archiveMessage = liveRoomViewModel.archiveStatusMessage {
+                    Text(archiveMessage)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.75))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                }
+            }
+        } else if liveRoomViewModel.isCurrentUserBlocked {
+            Label("You can't watch this stream", systemImage: "hand.raised.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+        } else if !agoraViewModel.isJoined {
+            if agoraViewModel.isBusy || !didAttemptAutoJoinRoom {
+                VStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.large)
+                        .tint(.white)
+                    Text(agoraViewModel.statusMessage ?? "Connecting to live stream...")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                }
+            } else {
+                VStack(spacing: 10) {
+                    Button {
+                        Task { await agoraViewModel.primaryButtonTapped() }
+                    } label: {
+                        Image(systemName: "play.fill")
+                            .font(.title.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 68, height: 68)
+                            .background(Circle().fill(Color.black.opacity(0.55)))
+                            .overlay(Circle().stroke(Color.white.opacity(0.3), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Watch live")
+                    if let message = agoraViewModel.statusMessage, !message.isEmpty {
+                        Text(message)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.8))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func viewerPlayerChrome(isFullScreen: Bool) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                playerIconButton(systemImage: "chevron.down", label: isFullScreen ? "Exit full screen" : "Close") {
+                    if isFullScreen {
+                        setFullScreen(false)
+                    } else {
+                        dismiss()
+                    }
+                }
+
+                if isFullScreen {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(displaySessionTitle)
+                            .font(.subheadline.weight(.bold))
+                            .lineLimit(1)
+                        Text(displayHostName)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.75))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.white)
+                }
+
+                Spacer(minLength: 0)
+
+                if agoraViewModel.isJoined {
+                    playerIconButton(
+                        systemImage: agoraViewModel.streamAudioEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
+                        label: agoraViewModel.streamAudioEnabled ? "Mute" : "Unmute"
+                    ) {
+                        agoraViewModel.toggleStreamAudio()
+                    }
+                }
+
+                if isFullScreen {
+                    playerIconButton(
+                        systemImage: showFullScreenChat ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right",
+                        label: showFullScreenChat ? "Hide chat" : "Show chat"
+                    ) {
+                        showFullScreenChat.toggle()
+                    }
+                }
+
+                playerIconButton(systemImage: "gearshape.fill", label: "Stream details") {
+                    showTools = true
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .padding(.bottom, 24)
+            .background(
+                LinearGradient(colors: [Color.black.opacity(0.6), .clear], startPoint: .top, endPoint: .bottom)
+                    .allowsHitTesting(false)
+            )
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: 8) {
+                if liveRoomViewModel.isSessionActive {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: 6, height: 6)
+                        Text("LIVE")
+                            .font(.caption2.weight(.heavy))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.red))
+
+                    Text("\(LiveStreamFormat.compactCount(liveRoomViewModel.viewerCount)) watching")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                }
+
+                Spacer(minLength: 0)
+
+                playerIconButton(
+                    systemImage: isFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                    label: isFullScreen ? "Exit full screen" : "Full screen"
+                ) {
+                    setFullScreen(!isFullScreen)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+            .padding(.top, 24)
+            .background(
+                LinearGradient(colors: [.clear, Color.black.opacity(0.6)], startPoint: .top, endPoint: .bottom)
+                    .allowsHitTesting(false)
+            )
+        }
+    }
+
+    private func playerIconButton(systemImage: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 38, height: 38)
+                .background(Circle().fill(Color.black.opacity(0.35)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    @ViewBuilder
+    private var viewerWatchDetails: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(displaySessionTitle)
+                    .font(.title3.weight(.bold))
+                    .lineLimit(2)
+                Text(viewerMetadataLine)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            HStack(spacing: 10) {
+                LiveChannelAvatar(name: displayHostName, size: 40, isLive: liveRoomViewModel.isSessionActive)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(displayHostName)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Text("@\(sanitizedHandle(from: session.hostUsername ?? displayHostName))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                if let isFollowingHost {
+                    Button {
+                        Task { await toggleFollowHost() }
+                    } label: {
+                        Group {
+                            if isUpdatingFollow {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(isFollowingHost ? .primary : Color(.systemBackground))
+                            } else {
+                                Text(isFollowingHost ? "Following" : "Follow")
+                            }
+                        }
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(isFollowingHost ? Color.primary : Color(.systemBackground))
+                        .frame(minWidth: 84)
+                        .padding(.vertical, 8)
+                        .padding(.horizontal, 14)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(isFollowingHost ? Color(.tertiarySystemFill) : Color.primary)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isUpdatingFollow)
+                }
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    watchActionChip(
+                        systemImage: liveRoomViewModel.isLiked ? "hand.thumbsup.fill" : "hand.thumbsup",
+                        title: LiveStreamFormat.compactCount(liveRoomViewModel.likeCount),
+                        isActive: liveRoomViewModel.isLiked,
+                        isDisabled: !liveRoomViewModel.isSessionActive || liveRoomViewModel.isCurrentUserBlocked
+                    ) {
+                        liveRoomViewModel.toggleLike()
+                    }
+
+                    if canViewerShareStream {
+                        ShareLink(item: liveShareURL, message: Text(shareText)) {
+                            watchActionChipLabel(systemImage: "arrowshape.turn.up.right", title: "Share", isActive: false)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if liveRoomViewModel.isSessionActive {
+                        viewerStageChip
+                    }
+
+                    if agoraViewModel.isJoined {
+                        watchActionChip(
+                            systemImage: agoraViewModel.speakerRouteEnabled ? "speaker.wave.3.fill" : "iphone",
+                            title: agoraViewModel.speakerRouteEnabled ? "Speaker" : "Earpiece",
+                            isActive: false
+                        ) {
+                            agoraViewModel.toggleSpeakerRoute()
+                        }
+                    }
+
+                    watchActionChip(systemImage: "info.circle", title: "Details", isActive: false) {
+                        showTools = true
+                    }
+                }
+            }
+
+            if let stageMessage = liveRoomViewModel.stageRequestStatusMessage {
+                Text(stageMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    @ViewBuilder
+    private var viewerStageChip: some View {
+        if liveRoomViewModel.canJoinStageDirectly {
+            watchActionChip(systemImage: "person.crop.circle.badge.plus", title: "Join stage", isActive: false) {
+                Task { await agoraViewModel.joinStage() }
+            }
+        } else if liveRoomViewModel.currentUserJoinRequest?.status == .pending {
+            watchActionChip(systemImage: "hourglass", title: "Request pending", isActive: true) {
+                liveRoomViewModel.cancelStageRequest()
+            }
+        } else if liveRoomViewModel.canRequestStageJoin {
+            watchActionChip(systemImage: "hand.raised", title: "Ask to join", isActive: false) {
+                liveRoomViewModel.requestStageAccess(hostUid: session.hostId ?? session.hostUid ?? "")
+            }
+        }
+    }
+
+    private var viewerMetadataLine: String {
+        var parts: [String] = []
+        if liveRoomViewModel.isSessionActive {
+            parts.append("\(LiveStreamFormat.compactCount(liveRoomViewModel.viewerCount)) watching now")
+            if let started = LiveStreamFormat.relative(broadcastAnchorDate) {
+                parts.append("Started streaming \(started)")
+            }
+        } else {
+            parts.append("Stream ended")
+            if let streamed = LiveStreamFormat.relative((session.endedAt ?? session.startTime ?? session.createdAt)?.dateValue()) {
+                parts.append("Streamed \(streamed)")
+            }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func watchActionChip(
+        systemImage: String,
+        title: String,
+        isActive: Bool,
+        isDisabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            watchActionChipLabel(systemImage: systemImage, title: title, isActive: isActive)
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.45 : 1)
+    }
+
+    private func watchActionChipLabel(systemImage: String, title: String, isActive: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: systemImage)
+                .font(.subheadline.weight(.semibold))
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(isActive ? Color.accentColor : Color.primary)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Capsule(style: .continuous).fill(Color(.tertiarySystemFill)))
+    }
+
+    private func handleCloseTapped() {
+        if agoraViewModel.isHost, liveRoomViewModel.isSessionActive, agoraViewModel.isJoined {
+            showEndStreamConfirmation = true
+        } else {
+            dismiss()
+        }
+    }
+
+    private func setFullScreen(_ enabled: Bool) {
+        isFullScreenRequested = enabled
+        showImmersiveChrome = true
+        requestInterfaceOrientation(enabled ? .landscapeRight : .portrait)
+    }
+
+    private func requestInterfaceOrientation(_ orientation: UIInterfaceOrientationMask) {
+        guard let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive })
+            ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            return
+        }
+        scene.windows.first(where: \.isKeyWindow)?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientation)) { _ in }
+    }
+
+    @MainActor
+    private func loadHostFollowState() async {
+        guard !isCurrentUserSessionHost else { return }
+        let hostUid = (session.hostId ?? session.hostUid ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !hostUid.isEmpty else { return }
+        isFollowingHost = (try? await communityRepository.isFollowing(currentUid: currentUser.uid, targetUid: hostUid)) ?? false
+    }
+
+    @MainActor
+    private func toggleFollowHost() async {
+        guard let current = isFollowingHost, !isUpdatingFollow else { return }
+        let hostUid = (session.hostId ?? session.hostUid ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !hostUid.isEmpty else { return }
+        isUpdatingFollow = true
+        defer { isUpdatingFollow = false }
+        do {
+            try await communityRepository.setFollow(currentUid: currentUser.uid, targetUid: hostUid, follow: !current)
+            isFollowingHost = !current
+        } catch {
+            liveRoomViewModel.errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    @ViewBuilder
+    private func immersiveRoom(proxy: GeometryProxy) -> some View {
+        ZStack {
+            if agoraViewModel.isJoined {
+                LiveAgoraVideoSurface(viewModel: agoraViewModel)
+                    .ignoresSafeArea()
+            } else {
+                LinearGradient(
+                    colors: [
+                        Color.black,
+                        Color(red: 0.12, green: 0.03, blue: 0.05),
+                        Color(red: 0.15, green: 0.06, blue: 0.12)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea()
+            }
+
+            LinearGradient(
+                colors: [Color.clear, Color.black.opacity(0.12), Color.black.opacity(0.78)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+
+            Color.clear
+                .contentShape(Rectangle())
+                .ignoresSafeArea()
+                .onTapGesture {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                        showImmersiveChrome.toggle()
+                    }
+                }
+
+            if liveRoomViewModel.isSessionActive,
+               !agoraViewModel.isJoined,
+               agoraViewModel.isBusy || !didAttemptAutoJoinRoom {
+                VStack(spacing: 12) {
+                    ProgressView()
+                        .tint(.white)
+                    Text(agoraViewModel.statusMessage ?? "Connecting to live stream...")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .multilineTextAlignment(.center)
+                }
+                .padding(20)
+                .background(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(Color.black.opacity(0.55))
+                )
+            }
+
+            if agoraViewModel.isHost,
+               let warning = agoraViewModel.networkHealth.warningMessage,
+               liveRoomViewModel.isSessionActive,
+               showImmersiveChrome {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                    Text(warning)
+                        .font(.caption.weight(.semibold))
+                        .multilineTextAlignment(.leading)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color.orange.opacity(0.88))
+                )
+                .padding(.horizontal, 14)
+                .padding(.top, 58)
+                .frame(maxHeight: .infinity, alignment: .top)
+            }
+
+            VStack(spacing: 0) {
+                if showImmersiveChrome {
+                    Group {
+                        if usesStudioControls {
+                            studioTopBar
+                        } else {
+                            topBar
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
+                Spacer(minLength: 0)
+
+                if usesStudioControls {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if showImmersiveChrome {
+                            VStack(alignment: .leading, spacing: 10) {
+                                if liveRoomViewModel.chatEnabled || !liveRoomViewModel.comments.isEmpty {
+                                    LiveRoomInlineChatOverlay(
+                                        comments: liveRoomViewModel.comments,
+                                        canSend: liveRoomViewModel.canComment,
+                                        composerPlaceholder: liveRoomViewModel.commentComposerPlaceholder,
+                                        hostDisplayName: session.hostName ?? "Host",
+                                        hostUserId: sessionHostUid,
+                                        onSend: { text in
+                                            liveRoomViewModel.sendComment(text: text)
+                                        },
+                                        onExpand: {
+                                            showComments = true
+                                        }
+                                    )
+                                }
+
+                                if agoraViewModel.isHost {
+                                    audienceStrip
+                                }
+
+                                bottomInfo
+                            }
+                            .frame(maxWidth: min(proxy.size.width * 0.78, 340), alignment: .leading)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+
+                        studioControlBar
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, max(12, proxy.safeAreaInsets.bottom + 4))
+                } else {
+                    HStack(alignment: .bottom, spacing: 10) {
+                        if showImmersiveChrome {
+                            VStack(alignment: .leading, spacing: 10) {
+                                if liveRoomViewModel.chatEnabled || !liveRoomViewModel.comments.isEmpty {
+                                    LiveRoomInlineChatOverlay(
+                                        comments: liveRoomViewModel.comments,
+                                        canSend: liveRoomViewModel.canComment,
+                                        composerPlaceholder: liveRoomViewModel.commentComposerPlaceholder,
+                                        hostDisplayName: session.hostName ?? "Host",
+                                        hostUserId: sessionHostUid,
+                                        onSend: { text in
+                                            liveRoomViewModel.sendComment(text: text)
+                                        },
+                                        onExpand: {
+                                            showComments = true
+                                        }
+                                    )
+                                }
+                                bottomInfo
+                            }
+                            .frame(maxWidth: min(proxy.size.width * 0.74, 320), alignment: .leading)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+
+                        Spacer(minLength: 0)
+
+                        actionRail
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, max(20, proxy.safeAreaInsets.bottom + 10))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: showImmersiveChrome)
+    }
+
+    /// Broadcasters and on-stage guests get the YouTube Studio style bottom control bar.
+    private var usesStudioControls: Bool {
+        isCurrentUserSessionHost || agoraViewModel.isHost || agoraViewModel.isStageParticipant
+    }
+
+    private var isStudioActionBusy: Bool {
+        isSharingLive || isResolvingReplay || isSharingReplay || isPostingReplayToMindLoom || isPostingLiveToMindLoom
+    }
+
+    @ViewBuilder
+    private var studioTopBar: some View {
+        HStack(spacing: 8) {
+            LiveGlassIconButton(systemImage: "xmark") {
+                handleCloseTapped()
+            }
+
+            HStack(spacing: 0) {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 6, height: 6)
+                        .opacity(liveRoomViewModel.isSessionActive && pulseLiveBadge ? 1 : 0.45)
+                    Text(liveRoomViewModel.isSessionActive ? "LIVE" : "ENDED")
+                        .font(.caption.weight(.heavy))
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(liveRoomViewModel.isSessionActive ? Color.red : Color.gray.opacity(0.85))
+
+                if liveRoomViewModel.isSessionActive {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text(formattedBroadcastDuration(at: context.date))
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                    }
+                }
+            }
+            .foregroundStyle(.white)
+            .background(Color.black.opacity(0.5))
+            .clipShape(Capsule(style: .continuous))
+            .onAppear {
+                guard liveRoomViewModel.isSessionActive else { return }
+                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                    pulseLiveBadge = true
+                }
+            }
+
+            studioMetricPill(
+                title: LiveStreamFormat.compactCount(liveRoomViewModel.viewerCount),
+                systemImage: "eye.fill",
+                tint: .white
+            )
+
+            if agoraViewModel.isHost, agoraViewModel.isJoined {
+                Image(systemName: agoraViewModel.networkHealth.icon)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(networkHealthTint(for: agoraViewModel.networkHealth))
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(Color.black.opacity(0.5)))
+                    .accessibilityLabel("Network \(agoraViewModel.networkHealth.title)")
+            }
+
+            Spacer(minLength: 0)
+
+            if agoraViewModel.isHost, liveRoomViewModel.isSessionActive {
+                Button {
+                    showEndStreamConfirmation = true
+                } label: {
+                    Text(agoraViewModel.isEndingStream ? "Ending…" : "End")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .background(Capsule(style: .continuous).fill(Color.red))
+                }
+                .buttonStyle(.plain)
+                .disabled(agoraViewModel.isEndingStream || !agoraViewModel.isJoined)
+                .opacity(agoraViewModel.isEndingStream || !agoraViewModel.isJoined ? 0.6 : 1)
+            } else if shouldShowArchivePill, let archiveState = liveRoomViewModel.archiveDisplayState {
+                Label(
+                    archiveState.compactTitle,
+                    systemImage: archiveState == .ready ? "play.circle.fill" : "externaldrive.fill"
+                )
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.96))
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(archiveState.tint.opacity(0.26)))
+            }
+        }
+    }
+
+    private var studioControlBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                if agoraViewModel.isHost || agoraViewModel.isStageParticipant {
+                    studioControl(
+                        systemImage: agoraViewModel.micEnabled ? "mic.fill" : "mic.slash.fill",
+                        title: agoraViewModel.micEnabled ? "Mic" : "Muted",
+                        isWarning: !agoraViewModel.micEnabled
+                    ) {
+                        Task { await agoraViewModel.toggleMic() }
+                    }
+                    studioControl(
+                        systemImage: agoraViewModel.cameraEnabled ? "video.fill" : "video.slash.fill",
+                        title: agoraViewModel.cameraEnabled ? "Camera" : "Cam off",
+                        isWarning: !agoraViewModel.cameraEnabled
+                    ) {
+                        Task { await agoraViewModel.toggleCamera() }
+                    }
+                    studioControl(
+                        systemImage: "camera.rotate.fill",
+                        title: "Flip",
+                        isDisabled: !agoraViewModel.canSwitchCamera
+                    ) {
+                        agoraViewModel.switchCamera()
+                    }
+                }
+
+                studioControl(
+                    systemImage: "text.bubble.fill",
+                    title: liveRoomViewModel.commentCount > 0
+                        ? LiveStreamFormat.compactCount(liveRoomViewModel.commentCount)
+                        : "Chat"
+                ) {
+                    showComments = true
+                }
+
+                if agoraViewModel.isHost {
+                    studioControl(
+                        systemImage: liveRoomViewModel.chatEnabled
+                            ? "bubble.left.and.bubble.right.fill"
+                            : "bubble.left.and.exclamationmark.bubble.right.fill",
+                        title: liveRoomViewModel.chatEnabled ? "Chat on" : "Chat off",
+                        isWarning: !liveRoomViewModel.chatEnabled,
+                        isDisabled: !liveRoomViewModel.isSessionActive
+                    ) {
+                        liveRoomViewModel.setChatEnabled(!liveRoomViewModel.chatEnabled, hostUid: sessionHostUid)
+                    }
+                }
+
+                if liveRoomViewModel.isSessionActive {
+                    if canHostShareLive {
+                        studioControl(
+                            systemImage: "person.badge.plus",
+                            title: isSharingLive ? "…" : "Invite",
+                            isDisabled: isStudioActionBusy
+                        ) {
+                            Task { await shareLiveLink() }
+                        }
+                    }
+                    if canHostShareLiveToMindLoom {
+                        studioControl(
+                            systemImage: "sparkles",
+                            title: isPostingLiveToMindLoom ? "…" : "MindLoom",
+                            tint: .yellow,
+                            isDisabled: isStudioActionBusy
+                        ) {
+                            Task { await shareLiveToMindLoom() }
+                        }
+                    }
+                    if !agoraViewModel.isHost, agoraViewModel.isStageParticipant {
+                        studioControl(
+                            systemImage: "person.crop.circle.badge.minus",
+                            title: "Leave stage",
+                            isWarning: true
+                        ) {
+                            agoraViewModel.leaveStage()
+                        }
+                    }
+                } else {
+                    if isCurrentUserSessionHost, liveRoomViewModel.isReplayPlaybackReady {
+                        studioControl(
+                            systemImage: "play.rectangle.fill",
+                            title: isResolvingReplay ? "…" : "Replay",
+                            isDisabled: isStudioActionBusy
+                        ) {
+                            Task { await openReplay() }
+                        }
+                    }
+                    if canHostShareReplay {
+                        studioControl(
+                            systemImage: "arrowshape.turn.up.right.fill",
+                            title: isSharingReplay ? "…" : "Share",
+                            isDisabled: isStudioActionBusy
+                        ) {
+                            Task { await shareReplayLink() }
+                        }
+                    }
+                    if canHostPostReplayToMindLoom {
+                        studioControl(
+                            systemImage: "sparkles",
+                            title: isPostingReplayToMindLoom ? "…" : "MindLoom",
+                            tint: .yellow,
+                            isDisabled: isStudioActionBusy
+                        ) {
+                            Task { await postReplayToMindLoom() }
+                        }
+                    }
+                }
+
+                studioControl(
+                    systemImage: "ellipsis",
+                    title: "More",
+                    badge: agoraViewModel.isHost ? liveRoomViewModel.pendingJoinRequestCount : 0
+                ) {
+                    showTools = true
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 6)
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 26, style: .continuous)
+                        .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                )
+        )
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func studioControl(
+        systemImage: String,
+        title: String,
+        tint: Color = .white,
+        isWarning: Bool = false,
+        isDisabled: Bool = false,
+        badge: Int = 0,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(isWarning ? Color.white : tint)
+                    .frame(width: 42, height: 42)
+                    .background(
+                        Circle().fill(isWarning ? Color.red.opacity(0.85) : Color.white.opacity(0.14))
+                    )
+                    .overlay(alignment: .topTrailing) {
+                        if badge > 0 {
+                            Text("\(badge)")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(Color.orange))
+                                .offset(x: 4, y: -4)
+                        }
+                    }
+                Text(title)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(1)
+            }
+            .frame(minWidth: 58)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.45 : 1)
+        .accessibilityLabel(title)
     }
 
     @ViewBuilder
     private var topBar: some View {
         HStack(spacing: 10) {
             LiveGlassIconButton(systemImage: "chevron.left") {
-                dismiss()
+                handleCloseTapped()
             }
 
             HStack(spacing: 6) {
@@ -2105,7 +3038,9 @@ private struct MindLoomLiveRoomView: View {
                 ) {
                     Task { await agoraViewModel.primaryButtonTapped() }
                 }
-            } else if !liveRoomViewModel.isSessionActive, liveRoomViewModel.isReplayPlaybackReady {
+            } else if !liveRoomViewModel.isSessionActive,
+                      liveRoomViewModel.isReplayPlaybackReady,
+                      canCurrentUserOpenReplay {
                 LiveModernCapsuleButton(
                     title: isResolvingReplay ? "Opening..." : "Watch Replay",
                     systemImage: "play.circle.fill",
@@ -2182,7 +3117,7 @@ private struct MindLoomLiveRoomView: View {
     private var actionRail: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 12) {
-            if agoraViewModel.isJoined {
+            if agoraViewModel.isJoined, !agoraViewModel.isHost {
                 liveRailIconButton(
                     systemImage: agoraViewModel.isJoined ? "rectangle.portrait.and.arrow.right" : "play.fill",
                     caption: agoraViewModel.isJoined ? "Leave" : "Join",
@@ -2230,7 +3165,7 @@ private struct MindLoomLiveRoomView: View {
                     ) {
                         Task { await shareLiveLink() }
                     }
-                } else {
+                } else if canViewerShareStream {
                     ShareLink(item: liveShareURL) {
                         liveRailIconStack(systemImage: "square.and.arrow.up", caption: "Share", tint: .white)
                     }
@@ -2393,7 +3328,35 @@ private struct MindLoomLiveRoomView: View {
     }
 
     private var canHostShareLiveToMindLoom: Bool {
-        isCurrentUserSessionHost && liveRoomViewModel.isSessionActive
+        isCurrentUserSessionHost
+            && liveRoomViewModel.isSessionActive
+            && liveRoomViewModel.viewAccessMode.isOpenToFeedAudience
+    }
+
+    /// Followers-only access is confirmed server-side when the playback link is minted.
+    private var canCurrentUserOpenReplay: Bool {
+        isCurrentUserSessionHost || liveRoomViewModel.replayVisibility.isWatchableFromMindLoom
+    }
+
+    /// Plain (unsigned) links only help recipients who could already open the stream.
+    private var canViewerShareStream: Bool {
+        liveRoomViewModel.isSessionActive
+            ? liveRoomViewModel.viewAccessMode.isOpenToFeedAudience
+            : liveRoomViewModel.replayVisibility == .public
+    }
+
+    /// The room's realtime fields are fresher than the record the room was opened with.
+    private var currentSessionSnapshot: LiveSessionRecord {
+        var snapshot = hostAlignedLiveSession(session)
+        snapshot.replayVisibility = liveRoomViewModel.replayVisibility.rawValue
+        snapshot.viewAccessMode = liveRoomViewModel.viewAccessMode.rawValue
+        if let archiveStatus = liveRoomViewModel.archiveStatus {
+            snapshot.archiveStatus = archiveStatus
+        }
+        if let archivePrimaryFile = liveRoomViewModel.archivePrimaryFile {
+            snapshot.archivePrimaryFile = archivePrimaryFile
+        }
+        return snapshot
     }
 
     private var mindLoomSessionId: String {
@@ -2420,13 +3383,15 @@ private struct MindLoomLiveRoomView: View {
 
         let signedReplayUrl = try await liveRepository.createReplayAccessLink(
             sessionId: resolvedSessionId,
-            purpose: .playback
+            purpose: .playback,
+            shareAccessToken: shareAccessToken
         )
 
         return LiveArchivePlaybackRoute(
             id: "\(resolvedSessionId)-room-replay",
-            title: session.title ?? "Replay",
-            url: signedReplayUrl
+            session: currentSessionSnapshot,
+            url: signedReplayUrl,
+            shareAccessToken: shareAccessToken
         )
     }
 
@@ -2471,6 +3436,10 @@ private struct MindLoomLiveRoomView: View {
     @MainActor
     private func shareReplayLink() async {
         guard canHostShareReplay else { return }
+        guard liveRoomViewModel.replayVisibility.allowsLinkSharing else {
+            pendingReplayVisibilityPrompt = .shareLink
+            return
+        }
         isSharingReplay = true
         defer { isSharingReplay = false }
 
@@ -2497,6 +3466,11 @@ private struct MindLoomLiveRoomView: View {
     private func postReplayToMindLoom() async {
         guard canHostPostReplayToMindLoom else { return }
         guard liveRoomViewModel.isReplayPlaybackReady else { return }
+        guard !isPostingReplayToMindLoom else { return }
+        guard liveRoomViewModel.replayVisibility.isWatchableFromMindLoom else {
+            pendingReplayVisibilityPrompt = .mindLoom
+            return
+        }
         isPostingReplayToMindLoom = true
         defer { isPostingReplayToMindLoom = false }
 
@@ -2507,7 +3481,7 @@ private struct MindLoomLiveRoomView: View {
         }
 
         do {
-            let alignedSession = hostAlignedLiveSession(session, currentUid: currentUser.uid)
+            let alignedSession = currentSessionSnapshot
             _ = try await communityRepository.createMindLoomReplayPost(
                 user: currentUser,
                 session: alignedSession,
@@ -2524,6 +3498,7 @@ private struct MindLoomLiveRoomView: View {
     @MainActor
     private func shareLiveToMindLoom() async {
         guard canHostShareLiveToMindLoom else { return }
+        guard !isPostingLiveToMindLoom else { return }
         isPostingLiveToMindLoom = true
         defer { isPostingLiveToMindLoom = false }
 
@@ -2534,7 +3509,7 @@ private struct MindLoomLiveRoomView: View {
         }
 
         do {
-            let alignedSession = hostAlignedLiveSession(session, currentUid: currentUser.uid)
+            let alignedSession = currentSessionSnapshot
             _ = try await communityRepository.createMindLoomLiveSessionPost(
                 user: currentUser,
                 session: alignedSession,
@@ -2771,22 +3746,24 @@ private struct LiveAgoraVideoSurface: View {
                         LiveAgoraCanvasHost(sourceView: participant.view)
                             .background(Color.black)
                     } else {
+                        let count = viewModel.remoteParticipants.count
+                        let columnCount = 2
+                        let rowCount = Int((Double(count) / Double(columnCount)).rounded(.up))
+                        let spacing: CGFloat = 4
+                        let tileHeight = (proxy.size.height - spacing * CGFloat(rowCount - 1)) / CGFloat(rowCount)
                         ScrollView(.vertical, showsIndicators: false) {
                             LazyVGrid(
-                                columns: [
-                                    GridItem(.flexible(), spacing: 8),
-                                    GridItem(.flexible(), spacing: 8),
-                                ],
-                                spacing: 8
+                                columns: Array(repeating: GridItem(.flexible(), spacing: spacing), count: columnCount),
+                                spacing: spacing
                             ) {
                                 ForEach(viewModel.remoteParticipants) { participant in
                                     LiveAgoraCanvasHost(sourceView: participant.view)
-                                        .frame(height: max(170, (proxy.size.height - 60) / 2.4))
-                                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                        .frame(height: max(90, tileHeight))
+                                        .clipped()
                                 }
                             }
-                            .padding(14)
                         }
+                        .scrollBounceBehavior(.basedOnSize)
                         .background(Color.black)
                     }
                 }
@@ -3072,7 +4049,7 @@ private final class LiveAgoraRoomViewModel: NSObject, ObservableObject {
             engine.muteAllRemoteAudioStreams(false)
 
             statusMessage = shouldPublish ? "Joining stage..." : "Joining \(channel)..."
-            let joinCode = engine.joinChannel(byToken: rtc.token, channelId: channel, info: nil, uid: 0) { [weak self] _, _, _ in
+            let joinCode = engine.joinChannel(byToken: rtc.token, channelId: channel, info: nil, uid: rtc.agoraUid) { [weak self] _, _, _ in
                 Task { @MainActor in
                     self?.isJoined = true
                     self?.statusMessage = shouldPublish ? "Connected on stage." : "Connected to \(channel)."
@@ -3250,7 +4227,7 @@ private final class LiveAgoraRoomViewModel: NSObject, ObservableObject {
         let canvas = AgoraRtcVideoCanvas()
         canvas.uid = uid
         canvas.view = view
-        canvas.renderMode = .hidden
+        canvas.renderMode = isBroadcaster ? .hidden : .fit
         engine.setupRemoteVideo(canvas)
     }
 
@@ -3680,8 +4657,7 @@ private final class LiveRoomRealtimeViewModel: ObservableObject {
         self.currentUserId = cleanUserId
         self.currentUserName = normalizedUserName
         self.isCurrentUserHost = isHost
-        self.sessionHostUid = (session.hostId ?? session.hostUid ?? currentUserId)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.sessionHostUid = resolvedLiveSessionHostUid(session)
         self.sessionStatus = session.status ?? "LIVE"
         self.statusMessage = nil
         self.chatEnabled = session.chatEnabled ?? true
@@ -3756,6 +4732,8 @@ private final class LiveRoomRealtimeViewModel: ObservableObject {
             onError: { [weak self] error in
                 guard let self else { return }
                 Task { @MainActor in
+                    // Ended sessions only expose chat history to replay viewers; a denial there is expected.
+                    guard self.isSessionActive else { return }
                     self.errorMessage = AppErrorMapper.message(from: error)
                 }
             }
@@ -3773,6 +4751,8 @@ private final class LiveRoomRealtimeViewModel: ObservableObject {
             onError: { [weak self] error in
                 guard let self else { return }
                 Task { @MainActor in
+                    // Ended sessions only expose chat history to replay viewers; a denial there is expected.
+                    guard self.isSessionActive else { return }
                     self.errorMessage = AppErrorMapper.message(from: error)
                 }
             }
@@ -3791,6 +4771,8 @@ private final class LiveRoomRealtimeViewModel: ObservableObject {
             onError: { [weak self] error in
                 guard let self else { return }
                 Task { @MainActor in
+                    // Ended sessions only expose chat history to replay viewers; a denial there is expected.
+                    guard self.isSessionActive else { return }
                     self.errorMessage = AppErrorMapper.message(from: error)
                 }
             }
@@ -4127,24 +5109,27 @@ private final class LiveRoomRealtimeViewModel: ObservableObject {
     }
 
     func setReplayVisibility(_ visibility: LiveReplayVisibility, hostUid: String) {
-        guard isCurrentUserHost else { return }
+        Task { _ = await applyReplayVisibility(visibility, hostUid: hostUid) }
+    }
+
+    /// Persists the visibility before returning so follow-up share/post calls see the new value server-side.
+    @discardableResult
+    func applyReplayVisibility(_ visibility: LiveReplayVisibility, hostUid: String) async -> Bool {
+        guard isCurrentUserHost else { return false }
         let previous = replayVisibility
         replayVisibility = visibility
         errorMessage = nil
-
-        Task {
-            do {
-                try await repository.setReplayVisibility(
-                    sessionId: sessionId,
-                    hostUid: hostUid,
-                    visibility: visibility
-                )
-            } catch {
-                await MainActor.run {
-                    self.replayVisibility = previous
-                    self.errorMessage = AppErrorMapper.message(from: error)
-                }
-            }
+        do {
+            try await repository.setReplayVisibility(
+                sessionId: sessionId,
+                hostUid: hostUid,
+                visibility: visibility
+            )
+            return true
+        } catch {
+            replayVisibility = previous
+            errorMessage = AppErrorMapper.message(from: error)
+            return false
         }
     }
 
@@ -4393,6 +5378,227 @@ private struct LiveRoomInlineChatOverlay: View {
             } else {
                 proxy.scrollTo(bottomAnchor, anchor: .bottom)
             }
+        }
+    }
+}
+
+private struct LiveWatchChatPanel: View {
+    private enum ChatMode: String, CaseIterable, Identifiable {
+        case top
+        case live
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .top: return "Top chat"
+            case .live: return "Live chat"
+            }
+        }
+    }
+
+    private let maxCommentLength = 500
+    private let bottomAnchor = "watch-chat-bottom"
+
+    let comments: [LiveRoomCommentRecord]
+    let canSend: Bool
+    let composerPlaceholder: String
+    let statusMessage: String?
+    let hostDisplayName: String
+    let hostUserId: String
+    let isSessionActive: Bool
+    @Binding var isComposerFocused: Bool
+    let onSend: (String) -> Void
+
+    @State private var draft = ""
+    @State private var chatMode: ChatMode = .live
+    @FocusState private var composerFocused: Bool
+
+    private var trimmedDraft: String {
+        draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func isHostComment(_ comment: LiveRoomCommentRecord) -> Bool {
+        let hostId = hostUserId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !hostId.isEmpty {
+            return comment.authorId.trimmingCharacters(in: .whitespacesAndNewlines) == hostId
+        }
+        return comment.authorName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            == hostDisplayName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private var displayedComments: [LiveRoomCommentRecord] {
+        switch chatMode {
+        case .live:
+            return comments.sorted { ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast) }
+        case .top:
+            return comments.sorted { lhs, rhs in
+                let lhsIsHost = isHostComment(lhs)
+                let rhsIsHost = isHostComment(rhs)
+                if lhsIsHost != rhsIsHost {
+                    return lhsIsHost
+                }
+                return (lhs.createdAt ?? .distantPast) > (rhs.createdAt ?? .distantPast)
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Menu {
+                    Picker("Chat", selection: $chatMode) {
+                        ForEach(ChatMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(isSessionActive ? chatMode.title : "Chat replay")
+                            .font(.subheadline.weight(.bold))
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.weight(.bold))
+                    }
+                    .foregroundStyle(.primary)
+                }
+                Spacer(minLength: 0)
+                Text("\(comments.count) messages")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+
+            Divider()
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        if displayedComments.isEmpty {
+                            VStack(spacing: 6) {
+                                Image(systemName: "bubble.left.and.bubble.right")
+                                    .font(.title3)
+                                    .foregroundStyle(.secondary)
+                                Text(canSend ? "Welcome to live chat! Say hi." : "No messages yet.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 24)
+                        } else {
+                            ForEach(displayedComments) { comment in
+                                chatRow(comment)
+                            }
+                        }
+                        Color.clear
+                            .frame(height: 1)
+                            .id(bottomAnchor)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .onAppear { scrollToLatest(proxy, animated: false) }
+                .onChange(of: comments.count) { _, _ in scrollToLatest(proxy, animated: true) }
+                .onChange(of: chatMode) { _, _ in scrollToLatest(proxy, animated: false) }
+                .onChange(of: composerFocused) { _, _ in scrollToLatest(proxy, animated: true) }
+            }
+
+            Divider()
+
+            if let statusMessage, !statusMessage.isEmpty, !canSend {
+                Text(statusMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+            } else {
+                HStack(spacing: 10) {
+                    TextField(composerPlaceholder, text: $draft, axis: .vertical)
+                        .lineLimit(1...3)
+                        .font(.subheadline)
+                        .focused($composerFocused)
+                        .submitLabel(.send)
+                        .onSubmit(send)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(Capsule(style: .continuous).fill(Color(.tertiarySystemFill)))
+                        .disabled(!canSend)
+                        .onChange(of: draft) { _, newValue in
+                            if newValue.count > maxCommentLength {
+                                draft = String(newValue.prefix(maxCommentLength))
+                            }
+                        }
+
+                    Button(action: send) {
+                        Image(systemName: "paperplane.fill")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(trimmedDraft.isEmpty ? Color.secondary : Color.accentColor)
+                            .frame(width: 36, height: 36)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(trimmedDraft.isEmpty || !canSend)
+                    .accessibilityLabel("Send message")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+        }
+        .onChange(of: composerFocused) { _, focused in
+            isComposerFocused = focused
+        }
+    }
+
+    private func chatRow(_ comment: LiveRoomCommentRecord) -> some View {
+        let isHost = isHostComment(comment)
+        return HStack(alignment: .top, spacing: 10) {
+            LiveChannelAvatar(name: comment.authorName, size: 24)
+            Text("\(Text(comment.authorName).fontWeight(.semibold).foregroundStyle(isHost ? Color.black : Color.secondary))  \(comment.text)")
+                .font(.footnote)
+                .foregroundStyle(Color.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            .modifier(LiveHostCommentHighlight(isHost: isHost))
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func send() {
+        let clean = trimmedDraft
+        guard canSend, !clean.isEmpty else { return }
+        onSend(clean)
+        draft = ""
+    }
+
+    private func scrollToLatest(_ proxy: ScrollViewProxy, animated: Bool) {
+        guard chatMode == .live else { return }
+        DispatchQueue.main.async {
+            if animated {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    proxy.scrollTo(bottomAnchor, anchor: .bottom)
+                }
+            } else {
+                proxy.scrollTo(bottomAnchor, anchor: .bottom)
+            }
+        }
+    }
+}
+
+private struct LiveHostCommentHighlight: ViewModifier {
+    let isHost: Bool
+
+    func body(content: Content) -> some View {
+        if isHost {
+            content
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.yellow.opacity(0.9))
+                )
+                .environment(\.colorScheme, .light)
+        } else {
+            content
         }
     }
 }
@@ -4857,7 +6063,7 @@ private struct LiveRoomToolsSheet: View {
                             Label(isSharingLive ? "Preparing Audience Link..." : "Invite Audience", systemImage: "square.and.arrow.up")
                         }
                         .disabled(isSharingLive)
-                    } else {
+                    } else if viewAccessMode.isOpenToFeedAudience {
                         ShareLink(item: shareURL, subject: Text("Join my live stream")) {
                             Label("Share Stream", systemImage: "square.and.arrow.up")
                         }
@@ -4994,7 +6200,13 @@ private struct LiveRoomToolsSheet: View {
                     }
                     .pickerStyle(.menu)
                     .onChange(of: selectedReplayVisibility) { _, newValue in
+                        guard newValue != replayVisibility else { return }
                         onSetReplayVisibility(newValue)
+                    }
+                    .onChange(of: replayVisibility) { _, confirmed in
+                        if selectedReplayVisibility != confirmed {
+                            selectedReplayVisibility = confirmed
+                        }
                     }
 
                     if canShareReplay {

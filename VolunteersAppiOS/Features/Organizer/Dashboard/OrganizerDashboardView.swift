@@ -15,6 +15,11 @@ struct OrganizerDashboardView: View {
         return formatter
     }()
 
+    /// The organizer shell is itself proof of hosting rights; don't hide Live if the snapshot load fails.
+    private var canOpenLiveStudio: Bool {
+        viewModel.snapshot.canGoLive || user.role == .organizer
+    }
+
     private var organizerDisplayName: String {
         let clean = viewModel.snapshot.organizerName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !clean.isEmpty { return clean }
@@ -83,6 +88,11 @@ struct OrganizerDashboardView: View {
         .sheet(isPresented: $showingLive) {
             NavigationStack {
                 LiveSessionsView(user: user)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close") { showingLive = false }
+                        }
+                    }
             }
         }
         .alert("Error", isPresented: Binding(
@@ -149,7 +159,7 @@ struct OrganizerDashboardView: View {
             }
             .padding(18)
 
-            if viewModel.snapshot.canGoLive {
+            if canOpenLiveStudio {
                 Label("Live Ready", systemImage: "dot.radiowaves.left.and.right")
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 10)
@@ -306,13 +316,13 @@ struct OrganizerDashboardView: View {
                 }
                 .buttonStyle(.plain)
 
-                if viewModel.snapshot.canGoLive {
+                if canOpenLiveStudio {
                     Button {
                         showingLive = true
                     } label: {
                         actionRow(
                             title: "Live Studio",
-                            subtitle: "Start, monitor, and share live sessions",
+                            subtitle: "Go live publicly or stream an event to its accepted guests",
                             icon: "video.fill",
                             tint: .pink
                         )

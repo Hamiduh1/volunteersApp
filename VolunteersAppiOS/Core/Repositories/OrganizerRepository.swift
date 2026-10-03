@@ -318,7 +318,7 @@ final class OrganizerRepository {
 
     func fetchDashboardSnapshot(uid: String) async throws -> OrganizerDashboardSnapshot {
         let organizerName = try await fetchUserDisplayName(uid: uid)
-        let canGoLive = try await fetchCanGoLive(uid: uid)
+        let canGoLive = await fetchCanGoLive(uid: uid)
         let events = try await fetchHostedEvents(uid: uid, limit: 200)
         let applications = try await fetchManagedApplications(uid: uid)
 
@@ -692,11 +692,21 @@ final class OrganizerRepository {
         return data.firstNonEmptyString(keys: ["name", "username", "email"]) ?? "Organizer"
     }
 
-    private func fetchCanGoLive(uid: String) async throws -> Bool {
-        let userSnap = try await db.collection(FirestoreCollection.users.rawValue).document(uid).getDocument()
+    /// Mirrors the rules' live host check: an organizers/{uid} profile or an organizer/owner/admin role field.
+    private func fetchCanGoLive(uid: String) async -> Bool {
+        if let organizerSnap = try? await db.collection("organizers").document(uid).getDocument(),
+           organizerSnap.exists {
+            return true
+        }
+        guard let userSnap = try? await db.collection(FirestoreCollection.users.rawValue).document(uid).getDocument() else {
+            return false
+        }
         let data = userSnap.data() ?? [:]
-        let role = (data.firstNonEmptyString(keys: ["role", "userRole"]) ?? "").lowercased()
-        return role == "organizer" || role == "owner" || role == "admin"
+        let liveRoles: Set<String> = ["organizer", "owner", "admin"]
+        return ["role", "userRole", "userType"].contains { key in
+            let value = (data[key] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return liveRoles.contains(value)
+        }
     }
 
     private func parseEvent(_ doc: QueryDocumentSnapshot) -> EventRecord? {
