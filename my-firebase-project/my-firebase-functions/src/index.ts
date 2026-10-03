@@ -2271,6 +2271,46 @@ const canUserWatchLiveSession = async (
   }
 };
 
+const isValidLiveShareTokenForSession = (
+  sessionId: string,
+  session: Record<string, unknown>,
+  hostId: string,
+  userId: string,
+  shareAccessToken?: string
+): boolean => {
+  const cleanToken = String(shareAccessToken || "").trim();
+  if (!cleanToken) return false;
+  // Event-only streams are gated on accepted-guest status, which an invite link must not bypass.
+  if (normalizeLiveViewAccessMode(session.viewAccessMode) === "accepted_event_volunteers") return false;
+  try {
+    const claims = verifyLiveShareAccessToken(cleanToken);
+    const sessionHostId = String(session.hostId || session.hostUid || "").trim();
+    return claims.sid === sessionId &&
+      claims.kind === "live" &&
+      claims.hostId === hostId &&
+      (!sessionHostId || claims.hostId === sessionHostId);
+  } catch (error) {
+    functions.logger.warn("Invalid live share token.", {sessionId, userId, error});
+    return false;
+  }
+};
+
+/**
+ * Firestore rules cannot verify signed share tokens, so a validated share-link viewer gets a
+ * server-written marker that the rules accept for session, chat, like and presence access.
+ */
+const grantLiveInvitedViewerAccess = async (sessionId: string, userId: string): Promise<void> => {
+  await db.collection("live_sessions")
+    .doc(sessionId)
+    .collection("invited_viewers")
+    .doc(userId)
+    .set({
+      userId,
+      via: "share_link",
+      grantedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, {merge: true});
+};
+
 const canUserWatchLiveSessionWithShareToken = async (
   sessionId: string,
   session: Record<string, unknown>,
@@ -2278,26 +2318,8 @@ const canUserWatchLiveSessionWithShareToken = async (
   hostId: string,
   shareAccessToken?: string
 ): Promise<boolean> => {
-  const cleanToken = String(shareAccessToken || "").trim();
-  if (cleanToken) {
-    try {
-      const claims = verifyLiveShareAccessToken(cleanToken);
-      const sessionHostId = String(session.hostId || session.hostUid || "").trim();
-      if (
-        claims.sid === sessionId &&
-        claims.kind === "live" &&
-        claims.hostId === hostId &&
-        (!sessionHostId || claims.hostId === sessionHostId)
-      ) {
-        return true;
-      }
-    } catch (error) {
-      functions.logger.warn("Invalid live share token during RTC auth.", {
-        sessionId,
-        userId,
-        error,
-      });
-    }
+  if (isValidLiveShareTokenForSession(sessionId, session, hostId, userId, shareAccessToken)) {
+    return true;
   }
   return canUserWatchLiveSession(sessionId, session, userId, hostId);
 };
@@ -2550,23 +2572,66 @@ const rewriteLiveReplayHlsManifest = (
     .join("\n");
 };
 
+/** Bearer replay links (anonymous web or share-link viewers) are only honoured while the host allows link access. */
+const isLiveReplayLinkShareable = (visibility: LiveReplayVisibility): boolean =>
+  visibility === "shared_link" || visibility === "public";
+
+const isUserBlockedFromLiveSession = async (sessionId: string, userId: string): Promise<boolean> => {
+  if (!sessionId || !userId) return false;
+  const snap = await db.collection("live_sessions").doc(sessionId).collection("blocked_users").doc(userId).get();
+  return snap.exists;
+};
+
+/**
+ * Re-authorizes every replay media request against the session's current state so narrowing
+ * replay visibility or blocking a viewer revokes previously issued replay tokens.
+ */
 const authorizeLiveReplayClaims = async (
   claims: LiveReplayAccessClaims,
   session: Record<string, unknown>,
   sessionId: string
 ): Promise<void> => {
   const hostId = String(session.hostId || session.hostUid || "").trim();
+  if (!hostId) {
+    throw new Error("You are not allowed to access this replay.");
+  }
+  if (claims.hostId && claims.hostId !== hostId) {
+    throw new Error("You are not allowed to access this replay.");
+  }
+  const visibility = normalizeLiveReplayVisibility(session.replayVisibility);
+
   if (claims.purpose !== "playback" || !claims.uid) {
+    if (!isLiveReplayLinkShareable(visibility)) {
+      throw new Error("The host has turned off link access to this replay.");
+    }
     return;
   }
 
   const requesterUid = String(claims.uid).trim();
-  const [hostBlockedViewer, viewerBlockedHost, canWatchReplay] = await Promise.all([
+  if (!requesterUid) {
+    throw new Error("You are not allowed to access this replay.");
+  }
+  if (requesterUid === hostId) {
+    return;
+  }
+
+  const [hostBlockedViewer, viewerBlockedHost, streamBlocked] = await Promise.all([
     userHasBlocked(hostId, requesterUid),
     userHasBlocked(requesterUid, hostId),
-    canUserWatchLiveReplay(sessionId, session, requesterUid, hostId),
+    isUserBlockedFromLiveSession(sessionId, requesterUid),
   ]);
-  if (!requesterUid || !hostId || hostBlockedViewer || viewerBlockedHost || !canWatchReplay) {
+  if (hostBlockedViewer || viewerBlockedHost || streamBlocked) {
+    throw new Error("You are not allowed to access this replay.");
+  }
+
+  if (claims.via === "share_link") {
+    if (!isLiveReplayLinkShareable(visibility)) {
+      throw new Error("The host has turned off link access to this replay.");
+    }
+    return;
+  }
+
+  if (!(await canUserWatchLiveReplay(sessionId, session, requesterUid, hostId))) {
     throw new Error("You are not allowed to access this replay.");
   }
 };
@@ -2624,6 +2689,7 @@ interface LiveReplayAccessClaims {
   uid?: string;
   hostId?: string;
   replayVisibility: LiveReplayVisibility;
+  via?: "share_link";
   version: number;
 }
 
@@ -2640,6 +2706,8 @@ const signLiveReplayAccessToken = (params: {
   requesterUid: string;
   hostId: string;
   replayVisibility: LiveReplayVisibility;
+  via?: "share_link";
+  ttlSecondsOverride?: number;
 }): {token: string; expiresAtMs: number} => {
   const secret = getLiveReplayAccessSecret();
   if (!secret) {
@@ -2649,7 +2717,7 @@ const signLiveReplayAccessToken = (params: {
     );
   }
 
-  const ttlSeconds = getLiveReplayAccessTtlSeconds(params.purpose);
+  const ttlSeconds = params.ttlSecondsOverride ?? getLiveReplayAccessTtlSeconds(params.purpose);
   const issuedAtSeconds = Math.floor(Date.now() / 1000);
   const expiresAtSeconds = issuedAtSeconds + ttlSeconds;
   const token = jwt.sign(
@@ -2659,6 +2727,7 @@ const signLiveReplayAccessToken = (params: {
       uid: params.purpose === "playback" ? params.requesterUid : undefined,
       hostId: params.hostId,
       replayVisibility: params.replayVisibility,
+      via: params.via,
       version: 1,
     } satisfies LiveReplayAccessClaims,
     secret,
@@ -2706,12 +2775,14 @@ const verifyLiveReplayAccessToken = (token: string): LiveReplayAccessClaims => {
 
   const uid = trimStringValue((verified as Record<string, unknown>).uid);
   const hostId = trimStringValue((verified as Record<string, unknown>).hostId);
+  const via = trimStringValue((verified as Record<string, unknown>).via) === "share_link" ? "share_link" : undefined;
   return {
     sid,
     purpose,
     uid,
     hostId,
     replayVisibility,
+    via,
     version,
   };
 };
@@ -2881,6 +2952,9 @@ export const createLiveReplayAccessLink = functions.runWith({enforceAppCheck: tr
       );
     }
 
+    const replayVisibility = normalizeLiveReplayVisibility(session.replayVisibility);
+    let via: "share_link" | undefined;
+
     if (purpose === "share") {
       if (authUid !== hostId) {
         throw new functions.https.HttpsError(
@@ -2888,14 +2962,21 @@ export const createLiveReplayAccessLink = functions.runWith({enforceAppCheck: tr
           "Only the broadcaster can create a replay share link."
         );
       }
+      if (!isLiveReplayLinkShareable(replayVisibility)) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          "Set replay visibility to \"Anyone with the link\" or \"Public\" before sharing a replay link."
+        );
+      }
     } else if (authUid !== hostId) {
-      const [hostBlockedViewer, viewerBlockedHost, canWatchReplay] = await Promise.all([
+      const [hostBlockedViewer, viewerBlockedHost, streamBlocked, canWatchReplay] = await Promise.all([
         userHasBlocked(hostId, authUid),
         userHasBlocked(authUid, hostId),
+        isUserBlockedFromLiveSession(sessionId, authUid),
         canUserWatchLiveReplay(sessionId, session, authUid, hostId),
       ]);
 
-      if (hostBlockedViewer || viewerBlockedHost) {
+      if (hostBlockedViewer || viewerBlockedHost || streamBlocked) {
         throw new functions.https.HttpsError(
           "permission-denied",
           "You are not allowed to access this replay."
@@ -2903,20 +2984,35 @@ export const createLiveReplayAccessLink = functions.runWith({enforceAppCheck: tr
       }
 
       if (!canWatchReplay) {
-        throw new functions.https.HttpsError(
-          "permission-denied",
-          "This replay is not available for your account."
-        );
+        const shareAccessToken = String(data?.shareAccessToken || data?.shareToken || "").trim();
+        let hasValidReplayShareToken = false;
+        if (shareAccessToken && isLiveReplayLinkShareable(replayVisibility)) {
+          try {
+            const claims = verifyLiveShareAccessToken(shareAccessToken);
+            hasValidReplayShareToken = claims.sid === sessionId &&
+              claims.kind === "replay" &&
+              claims.hostId === hostId;
+          } catch {
+            hasValidReplayShareToken = false;
+          }
+        }
+        if (!hasValidReplayShareToken) {
+          throw new functions.https.HttpsError(
+            "permission-denied",
+            "This replay is not available for your account."
+          );
+        }
+        via = "share_link";
       }
     }
 
-    const replayVisibility = normalizeLiveReplayVisibility(session.replayVisibility);
     const signed = signLiveReplayAccessToken({
       sessionId,
       purpose,
       requesterUid: authUid,
       hostId,
       replayVisibility,
+      via,
     });
 
     const playbackUrl = purpose === "playback" && primaryFile ?
@@ -2963,17 +3059,25 @@ export const createLiveShareAccessLink = functions.runWith({enforceAppCheck: tru
     const isActive = isLiveSessionCurrentlyActive(session.status);
     const archiveStatus = String(session.archiveStatus || "").trim().toUpperCase();
     const primaryFile = String(session.archivePrimaryFile || "").trim();
-    if (kind === "live" && !isActive && !(archiveStatus === "READY" && primaryFile)) {
+    if (kind === "live" && !isActive) {
       throw new functions.https.HttpsError(
         "failed-precondition",
-        "This live session is no longer active and its replay is not ready yet."
+        "This live session has ended. Share the replay link instead."
       );
     }
-    if (kind === "replay" && (archiveStatus !== "READY" || !primaryFile)) {
-      throw new functions.https.HttpsError(
-        "failed-precondition",
-        "Replay is not ready to share yet."
-      );
+    if (kind === "replay") {
+      if (archiveStatus !== "READY" || !primaryFile) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          "Replay is not ready to share yet."
+        );
+      }
+      if (!isLiveReplayLinkShareable(normalizeLiveReplayVisibility(session.replayVisibility))) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          "Set replay visibility to \"Anyone with the link\" or \"Public\" before sharing a replay link."
+        );
+      }
     }
 
     const signed = signLiveShareAccessToken({
@@ -3112,6 +3216,13 @@ export const liveReplayMedia = functions.runWith({
         error: "Replay storage is temporarily unavailable. Please try again shortly.",
         code: "REPLAY_STORAGE_UNAVAILABLE",
       });
+      return;
+    }
+    // Only the server-recorded primary file may demote the replay; the caller picks `file`,
+    // so any other missing path must not change session state.
+    const primaryObjectPath = sanitizeLiveArchiveObjectPath(String(session.archivePrimaryFile || ""));
+    if (!exists && objectPath !== primaryObjectPath) {
+      res.status(404).json({error: "Replay media file was not found."});
       return;
     }
     if (!exists) {
@@ -3258,12 +3369,25 @@ export const resolveLiveShareAccess = functions.https.onRequest(async (req, res)
     const appUrl = buildLiveAppDeepLink(sessionId, hostId, token);
     const isActive = isLiveSessionCurrentlyActive(session.status);
     const archiveStatus = String(session.archiveStatus || "").trim().toUpperCase();
-    const archivePlaybackUrl = await resolveLiveArchivePlaybackUrl(sessionId, session);
     const primaryFile = String(session.archivePrimaryFile || "").trim();
     const replayVisibility = normalizeLiveReplayVisibility(session.replayVisibility);
+    const replayReady = archiveStatus === "READY" && Boolean(primaryFile);
 
-    if (claims.kind === "replay" || (!isActive && archiveStatus === "READY" && (archivePlaybackUrl || primaryFile))) {
-      if (archiveStatus !== "READY" || !primaryFile) {
+    // A live invite never turns into replay access; replays need a replay-kind link and link-friendly visibility.
+    if (claims.kind === "replay") {
+      if (!isLiveReplayLinkShareable(replayVisibility)) {
+        res.status(403).json({
+          error: "The host has turned off link access to this replay.",
+          state: "restricted",
+          sessionId,
+          hostId,
+          title,
+          hostName,
+          appUrl,
+        });
+        return;
+      }
+      if (!replayReady) {
         res.status(410).json({
           error: "Replay is not available right now.",
           state: "processing",
@@ -3282,6 +3406,7 @@ export const resolveLiveShareAccess = functions.https.onRequest(async (req, res)
         requesterUid: hostId,
         hostId,
         replayVisibility,
+        ttlSecondsOverride: 4 * 60 * 60,
       });
 
       res.status(200).json({
@@ -3305,6 +3430,7 @@ export const resolveLiveShareAccess = functions.https.onRequest(async (req, res)
       res.status(410).json({
         error: "This live session has ended.",
         state: "ended",
+        replayAvailable: replayReady && replayVisibility === "public",
         sessionId,
         hostId,
         title,
@@ -3426,25 +3552,32 @@ export const getAgoraRtcToken = functions.runWith({enforceAppCheck: true})
 
       const isHost = Boolean(hostId && hostId === authUid);
       if (!isHost && hostId) {
-        const [streamBlockSnap, hostBlockedViewer, viewerBlockedHost, canWatch, canStage] = await Promise.all([
-          db.collection("live_sessions").doc(sessionId).collection("blocked_users").doc(authUid).get(),
-          userHasBlocked(hostId, authUid),
-          userHasBlocked(authUid, hostId),
-          canUserWatchLiveSessionWithShareToken(
-            sessionId,
-            session,
-            authUid,
-            hostId,
-            shareAccessToken
-          ),
-          canUserJoinLiveStage(sessionId, session, authUid, hostId),
-        ]);
+        const [streamBlockSnap, hostBlockedViewer, viewerBlockedHost, canWatchDirectly, invitedSnap, canStage] =
+          await Promise.all([
+            db.collection("live_sessions").doc(sessionId).collection("blocked_users").doc(authUid).get(),
+            userHasBlocked(hostId, authUid),
+            userHasBlocked(authUid, hostId),
+            canUserWatchLiveSessionWithShareToken(
+              sessionId,
+              session,
+              authUid,
+              hostId,
+              shareAccessToken
+            ),
+            db.collection("live_sessions").doc(sessionId).collection("invited_viewers").doc(authUid).get(),
+            canUserJoinLiveStage(sessionId, session, authUid, hostId),
+          ]);
+        // A viewer admitted by a share link keeps access for this broadcast even after the link expires.
+        const canWatch = canWatchDirectly || invitedSnap.exists;
         const stageMode = normalizeLiveStageAccessMode(session.stageAccessMode);
         if (streamBlockSnap.exists || hostBlockedViewer || viewerBlockedHost) {
           throw new functions.https.HttpsError("permission-denied", "You cannot join this live stream.");
         }
         if (!canWatch) {
           throw new functions.https.HttpsError("permission-denied", "You are not allowed to watch this live stream.");
+        }
+        if (isValidLiveShareTokenForSession(sessionId, session, hostId, authUid, shareAccessToken)) {
+          await grantLiveInvitedViewerAccess(sessionId, authUid);
         }
         if (wantsPublisherRole && !canStage) {
           const deniedMessage = stageMode === "host_only" ?
@@ -3534,14 +3667,7 @@ export const getAgoraRtcToken = functions.runWith({enforceAppCheck: true})
     // Calls use a stable UID derived from the authenticated Firebase user. This
     // prevents a participant from requesting an RTC token that impersonates a
     // different member of the same private call.
-    const stableAgoraUidForFirebaseUid = (uid: string): number => {
-      let hash = 0;
-      for (let index = 0; index < uid.length; index += 1) {
-        hash = (Math.imul(hash, 31) + uid.charCodeAt(index)) | 0;
-      }
-      if (hash === -2147483648) return 1;
-      return Math.max(Math.abs(hash), 1);
-    };
+    const stableAgoraUidForFirebaseUid = stableAgoraUidFromFirebaseUid;
 
     let agoraUid: number;
     if (callSnap?.exists) {
@@ -3554,8 +3680,9 @@ export const getAgoraRtcToken = functions.runWith({enforceAppCheck: true})
       }
       agoraUid = expectedAgoraUid;
     } else {
-      // Live sessions intentionally continue to accept their existing viewer UID flow.
-      agoraUid = requestedAgoraUid;
+      // Live tokens are bound to a server-derived uid; clients must join with the returned `uid`.
+      // A uid-0 (wildcard) token would let any viewer join as the host and kick them off.
+      agoraUid = stableAgoraUidForFirebaseUid(authUid);
     }
 
     const {appId, appCertificate, ttlSeconds} = getAgoraConfig();
@@ -3602,6 +3729,53 @@ export const getAgoraRtcToken = functions.runWith({enforceAppCheck: true})
       replayVisibility: liveSnap.exists ? normalizeLiveReplayVisibility(session.replayVisibility) : null,
       uid: agoraUid,
     };
+  });
+
+/** Called before the room attaches listeners so share-link viewers are not denied by Firestore rules. */
+export const grantLiveShareViewerAccess = functions.runWith({enforceAppCheck: true})
+  .https.onCall(async (data, context) => {
+    const authUid = context.auth?.uid;
+    if (!authUid) {
+      throw new functions.https.HttpsError("unauthenticated", "You must be logged in.");
+    }
+    const sessionId = String(data?.sessionId || "").trim();
+    const shareAccessToken = String(data?.shareAccessToken || data?.shareToken || "").trim();
+    if (!sessionId || !shareAccessToken) {
+      throw new functions.https.HttpsError("invalid-argument", "sessionId and shareAccessToken are required.");
+    }
+
+    const sessionSnap = await db.collection("live_sessions").doc(sessionId).get();
+    if (!sessionSnap.exists) {
+      throw new functions.https.HttpsError("not-found", "Live session not found.");
+    }
+    const session = (sessionSnap.data() || {}) as Record<string, unknown>;
+    const hostId = String(session.hostId || session.hostUid || "").trim();
+    const statusRaw = String(session.status || "").trim().toLowerCase();
+    const isLiveLike = statusRaw.includes("live") || statusRaw.includes("active") || statusRaw.includes("started");
+    if (!isLiveLike) {
+      return {granted: false, state: "ended"};
+    }
+    if (!hostId) {
+      throw new functions.https.HttpsError("failed-precondition", "This live session has no broadcaster.");
+    }
+    if (hostId === authUid) {
+      return {granted: true, state: "live"};
+    }
+
+    const [streamBlockSnap, hostBlockedViewer, viewerBlockedHost] = await Promise.all([
+      db.collection("live_sessions").doc(sessionId).collection("blocked_users").doc(authUid).get(),
+      userHasBlocked(hostId, authUid),
+      userHasBlocked(authUid, hostId),
+    ]);
+    if (streamBlockSnap.exists || hostBlockedViewer || viewerBlockedHost) {
+      throw new functions.https.HttpsError("permission-denied", "You cannot join this live stream.");
+    }
+    if (!isValidLiveShareTokenForSession(sessionId, session, hostId, authUid, shareAccessToken)) {
+      throw new functions.https.HttpsError("permission-denied", "This invite link is invalid or has expired.");
+    }
+
+    await grantLiveInvitedViewerAccess(sessionId, authUid);
+    return {granted: true, state: "live"};
   });
 
 export const seedLegalDocuments = functions.region("us-central1").https.onRequest(async (req, res) => {
@@ -4293,19 +4467,32 @@ const notifyFollowers = async (params: {
   referenceId: string;
   settingsField: FollowerNotificationSetting;
   extraData?: Record<string, string>;
+  /** Extra people to notify (e.g. accepted event guests), deduplicated against followers. */
+  additionalRecipientIds?: string[];
+  /** For audiences followers can't watch (invite/event-only), notify only the additional recipients. */
+  skipFollowers?: boolean;
 }): Promise<void> => {
   const {actorId, title, body, type, referenceId, settingsField, extraData} = params;
-  const followersSnap = await db.collection("users").doc(actorId).collection("followers").get();
-  if (followersSnap.empty) {
+  const recipientIds = new Set<string>();
+  if (!params.skipFollowers) {
+    const followersSnap = await db.collection("users").doc(actorId).collection("followers").get();
+    followersSnap.docs.forEach((doc) => recipientIds.add(doc.id));
+  }
+  (params.additionalRecipientIds || []).forEach((id) => {
+    const clean = String(id || "").trim();
+    if (clean) recipientIds.add(clean);
+  });
+  recipientIds.delete(actorId);
+  if (recipientIds.size === 0) {
     return;
   }
 
   const tokens: string[] = [];
-  const batch = db.batch();
+  let batch = db.batch();
+  let batchWrites = 0;
   const timestamp = admin.firestore.FieldValue.serverTimestamp();
 
-  for (const followerDoc of followersSnap.docs) {
-    const followerId = followerDoc.id;
+  for (const followerId of recipientIds) {
     const settingsDoc = await db.collection("users").doc(followerId)
       .collection("settings").doc("notifications").get();
     const settings = settingsDoc.data();
@@ -4333,9 +4520,17 @@ const notifyFollowers = async (params: {
       read: false,
       createdAt: timestamp,
     });
+    batchWrites += 1;
+    if (batchWrites >= 400) {
+      await batch.commit();
+      batch = db.batch();
+      batchWrites = 0;
+    }
   }
 
-  await batch.commit();
+  if (batchWrites > 0) {
+    await batch.commit();
+  }
 
   if (tokens.length > 0) {
     const data: Record<string, string> = {
@@ -4348,11 +4543,13 @@ const notifyFollowers = async (params: {
       data.sessionId = data.sessionId || referenceId;
       data.hostId = data.hostId || actorId;
     }
-    await admin.messaging().sendEachForMulticast({
-      tokens,
-      notification: {title, body},
-      data,
-    });
+    for (let start = 0; start < tokens.length; start += 500) {
+      await admin.messaging().sendEachForMulticast({
+        tokens: tokens.slice(start, start + 500),
+        notification: {title, body},
+        data,
+      });
+    }
   }
 };
 
@@ -5939,12 +6136,8 @@ export const processPurchaseRequest = functions.firestore
       const requestedFundingPreference = normalizeMarketplaceCheckoutFundingPreference(
         requestData.fundingPreference
       );
-      activeProcessor = requestedFundingPreference === "AFRIEX_MOBILE_MONEY" ?
-        "AFRIEX" :
-        "STRIPE";
-      activeProcessorMode = requestedFundingPreference === "AFRIEX_MOBILE_MONEY" ?
-        AFRIEX_COMMERCE_PROCESSOR_MODE :
-        STRIPE_CONNECT_DIRECT_CHARGE_MODE;
+      activeProcessor = "STRIPE";
+      activeProcessorMode = STRIPE_CONNECT_DIRECT_CHARGE_MODE;
       await snap.ref.set({
         status: "processing",
         fundingPreference: requestedFundingPreference,
@@ -6043,7 +6236,6 @@ export const processPurchaseRequest = functions.firestore
         recipientUserData: sellerData,
         flowName: "Marketplace purchase",
         requestedFundingPreference,
-        afriexPayoutPlan: sellerAfriexPayoutPlan,
       });
       if (settlementDecision.provider === "AFRIEX" && settlementDecision.executionMode === "LIVE") {
         activeProcessor = "AFRIEX";
@@ -6358,7 +6550,6 @@ export const processPurchaseRequest = functions.firestore
               destinationAccountId: connectedAccountId,
               stripeConnectedAccountId: chargeResult.connectedAccountId,
               platformFee,
-              afriexPayoutPlan: sellerAfriexPayoutPlan,
               extraContext: {
                 purchaseRequestId: requestId,
                 itemId: String(itemId || "").trim(),
@@ -6948,9 +7139,14 @@ const normalizeGarageSaleCheckoutFundingPreference = (
   value: unknown
 ): GarageSaleCheckoutFundingPreference => {
   const normalized = String(value || "").trim().toUpperCase();
-  // Older app versions had only the card flow; never infer mobile money without consent.
+  // Older app versions had only the card flow; never infer a different funding method.
   if (!normalized || normalized === "STRIPE_CARD") return "STRIPE_CARD";
-  if (normalized === "AFRIEX_MOBILE_MONEY") return "AFRIEX_MOBILE_MONEY";
+  if (normalized === "AFRIEX_MOBILE_MONEY") {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "Mobile money checkout is not available for seller or organizer payments right now. Use a card so the recipient is paid through Stripe Connect."
+    );
+  }
   throw new functions.https.HttpsError(
     "invalid-argument",
     "Select a supported garage sale payment method."
@@ -7009,12 +7205,8 @@ export const processGarageSalePayment = functions.firestore
       const requestedFundingPreference = normalizeGarageSaleCheckoutFundingPreference(
         paymentData.fundingPreference
       );
-      activeProcessor = requestedFundingPreference === "AFRIEX_MOBILE_MONEY" ?
-        "AFRIEX" :
-        "STRIPE";
-      activeProcessorMode = requestedFundingPreference === "AFRIEX_MOBILE_MONEY" ?
-        AFRIEX_COMMERCE_PROCESSOR_MODE :
-        STRIPE_CONNECT_DIRECT_CHARGE_MODE;
+      activeProcessor = "STRIPE";
+      activeProcessorMode = STRIPE_CONNECT_DIRECT_CHARGE_MODE;
       await snap.ref.set({
         status: "processing",
         fundingPreference: requestedFundingPreference,
@@ -7076,7 +7268,6 @@ export const processGarageSalePayment = functions.firestore
         recipientUserData: sellerData,
         flowName: "Garage sale checkout",
         requestedFundingPreference,
-        afriexPayoutPlan: sellerAfriexPayoutPlan,
       });
       if (settlementDecision.provider === "AFRIEX" && settlementDecision.executionMode === "LIVE") {
         activeProcessor = "AFRIEX";
@@ -7308,7 +7499,6 @@ export const processGarageSalePayment = functions.firestore
               destinationAccountId: connectedAccountId,
               stripeConnectedAccountId: chargeResult.connectedAccountId,
               platformFee,
-              afriexPayoutPlan: sellerAfriexPayoutPlan,
               extraContext: {
                 garageSalePaymentId: paymentId,
                 garageSaleId: String(garageSaleId || "").trim(),
@@ -7688,25 +7878,61 @@ export const onJokePostedNotifyFollowers = functions.firestore
     const liveSessionId = typeof joke.sourceLiveSessionId === "string"
       ? joke.sourceLiveSessionId.trim()
       : "";
-    const sourceHostId = typeof joke.sourceLiveHostId === "string"
-      ? joke.sourceLiveHostId.trim()
-      : actorId;
-    const isLiveSessionPost = mediaType === "LIVE_SESSION" && liveSessionId.length > 0;
+    const isLiveLinkedPost = mediaType === "LIVE_SESSION" || mediaType === "LIVE_REPLAY";
+
+    if (isLiveLinkedPost) {
+      // Never trust client-supplied live references: only the session's own host may announce it.
+      if (!liveSessionId) return undefined;
+      const sessionSnap = await db.collection("live_sessions").doc(liveSessionId).get();
+      const session = (sessionSnap.data() || {}) as Record<string, unknown>;
+      const sessionHostId = String(session.hostId || session.hostUid || "").trim();
+      if (!sessionSnap.exists || sessionHostId !== actorId) {
+        functions.logger.warn("Skipping follower push for a live post that does not belong to its author.", {
+          actorId,
+          liveSessionId,
+          jokeId: context.params.jokeId,
+        });
+        return undefined;
+      }
+
+      if (mediaType === "LIVE_SESSION") {
+        if (!isLiveSessionCurrentlyActive(session.status)) return undefined;
+        // Shares the go-live lock so followers get one "is live" push per broadcast.
+        if (!(await claimLiveFollowerNotification(liveSessionId))) return undefined;
+        await notifyFollowers({
+          actorId,
+          title: `${authorName} is live on MindLoom`,
+          body: preview,
+          type: "liveStream",
+          referenceId: liveSessionId,
+          settingsField: "liveStreams",
+          extraData: {
+            jokeId: context.params.jokeId,
+            hostId: actorId,
+            sessionId: liveSessionId,
+          },
+        });
+        return undefined;
+      }
+
+      await notifyFollowers({
+        actorId,
+        title: `${authorName} shared a live replay`,
+        body: preview,
+        type: "jokesPost",
+        referenceId: context.params.jokeId,
+        settingsField: "jokesPosts",
+      });
+      return undefined;
+    }
 
     await notifyFollowers({
       actorId,
-      title: isLiveSessionPost ? `${authorName} is live on MindLoom` : `${authorName} posted a new joke`,
-      body: isLiveSessionPost ? preview : preview,
-      type: isLiveSessionPost ? "liveStream" : "jokesPost",
-      referenceId: isLiveSessionPost ? liveSessionId : context.params.jokeId,
-      settingsField: isLiveSessionPost ? "liveStreams" : "jokesPosts",
-      extraData: isLiveSessionPost
-        ? {
-          jokeId: context.params.jokeId,
-          hostId: sourceHostId || actorId,
-          sessionId: liveSessionId,
-        }
-        : undefined,
+      title: `${authorName} posted a new joke`,
+      body: preview,
+      type: "jokesPost",
+      referenceId: context.params.jokeId,
+      settingsField: "jokesPosts",
     });
 
     return undefined;
@@ -8082,11 +8308,37 @@ const normalizeLiveArchiveFileList = (
   return [];
 };
 
-const pickPrimaryLiveArchiveFile = (files: AgoraRecordingFileInfo[]): AgoraRecordingFileInfo | undefined => {
+/**
+ * Server-assigned Agora uid for a Firebase user. RTC tokens are bound to it, so the host's
+ * recorded track can be identified in individual-mode recordings.
+ */
+const stableAgoraUidFromFirebaseUid = (uid: string): number => {
+  let hash = 0;
+  for (let index = 0; index < uid.length; index += 1) {
+    hash = (Math.imul(hash, 31) + uid.charCodeAt(index)) | 0;
+  }
+  if (hash === -2147483648) return 1;
+  return Math.max(Math.abs(hash), 1);
+};
+
+const pickPrimaryLiveArchiveFile = (
+  files: AgoraRecordingFileInfo[],
+  hostFirebaseUid?: string
+): AgoraRecordingFileInfo | undefined => {
   const isPreferredPlayableFile = (file: AgoraRecordingFileInfo): boolean => {
     const lowerName = file.fileName.toLowerCase();
     return lowerName.endsWith(".m3u8") || lowerName.endsWith(".mp4");
   };
+
+  // With stage guests, individual mode records one file per participant; the replay should be the host's.
+  const hostAgoraUid = hostFirebaseUid ? String(stableAgoraUidFromFirebaseUid(hostFirebaseUid)) : "";
+  const hostFile = hostAgoraUid ? files.find((file) =>
+    file.uid === hostAgoraUid &&
+    file.isPlayable !== false &&
+    (file.trackType === undefined || file.trackType === "audio_and_video") &&
+    isPreferredPlayableFile(file)
+  ) : undefined;
+  if (hostFile) return hostFile;
 
   return files.find((file) =>
     file.isPlayable === true &&
@@ -8531,13 +8783,40 @@ const deleteMindLoomPostsForLiveSession = async (
     .get();
   if (postsSnap.empty) return 0;
 
-  const writer = db.bulkWriter();
+  // recursiveDelete also removes each post's comments subcollection, which a plain delete would orphan.
   for (const post of postsSnap.docs) {
-    writer.delete(post.ref);
+    await db.recursiveDelete(post.ref);
   }
-  await writer.close();
   return postsSnap.size;
 };
+
+/** Keeps MindLoom replay cards in sync when the host changes who can watch the replay. */
+export const onLiveReplayVisibilityChangedSyncPosts = functions.firestore
+  .document("live_sessions/{sessionId}")
+  .onUpdate(async (change, context) => {
+    const before = (change.before.data() || {}) as Record<string, unknown>;
+    const after = (change.after.data() || {}) as Record<string, unknown>;
+    const beforeVisibility = normalizeLiveReplayVisibility(before.replayVisibility);
+    const afterVisibility = normalizeLiveReplayVisibility(after.replayVisibility);
+    if (beforeVisibility === afterVisibility) return undefined;
+
+    const hostId = String(after.hostId || after.hostUid || "").trim();
+    if (!hostId) return undefined;
+    const postsSnap = await db.collection("users")
+      .doc(hostId)
+      .collection("jokes")
+      .where("sourceLiveSessionId", "==", context.params.sessionId)
+      .limit(450)
+      .get();
+    if (postsSnap.empty) return undefined;
+
+    const batch = db.batch();
+    for (const post of postsSnap.docs) {
+      batch.set(post.ref, {sourceReplayVisibility: afterVisibility}, {merge: true});
+    }
+    await batch.commit();
+    return undefined;
+  });
 
 /**
  * Hosts delete only completed broadcasts. The server removes all private
@@ -8674,7 +8953,10 @@ const stopLiveArchiveRecording = async (
     const serverResponse = stopResponse.serverResponse || {};
     const uploadStatus = String(serverResponse.uploadingStatus || "").trim();
     const files = normalizeLiveArchiveFileList(serverResponse.fileList, objectPrefix);
-    const primaryFile = pickPrimaryLiveArchiveFile(files);
+    const primaryFile = pickPrimaryLiveArchiveFile(
+      files,
+      String(snapshotData.hostId || snapshotData.hostUid || "").trim() || undefined
+    );
     const archivePlaybackUrl = primaryFile ?
       buildLiveArchivePlaybackUrl(recordingConfig.playbackBaseUrl, primaryFile.fileName) :
       undefined;
@@ -8852,15 +9134,16 @@ const resolveLiveHostHeartbeatMs = async (
 
 /** Ends abandoned live sessions so discovery and host relaunch do not stay stuck on ghost streams. */
 export const reconcileStaleLiveSessions = functions.pubsub
-  .schedule("every 5 minutes")
+  .schedule("every 2 minutes")
   .onRun(async () => {
+    // Host heartbeat is every 25s; ~7 missed beats means the broadcaster is gone.
     const staleAfterMs = Math.max(
       120_000,
-      Number(process.env.LIVE_STALE_SESSION_AFTER_MS || 5 * 60 * 1000)
+      Number(process.env.LIVE_STALE_SESSION_AFTER_MS || 3 * 60 * 1000)
     );
     const startupGraceMs = Math.max(
       60_000,
-      Number(process.env.LIVE_STALE_SESSION_STARTUP_GRACE_MS || 3 * 60 * 1000)
+      Number(process.env.LIVE_STALE_SESSION_STARTUP_GRACE_MS || 2 * 60 * 1000)
     );
     const cutoffMs = Date.now() - staleAfterMs;
     const seenSessionIds = new Set<string>();
@@ -8920,6 +9203,25 @@ export const reconcileStaleLiveSessions = functions.pubsub
     return undefined;
   });
 
+/**
+ * Two triggers (this onWrite and the recovery onUpdate) observe the same go-live transition;
+ * a create-only lock guarantees followers get exactly one "is live now" push per session.
+ */
+const claimLiveFollowerNotification = async (sessionId: string): Promise<boolean> => {
+  try {
+    await db.collection("live_sessions")
+      .doc(sessionId)
+      .collection("server_archive")
+      .doc("follower_notification")
+      .create({claimedAt: admin.firestore.FieldValue.serverTimestamp()});
+    return true;
+  } catch (error) {
+    const code = (error as {code?: unknown})?.code;
+    if (code === 6 || code === "already-exists") return false;
+    throw error;
+  }
+};
+
 export const onLiveSessionStartedNotifyFollowers = functions.firestore
   .document("live_sessions/{sessionId}")
   .onWrite(async (change) => {
@@ -8933,10 +9235,21 @@ export const onLiveSessionStartedNotifyFollowers = functions.firestore
     const wasAlreadyLive = ["live", "active", "started"].includes(beforeStatus);
 
     if (!isAfterLive || wasAlreadyLive) return undefined;
-    if (after.notifyFollowers === false) return undefined;
 
     const actorId = typeof after.hostId === "string" ? after.hostId.trim() : "";
     if (!actorId) return undefined;
+
+    const session = after as Record<string, unknown>;
+    const viewAccessMode = normalizeLiveViewAccessMode(session.viewAccessMode);
+    const isOwnedEventStream = await sessionHostOwnsOrganizerEventSource(session, actorId);
+    const eventGuestIds = isOwnedEventStream ?
+      await fetchApprovedEventGuestIds(String(session.sourceId || "").trim()) :
+      [];
+    // Followers can only open public/followers streams; invite and event-only rooms would just deny them.
+    const followersCanWatch = viewAccessMode === "public" || viewAccessMode === "followers_only";
+    const notifyFollowersEnabled = after.notifyFollowers !== false && followersCanWatch;
+    if (!notifyFollowersEnabled && eventGuestIds.length === 0) return undefined;
+    if (!(await claimLiveFollowerNotification(change.after.id))) return undefined;
 
     const title = typeof after.title === "string" && after.title.trim().length > 0
       ? after.title.trim()
@@ -8947,15 +9260,29 @@ export const onLiveSessionStartedNotifyFollowers = functions.firestore
 
     await notifyFollowers({
       actorId,
-      title: `${hostName} is live now`,
+      title: isOwnedEventStream ? `${hostName} started the event live stream` : `${hostName} is live now`,
       body: title,
       type: "liveStream",
       referenceId: change.after.id,
       settingsField: "liveStreams",
+      additionalRecipientIds: eventGuestIds,
+      skipFollowers: !notifyFollowersEnabled,
     });
 
     return undefined;
   });
+
+/**
+ * Accepted guests of an organizer event. Watch access is checked at events/{id}/applications/{uid},
+ * so the document id is the guest uid that can actually open the stream.
+ */
+const fetchApprovedEventGuestIds = async (eventId: string): Promise<string[]> => {
+  if (!eventId) return [];
+  const snapshot = await db.collection("events").doc(eventId).collection("applications").limit(1000).get();
+  return snapshot.docs
+    .filter((doc) => APPROVED_EVENT_APPLICATION_STATUSES.has(String(doc.data()?.status || "").trim().toLowerCase()))
+    .map((doc) => doc.id);
+};
 
 
 // =============================================================================
@@ -11558,7 +11885,12 @@ const normalizeEventTicketFundingPreference = (
   const normalized = String(value || "").trim().toUpperCase();
   // Existing released clients used card checkout. New clients make this choice explicit.
   if (!normalized || normalized === "STRIPE_CARD") return "STRIPE_CARD";
-  if (normalized === "AFRIEX_MOBILE_MONEY") return "AFRIEX_MOBILE_MONEY";
+  if (normalized === "AFRIEX_MOBILE_MONEY") {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "Mobile money checkout is not available for seller or organizer payments right now. Use a card so the recipient is paid through Stripe Connect."
+    );
+  }
   throw new functions.https.HttpsError(
     "invalid-argument",
     "Select a supported event-ticket payment method."
@@ -11917,7 +12249,6 @@ export const applyForEvent = functions.runWith({enforceAppCheck: true})
         recipientUserData: organizerUserData,
         flowName: "Event ticket payout",
         requestedFundingPreference,
-        afriexPayoutPlan: organizerAfriexPayoutPlan,
       });
       if (settlementDecision.provider === "AFRIEX" && settlementDecision.executionMode === "LIVE") {
         const afriexRuntime = await resolveAfriexCommerceRuntime({
@@ -12181,7 +12512,6 @@ export const applyForEvent = functions.runWith({enforceAppCheck: true})
               fundingPaymentMethodId: chargeResult.fundingPaymentMethodDocId,
               stripeConnectedAccountId: chargeResult.connectedAccountId,
               platformFee: ownerFeeAmount,
-              afriexPayoutPlan: organizerAfriexPayoutPlan,
               extraContext: {
                 eventId,
                 eventTitle,
@@ -12252,11 +12582,6 @@ export const applyForEvent = functions.runWith({enforceAppCheck: true})
           stripeChargeId: chargeResult?.latestChargeId || null,
           stripeConnectedAccountId: chargeResult?.connectedAccountId || null,
           commercePayoutRequestId: commercePayoutRef?.id || null,
-          afriexPayoutProvider: organizerAfriexPayoutPlan ? "AFRIEX" : null,
-          afriexPreferredPayoutRoute: organizerAfriexPayoutPlan ?
-            (asNonEmptyString(organizerAfriexPayoutPlan.preferredRoute) || null) :
-            null,
-          afriexPayoutSelectionRequired: organizerAfriexPayoutPlan?.selectionRequired === true,
           appliedDate: timestamp,
           paymentProcessedAt: shouldChargeEventFee ? timestamp : null,
         });

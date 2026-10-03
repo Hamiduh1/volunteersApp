@@ -20,6 +20,56 @@ service cloud.firestore {
       ];
     }
 
+    // Live identity/stage helpers live at this scope because both live_sessions and the
+    // top-level join_requests collection use them; functions don't cross sibling match blocks.
+    function liveProfileName(uid) {
+      return uid is string
+        && exists(/databases/$(database)/documents/users/$(uid))
+        && get(/databases/$(database)/documents/users/$(uid)).data.name is string
+        ? get(/databases/$(database)/documents/users/$(uid)).data.name
+        : '';
+    }
+
+    function liveProfileUsername(uid) {
+      return uid is string
+        && exists(/databases/$(database)/documents/users/$(uid))
+        && get(/databases/$(database)/documents/users/$(uid)).data.username is string
+        ? get(/databases/$(database)/documents/users/$(uid)).data.username
+        : '';
+    }
+
+    function liveProfileEmail(uid) {
+      return uid is string
+        && exists(/databases/$(database)/documents/users/$(uid))
+        && get(/databases/$(database)/documents/users/$(uid)).data.email is string
+        ? get(/databases/$(database)/documents/users/$(uid)).data.email
+        : '';
+    }
+
+    function liveAuthEmail() {
+      return request.auth.token.email is string
+        ? request.auth.token.email
+        : '';
+    }
+
+    function liveIdentityMatches(uid, submittedName) {
+      return submittedName == liveProfileName(uid)
+        || submittedName == liveProfileUsername(uid)
+        || submittedName == liveProfileEmail(uid)
+        || submittedName == liveAuthEmail();
+    }
+
+    function liveSessionStageAccessMode(streamId) {
+      let session = get(/databases/$(database)/documents/live_sessions/$(streamId)).data;
+      let mode = session.stageAccessMode;
+      return mode is string ? mode : 'request_to_join';
+    }
+
+    function allowsLiveStageJoinRequest(streamId) {
+      let mode = liveSessionStageAccessMode(streamId);
+      return mode in ['request_to_join', 'approved_volunteers', 'open_to_accepted_volunteers'];
+    }
+
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
@@ -345,14 +395,6 @@ service cloud.firestore {
         .hasOnly(['status', 'lastUpdatedAt'])
         && isPendingJobApplicationStatus(resource.data.status)
         && isFinalEmployerDecision(request.resource.data.status);
-    }
-
-    function isCallSessionParticipant(data) {
-      return request.auth.uid == data.callerId ||
-        request.auth.uid == data.receiverId ||
-        (('participantIds' in data) &&
-          (data.participantIds is list) &&
-          (request.auth.uid in data.participantIds));
     }
 
     // Blind Date: status transitions must go through Cloud Functions (join / rejoin / accept / decline).
@@ -1412,19 +1454,53 @@ service cloud.firestore {
       }
 
       match /jokes/{jokeId} {
+        function isLiveLinkedJoke(data) {
+          return data.get('mediaType', '') in ['LIVE_SESSION', 'LIVE_REPLAY'] ||
+            data.get('sourceType', '') in ['LIVE_SESSION', 'LIVE_REPLAY'] ||
+            data.get('sourceLiveSessionId', '') != '';
+        }
+
+        // Live/replay posts must reference a broadcast the author actually hosts, so nobody can
+        // publish fake "Live now" cards (and follower pushes) for someone else's stream.
+        function isOwnLiveLinkedJoke(data) {
+          let sid = data.get('sourceLiveSessionId', '');
+          let sessionPath = /databases/$(database)/documents/live_sessions/$(sid);
+          return sid is string && sid.size() > 0 && sid.size() <= 128 &&
+            data.get('sourceLiveHostId', request.auth.uid) == request.auth.uid &&
+            exists(sessionPath) &&
+            get(sessionPath).data.hostId == request.auth.uid &&
+            (
+              data.get('sourceLiveShareUrl', null) == null ||
+              data.sourceLiveShareUrl == 'https://softsolutionstech.com/live?sessionId=' + sid + '&hostId=' + request.auth.uid
+            );
+        }
+
+        function isAllowedJokeLiveReference(data) {
+          return !isLiveLinkedJoke(data) || isOwnLiveLinkedJoke(data);
+        }
+
+        function isOwnLikeToggle() {
+          let before = resource.data.get('likes', []).toSet();
+          let after = request.resource.data.likes.toSet();
+          return after.difference(before).hasOnly([request.auth.uid]) &&
+            before.difference(after).hasOnly([request.auth.uid]);
+        }
+
         allow read: if isSignedIn();
         allow create: if isOwner(userId) &&
           request.resource.data.authorId == request.auth.uid &&
+          isAllowedJokeLiveReference(request.resource.data) &&
           (!('commentsCount' in request.resource.data) || request.resource.data.commentsCount == 0) &&
           (!('likes' in request.resource.data) ||
             (request.resource.data.likes is list && request.resource.data.likes.size() <= 500));
-        // Owner edits: keep authorId stable. Others may only toggle likes (commentsCount is server-maintained).
+        // Owner edits: keep authorId stable. Others may only add/remove their own like (commentsCount is server-maintained).
         allow update: if
           (
             isOwner(userId) &&
             request.resource.data.authorId == resource.data.authorId &&
             request.resource.data.authorId == request.auth.uid &&
-            !('commentsCount' in request.writeFields) &&
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['commentsCount']) &&
+            isAllowedJokeLiveReference(request.resource.data) &&
             (
               !('likes' in request.resource.data) ||
               (request.resource.data.likes is list && request.resource.data.likes.size() <= 500)
@@ -1433,19 +1509,23 @@ service cloud.firestore {
           (
             isSignedIn() &&
             !isOwner(userId) &&
-            request.writeFields.hasOnly(['likes']) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes']) &&
             request.resource.data.authorId == resource.data.authorId &&
             request.resource.data.likes is list &&
-            request.resource.data.likes.size() <= 500
+            request.resource.data.likes.size() <= 500 &&
+            isOwnLikeToggle()
           );
         allow delete: if isOwner(userId);
 
         match /comments/{commentId} {
           allow read: if isSignedIn();
-          allow create: if isSignedIn() && (
-            request.resource.data.authorId == request.auth.uid ||
-            request.resource.data.authorUid == request.auth.uid
-          );
+          // Every author field present must be the caller, so a comment cannot impersonate another user.
+          allow create: if isSignedIn() &&
+            ('authorId' in request.resource.data || 'authorUid' in request.resource.data) &&
+            request.resource.data.get('authorId', request.auth.uid) == request.auth.uid &&
+            request.resource.data.get('authorUid', request.auth.uid) == request.auth.uid &&
+            request.resource.data.get('text', '') is string &&
+            request.resource.data.get('text', '').size() <= 2000;
           allow update, delete: if false;
         }
       }
@@ -2018,8 +2098,7 @@ service cloud.firestore {
             'endedAt'
           ])
           && liveViewAccessModeNotWidenedOnUpdate()
-          && liveStageAccessModeNotWidenedOnUpdate()
-          && liveReplayVisibilityNotWidenedOnUpdate();
+          && liveStageAccessModeNotWidenedOnUpdate();
       }
 
       function validLiveShareFields(data, sessionId, hostUid) {
@@ -2055,43 +2134,6 @@ service cloud.firestore {
         );
       }
 
-      function liveProfileName(uid) {
-        return uid is string
-          && exists(/databases/$(database)/documents/users/$(uid))
-          && get(/databases/$(database)/documents/users/$(uid)).data.name is string
-          ? get(/databases/$(database)/documents/users/$(uid)).data.name
-          : '';
-      }
-
-      function liveProfileUsername(uid) {
-        return uid is string
-          && exists(/databases/$(database)/documents/users/$(uid))
-          && get(/databases/$(database)/documents/users/$(uid)).data.username is string
-          ? get(/databases/$(database)/documents/users/$(uid)).data.username
-          : '';
-      }
-
-      function liveProfileEmail(uid) {
-        return uid is string
-          && exists(/databases/$(database)/documents/users/$(uid))
-          && get(/databases/$(database)/documents/users/$(uid)).data.email is string
-          ? get(/databases/$(database)/documents/users/$(uid)).data.email
-          : '';
-      }
-
-      function liveAuthEmail() {
-        return request.auth.token.email is string
-          ? request.auth.token.email
-          : '';
-      }
-
-      function liveIdentityMatches(uid, submittedName) {
-        return submittedName == liveProfileName(uid)
-          || submittedName == liveProfileUsername(uid)
-          || submittedName == liveProfileEmail(uid)
-          || submittedName == liveAuthEmail();
-      }
-
       function liveSessionViewAccessMode(sessionId) {
         let mode = get(/databases/$(database)/documents/live_sessions/$(sessionId)).data.viewAccessMode;
         return mode is string ? mode : 'public';
@@ -2117,17 +2159,6 @@ service cloud.firestore {
             get(/databases/$(database)/documents/events/$(sourceId)).data.organizerId == hostId ||
             get(/databases/$(database)/documents/events/$(sourceId)).data.organizerUid == hostId
           );
-      }
-
-      function liveSessionStageAccessMode(streamId) {
-        let session = get(/databases/$(database)/documents/live_sessions/$(streamId)).data;
-        let mode = session.stageAccessMode;
-        return mode is string ? mode : 'request_to_join';
-      }
-
-      function allowsLiveStageJoinRequest(streamId) {
-        let mode = liveSessionStageAccessMode(streamId);
-        return mode in ['request_to_join', 'approved_volunteers', 'open_to_accepted_volunteers'];
       }
 
       function liveJoinRequestDocId(sessionId, uid) {
@@ -2159,6 +2190,7 @@ service cloud.firestore {
             !hasUserBlocked(uid, liveSessionHostId(sessionId)) &&
             !isLiveViewerBlocked(sessionId, uid) &&
             (
+              isLiveInvitedViewer(sessionId, uid) ||
               liveSessionViewAccessMode(sessionId) == 'public' ||
               (liveSessionViewAccessMode(sessionId) == 'followers_only' &&
                 exists(/databases/$(database)/documents/users/$(liveSessionHostId(sessionId))/followers/$(uid))) ||
@@ -2200,13 +2232,6 @@ service cloud.firestore {
           : 0;
       }
 
-      function liveReplayVisibilityOpennessRank(mode) {
-        return mode == 'public' ? 3
-          : mode == 'followers_only' ? 2
-          : mode == 'shared_link' ? 1
-          : 0;
-      }
-
       function isEndingLiveSessionUpdate() {
         return !isEndedLiveStatus(resource.data.status)
           && isEndedLiveStatus(request.resource.data.status);
@@ -2226,14 +2251,6 @@ service cloud.firestore {
           || isEndingLiveSessionUpdate()
           || liveStageAccessOpennessRank(request.resource.data.stageAccessMode)
             <= liveStageAccessOpennessRank(liveSessionStageAccessModeFromData(resource.data));
-      }
-
-      function liveReplayVisibilityNotWidenedOnUpdate() {
-        return !('replayVisibility' in request.resource.data)
-          || request.resource.data.replayVisibility == resource.data.replayVisibility
-          || isEndingLiveSessionUpdate()
-          || liveReplayVisibilityOpennessRank(request.resource.data.replayVisibility)
-            <= liveReplayVisibilityOpennessRank(liveSessionReplayVisibilityFromData(resource.data));
       }
 
       // List queries cannot enforce block checks (not expressible in query constraints).
@@ -2305,6 +2322,12 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/live_sessions/$(sessionId)/blocked_users/$(uid));
       }
 
+      // Written only by Cloud Functions after validating a signed share-link token.
+      function isLiveInvitedViewer(sessionId, uid) {
+        return uid is string
+          && exists(/databases/$(database)/documents/live_sessions/$(sessionId)/invited_viewers/$(uid));
+      }
+
       allow get: if isSignedIn() && canReadLiveSessionDocument(sessionId, request.auth.uid);
       allow list: if isSignedIn() && canDiscoverLiveSession(resource.data, request.auth.uid);
       allow create: if isSignedIn() && validLiveSessionCreate();
@@ -2312,7 +2335,7 @@ service cloud.firestore {
       allow delete: if false;
 
       match /likes/{userId} {
-        allow get, list: if isSignedIn() && canReadLiveInteraction(sessionId, request.auth.uid);
+        allow get, list: if isSignedIn() && canReadLiveSessionDocument(sessionId, request.auth.uid);
         allow create, update: if isSignedIn()
           && request.auth.uid == userId
           && request.resource.data.keys().hasOnly(['userId', 'createdAt'])
@@ -2323,8 +2346,9 @@ service cloud.firestore {
         allow delete: if isSignedIn() && request.auth.uid == userId;
       }
 
+      // Once a session ends, chat history follows replay visibility instead of the live audience.
       match /comments/{commentId} {
-        allow get, list: if isSignedIn() && canReadLiveInteraction(sessionId, request.auth.uid);
+        allow get, list: if isSignedIn() && canReadLiveSessionDocument(sessionId, request.auth.uid);
         allow create: if isSignedIn()
           && request.resource.data.keys().hasOnly(['authorId', 'authorName', 'text', 'createdAt'])
           && request.resource.data.authorId == request.auth.uid
@@ -2343,7 +2367,7 @@ service cloud.firestore {
       }
 
       match /viewers/{viewerId} {
-        allow get, list: if isSignedIn() && canReadLiveInteraction(sessionId, request.auth.uid);
+        allow get, list: if isSignedIn() && canReadLiveSessionDocument(sessionId, request.auth.uid);
         allow create, update: if isSignedIn()
           && request.auth.uid == viewerId
           && request.resource.data.keys().hasOnly(['userId', 'displayName', 'role', 'isVisibleToAudience', 'joinedAt', 'lastSeenAt'])
@@ -2375,6 +2399,15 @@ service cloud.firestore {
           && request.resource.data.displayName.size() <= 120;
         allow delete: if isSignedIn()
           && liveSessionHostId(sessionId) == request.auth.uid;
+      }
+
+      match /invited_viewers/{viewerUid} {
+        allow get: if isSignedIn() && (
+          viewerUid == request.auth.uid ||
+          liveSessionHostId(sessionId) == request.auth.uid
+        );
+        allow list: if isSignedIn() && liveSessionHostId(sessionId) == request.auth.uid;
+        allow write: if false;
       }
 
       // Server-only replay object URL (written by Cloud Functions Admin SDK).

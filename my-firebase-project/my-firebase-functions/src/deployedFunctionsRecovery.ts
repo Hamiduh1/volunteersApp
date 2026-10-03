@@ -2889,6 +2889,16 @@ export const onMindLoomPostDeletedCleanupMedia = functions.firestore
   .onDelete(async (snap, context) => {
     const storagePath = extractStoragePathFromDownloadUrl(snap.data()?.mediaUrl);
     if (!storagePath) return undefined;
+    // mediaUrl is client-written; only delete objects stored under the post owner's folder
+    // (`joke_*/{ownerUid}/...`) so a user cannot point a post at someone else's file and delete it.
+    const ownerUid = String(context.params.userId || "");
+    if (!ownerUid || storagePath.split("/")[1] !== ownerUid) {
+      functions.logger.warn("Skipping MindLoom media cleanup for a path outside the owner's folder", {
+        postPath: `users/${ownerUid}/jokes/${context.params.jokeId}`,
+        storagePath,
+      });
+      return undefined;
+    }
 
     try {
       await admin.storage().bucket().file(storagePath).delete();
@@ -2942,6 +2952,19 @@ const notifyLiveSessionFollowersIfNeeded = async (
 
   const actorId = String(session.hostId || session.hostUid || "").trim();
   if (!actorId) return undefined;
+
+  // Shares the create-only lock with index.ts onLiveSessionStartedNotifyFollowers.
+  try {
+    await db.collection("live_sessions")
+      .doc(sessionId)
+      .collection("server_archive")
+      .doc("follower_notification")
+      .create({claimedAt: admin.firestore.FieldValue.serverTimestamp()});
+  } catch (error) {
+    const code = (error as {code?: unknown})?.code;
+    if (code === 6 || code === "already-exists") return undefined;
+    throw error;
+  }
 
   const title = session.title || "Live now";
   const hostName = session.hostName || "Someone";

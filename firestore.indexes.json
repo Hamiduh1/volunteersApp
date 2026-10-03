@@ -83,6 +83,14 @@
       ]
     },
     {
+      "collectionGroup": "live_sessions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "updatedAt", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "join_requests",
       "queryScope": "COLLECTION",
       "fields": [
