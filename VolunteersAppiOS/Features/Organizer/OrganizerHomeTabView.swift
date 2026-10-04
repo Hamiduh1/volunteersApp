@@ -159,6 +159,7 @@ struct OrganizerHomeTabView: View {
                 showDrawer = false
             }
         }
+        .environment(\.liveDeepLinksRoutedByShell, true)
     }
 
     @ViewBuilder
@@ -229,6 +230,7 @@ struct OrganizerHomeTabView: View {
                 path.append(.dateHub)
             }
         case .liveSession:
+            guard !LiveRoomActivity.isHostBroadcasting else { return }
             showDrawer = false
             if path.last != .live {
                 path.append(.live)

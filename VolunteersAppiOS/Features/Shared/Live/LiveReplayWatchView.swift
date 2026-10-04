@@ -64,6 +64,9 @@ final class LiveReplayPlayerModel: ObservableObject {
         timeObserver = nil
         cancellables.removeAll()
         player.replaceCurrentItem(with: nil)
+        // start() is guarded on refreshURL, so it must be cleared or a reappearing screen stays blank.
+        refreshURL = nil
+        didAutoRefresh = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
@@ -100,6 +103,8 @@ final class LiveReplayPlayerModel: ObservableObject {
                 switch status {
                 case .readyToPlay:
                     self.state = .ready
+                    // Each successful load earns another silent re-mint for the next expiry.
+                    self.didAutoRefresh = false
                     if seconds > 0 { self.seek(to: seconds) }
                     self.player.play()
                 case .failed:

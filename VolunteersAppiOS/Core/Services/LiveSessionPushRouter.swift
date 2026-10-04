@@ -76,7 +76,8 @@ final class LiveSessionPushRouter: ObservableObject {
 
         let authorId = (flat["actorid"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let postId = (flat["referenceid"] ?? flat["jokeid"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !authorId.isEmpty, !postId.isEmpty else { return }
+        guard DeepLinkManager.isValidDocumentId(authorId),
+              DeepLinkManager.isValidDocumentId(postId) else { return }
 
         guard let post = try? await communityRepository.fetchMindLoomPost(authorId: authorId, postId: postId),
               let sessionId = post.liveSessionPostId,
@@ -101,7 +102,8 @@ final class LiveSessionPushRouter: ObservableObject {
         for candidate in candidates {
             let trimmed = (candidate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
-                return trimmed
+                // Push payloads are untrusted; a malformed id would otherwise reach Firestore paths.
+                return DeepLinkManager.isValidDocumentId(trimmed) ? trimmed : nil
             }
         }
         return nil

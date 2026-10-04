@@ -508,6 +508,9 @@ final class LiveSessionsViewModel: ObservableObject {
     }
 
     func startLiveSession(user: AppSessionUser) async {
+        // The repository's "already live" check races between two in-flight starts, so a
+        // double tap must be rejected here before either call reaches Firestore.
+        guard !isHostOperationInProgress else { return }
         guard canHostLive(user: user) else {
             errorMessage = "This account cannot host live sessions yet."
             return

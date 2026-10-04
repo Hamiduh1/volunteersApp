@@ -159,6 +159,7 @@ struct VolunteerHomeTabView: View {
                 }
             }
         }
+        .environment(\.liveDeepLinksRoutedByShell, true)
     }
 
     private func isRestrictedRoute(_ route: VolunteerDrawerRoute) -> Bool {
@@ -291,6 +292,9 @@ struct VolunteerHomeTabView: View {
                 path.append(.dateHub)
             }
         case .liveSession:
+            // Switching tabs would tear down the room presenting the host's broadcast;
+            // the LiveSessionsView under that room claims the request and declines it.
+            guard !LiveRoomActivity.isHostBroadcasting else { return }
             showDrawer = false
             selectedTab = .live
             path.removeAll()

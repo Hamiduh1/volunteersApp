@@ -480,7 +480,13 @@ final class LiveRepository {
     }
 
     func fetchLiveIdentityDisplayName(for user: AppSessionUser) async -> String {
-        if let resolved = try? await fetchUserIdentity(for: user) {
+        // Rules reject placeholder names when the profile has a real one, so retry before falling back.
+        var resolvedIdentity = try? await fetchUserIdentity(for: user)
+        if resolvedIdentity == nil {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            resolvedIdentity = try? await fetchUserIdentity(for: user)
+        }
+        if let resolved = resolvedIdentity {
             let displayName = resolved.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
             if !displayName.isEmpty {
                 return displayName

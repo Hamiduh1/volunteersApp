@@ -48,6 +48,7 @@ struct MindLoomFeedView: View {
     let user: AppSessionUser
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var deepLinkManager: DeepLinkManager
+    @Environment(\.liveDeepLinksRoutedByShell) private var liveDeepLinksRoutedByShell
     @StateObject private var viewModel = MindLoomFeedViewModel()
     @AppStorage("mindloom.feed.scope") private var storedFeedScopeRawValue = MindLoomFeedScope.forYou.rawValue
     @State private var showComposer = false
@@ -278,10 +279,12 @@ struct MindLoomFeedView: View {
             hostId: hostId.isEmpty ? nil : hostId,
             accessToken: nil
         )
+        guard !liveDeepLinksRoutedByShell else { return }
         showLiveDestination = true
     }
 
     private func handlePendingLiveDeepLinkIfNeeded() {
+        guard !liveDeepLinksRoutedByShell else { return }
         guard let request = deepLinkManager.pendingRequest else { return }
         guard case .liveSession = request.destination else { return }
         showLiveDestination = true

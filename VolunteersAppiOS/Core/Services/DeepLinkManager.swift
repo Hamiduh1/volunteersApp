@@ -30,6 +30,14 @@ struct AppDeepLinkRequest: Equatable, Identifiable {
 @MainActor
 final class DeepLinkManager: ObservableObject {
     @Published private(set) var pendingRequest: AppDeepLinkRequest?
+    private var claimedRequestIds = Set<UUID>()
+
+    /// Several live screens can observe the same request; only the first caller wins, and it
+    /// must claim before any `await` so a second screen can't start a duplicate open.
+    func claim(requestId: UUID) -> Bool {
+        guard pendingRequest?.id == requestId else { return false }
+        return claimedRequestIds.insert(requestId).inserted
+    }
 
     func handle(url: URL) {
         guard let destination = parse(url: url) else { return }
@@ -49,8 +57,20 @@ final class DeepLinkManager: ObservableObject {
     }
 
     func consume(requestId: UUID) {
+        claimedRequestIds.remove(requestId)
         guard pendingRequest?.id == requestId else { return }
         pendingRequest = nil
+    }
+
+    /// IDs from URLs and pushes flow into Firestore document paths, where `/` or other
+    /// path characters raise an Objective-C exception that Swift `try` cannot catch.
+    nonisolated static func isValidDocumentId(_ raw: String?) -> Bool {
+        guard let raw, (1...128).contains(raw.count) else { return false }
+        return raw.unicodeScalars.allSatisfy { scalar in
+            (scalar.isASCII && CharacterSet.alphanumerics.contains(scalar))
+                || scalar == "_"
+                || scalar == "-"
+        }
     }
 
     func openLiveSession(
@@ -59,13 +79,14 @@ final class DeepLinkManager: ObservableObject {
         accessToken: String? = nil
     ) {
         let cleanSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanSessionId.isEmpty else { return }
+        guard Self.isValidDocumentId(cleanSessionId) else { return }
 
         var components = URLComponents()
         components.scheme = "volunteersapp"
         components.host = "live"
         var queryItems = [URLQueryItem(name: "sessionId", value: cleanSessionId)]
-        let cleanHostId = (hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawHostId = (hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanHostId = Self.isValidDocumentId(rawHostId) ? rawHostId : ""
         if !cleanHostId.isEmpty {
             queryItems.append(URLQueryItem(name: "hostId", value: cleanHostId))
         }
@@ -101,10 +122,13 @@ final class DeepLinkManager: ObservableObject {
             return path
         }()
         let ref = components.queryItems?.first(where: { $0.name.lowercased() == "ref" })?.value
-        let liveSessionId = components.queryItems?.first(where: { $0.name.lowercased() == "sessionid" })?.value?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let liveHostId = components.queryItems?.first(where: { $0.name.lowercased() == "hostid" })?.value?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        func validDocumentIdQueryValue(named name: String) -> String? {
+            let value = components.queryItems?.first(where: { $0.name.lowercased() == name })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return Self.isValidDocumentId(value) ? value : nil
+        }
+        let liveSessionId = validDocumentIdQueryValue(named: "sessionid")
+        let liveHostId = validDocumentIdQueryValue(named: "hostid")
         let liveAccessToken = components.queryItems?.first(where: { item in
             let key = item.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return key == "token" || key == "accesstoken" || key == "sharetoken"

@@ -180,6 +180,47 @@ private func resolvedMindLoomSessionId(
     return ""
 }
 
+/// App-wide view of live rooms on screen. The Agora engine is a process-wide singleton, so
+/// presenting or tearing down one room affects any other room already open.
+@MainActor
+enum LiveRoomActivity {
+    private(set) static var openRoomCount = 0
+    private(set) static var hostedBroadcastSessionId: String?
+
+    static var isRoomOpen: Bool { openRoomCount > 0 }
+    static var isHostBroadcasting: Bool { hostedBroadcastSessionId != nil }
+
+    static func roomDidAppear() {
+        openRoomCount += 1
+    }
+
+    static func roomDidDisappear() {
+        openRoomCount = max(0, openRoomCount - 1)
+    }
+
+    static func hostBroadcastDidStart(sessionId: String) {
+        hostedBroadcastSessionId = sessionId
+    }
+
+    static func hostBroadcastDidStop(sessionId: String) {
+        guard hostedBroadcastSessionId == sessionId else { return }
+        hostedBroadcastSessionId = nil
+    }
+}
+
+private struct LiveDeepLinksRoutedByShellKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Set by home shells that already navigate to Live for pending live deep links, so nested
+    /// screens don't push a second `LiveSessionsView` for the same request.
+    var liveDeepLinksRoutedByShell: Bool {
+        get { self[LiveDeepLinksRoutedByShellKey.self] }
+        set { self[LiveDeepLinksRoutedByShellKey.self] = newValue }
+    }
+}
+
 struct LiveSessionsView: View {
     let user: AppSessionUser
     /// Preselects an organizer event so the studio opens ready to stream to its accepted guests.
@@ -188,7 +229,6 @@ struct LiveSessionsView: View {
     @StateObject private var viewModel = LiveSessionsViewModel()
     @State private var activeRoom: LiveRoomRoute?
     @State private var activeReplay: LiveArchivePlaybackRoute?
-    @State private var pendingLiveDeepLinkRequestId: UUID?
     @State private var shareItems: [Any] = []
     @State private var showShareSheet = false
     @State private var sharingLiveSessionKey: String?
@@ -352,6 +392,7 @@ struct LiveSessionsView: View {
                 onCancel: { showBroadcastPrecheck = false },
                 onReady: {
                     showBroadcastPrecheck = false
+                    guard !viewModel.isHostOperationInProgress else { return }
                     Task {
                         await viewModel.startLiveSession(user: user)
                         guard viewModel.errorMessage == nil,
@@ -1372,8 +1413,7 @@ struct LiveSessionsView: View {
     private func handlePendingDeepLinkIfNeeded() {
         guard let request = deepLinkManager.pendingRequest else { return }
         guard case let .liveSession(sessionId, hostId, accessToken) = request.destination else { return }
-        guard pendingLiveDeepLinkRequestId != request.id else { return }
-        pendingLiveDeepLinkRequestId = request.id
+        guard deepLinkManager.claim(requestId: request.id) else { return }
         Task {
             await openLiveSessionFromDeepLink(
                 sessionId: sessionId,
@@ -1384,6 +1424,44 @@ struct LiveSessionsView: View {
         }
     }
 
+    /// Swapping rooms tears down the shared Agora engine, which would drop a host's broadcast.
+    @MainActor
+    private func canReplacePresentedRoom(with sessionId: String) -> Bool {
+        if let hostedSessionId = LiveRoomActivity.hostedBroadcastSessionId {
+            if hostedSessionId != sessionId {
+                viewModel.statusMessage = "End your broadcast before opening another stream."
+            }
+            return false
+        }
+        if LiveRoomActivity.isRoomOpen && activeRoom == nil {
+            viewModel.statusMessage = "Close the current stream before opening another."
+            return false
+        }
+        return true
+    }
+
+    @MainActor
+    private func dismissPresentedRoomIfNeeded(for sessionId: String, presentingReplay: Bool = false) async -> Bool {
+        guard canReplacePresentedRoom(with: sessionId) else { return false }
+        var didDismiss = false
+        if let current = activeRoom {
+            if !presentingReplay && resolvedMindLoomSessionId(session: current.session) == sessionId {
+                return false
+            }
+            activeRoom = nil
+            didDismiss = true
+        }
+        if activeReplay != nil {
+            activeReplay = nil
+            didDismiss = true
+        }
+        if didDismiss {
+            // Let the old room's onDisappear leave the channel before the new room joins.
+            try? await Task.sleep(nanoseconds: 700_000_000)
+        }
+        return true
+    }
+
     @MainActor
     private func openLiveSessionFromDeepLink(
         sessionId: String,
@@ -1392,12 +1470,16 @@ struct LiveSessionsView: View {
         requestId: UUID
     ) async {
         func finish() {
-            pendingLiveDeepLinkRequestId = nil
             deepLinkManager.consume(requestId: requestId)
         }
 
         let cleanSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanSessionId.isEmpty else {
+            finish()
+            return
+        }
+
+        guard canReplacePresentedRoom(with: cleanSessionId) else {
             finish()
             return
         }
@@ -1473,6 +1555,10 @@ struct LiveSessionsView: View {
                 finish()
                 return
             }
+            guard await dismissPresentedRoomIfNeeded(for: cleanSessionId) else {
+                finish()
+                return
+            }
             activeRoom = LiveRoomRoute(
                 id: liveRoomRouteId(for: resolvedSession),
                 session: resolvedSession,
@@ -1485,6 +1571,10 @@ struct LiveSessionsView: View {
         let canOpenReplay = hasReplayLink
             || (liveReplayIsReady(for: resolvedSession) && viewModel.canViewReplay(resolvedSession))
         if canOpenReplay {
+            guard await dismissPresentedRoomIfNeeded(for: cleanSessionId, presentingReplay: true) else {
+                finish()
+                return
+            }
             do {
                 activeReplay = try await replayPlaybackRoute(
                     for: resolvedSession,
@@ -1657,6 +1747,7 @@ private struct MindLoomLiveRoomView: View {
     @State private var isChatComposerFocused = false
     @State private var showFullScreenChat = true
     @State private var pendingReplayVisibilityPrompt: LiveReplayVisibilityPrompt?
+    @State private var isRegisteredAsOpenRoom = false
 
     private let liveRepository = LiveRepository()
     private let communityRepository = CommunityRepository()
@@ -1715,6 +1806,10 @@ private struct MindLoomLiveRoomView: View {
         .navigationBarBackButtonHidden(true)
         .preferredColorScheme(.dark)
         .onAppear {
+            if !isRegisteredAsOpenRoom {
+                isRegisteredAsOpenRoom = true
+                LiveRoomActivity.roomDidAppear()
+            }
             UIApplication.shared.isIdleTimerDisabled = true
             agoraViewModel.configure(
                 session: session,
@@ -1757,6 +1852,11 @@ private struct MindLoomLiveRoomView: View {
             guard isBlocked else { return }
             agoraViewModel.leaveChannel()
         }
+        .onChange(of: liveRoomViewModel.currentUserJoinRequest?.status) { oldStatus, newStatus in
+            // The host revoked stage access; drop to audience instead of publishing until the token expires.
+            guard oldStatus == .accepted, newStatus != .accepted else { return }
+            agoraViewModel.leaveStage()
+        }
         .task {
             await loadHostFollowState()
         }
@@ -1779,6 +1879,10 @@ private struct MindLoomLiveRoomView: View {
             liveRoomViewModel.disconnect()
             agoraViewModel.leaveChannel()
             didAttemptAutoJoinRoom = false
+            if isRegisteredAsOpenRoom {
+                isRegisteredAsOpenRoom = false
+                LiveRoomActivity.roomDidDisappear()
+            }
         }
         .sheet(isPresented: $showComments) {
             NavigationStack {
@@ -3926,12 +4030,18 @@ private final class LiveAgoraRoomViewModel: NSObject, ObservableObject {
         if isJoined {
             leaveChannel()
         } else {
+            reconnectAttempts = 0
             await joinChannel(requestedRole: isCurrentUserHost ? .publisher : .viewer)
         }
     }
 
     func leaveChannel() {
         suppressReconnect = true
+        if isCurrentUserHost, let currentSession {
+            LiveRoomActivity.hostBroadcastDidStop(
+                sessionId: resolvedMindLoomSessionId(session: currentSession, overrideSessionId: currentSession.id)
+            )
+        }
 #if canImport(AgoraRtcKit)
         if let engine = engine {
             engine.muteLocalAudioStream(true)
@@ -3965,6 +4075,7 @@ private final class LiveAgoraRoomViewModel: NSObject, ObservableObject {
             leaveChannel()
         }
         micEnabled = true
+        reconnectAttempts = 0
         await joinChannel(requestedRole: .publisher)
     }
 
@@ -3974,11 +4085,15 @@ private final class LiveAgoraRoomViewModel: NSObject, ObservableObject {
         micEnabled = false
         cameraEnabled = false
         demoteToAudience(using: engine)
+        // Reconnects and token renewals use the join role, so it must follow the demotion.
+        currentJoinRole = .viewer
+        canPublishToStage = false
 #endif
     }
 
     private func joinChannel(requestedRole: LiveRtcJoinRole) async {
         guard !isBusy else { return }
+        suppressReconnect = false
         guard let user = currentUser else {
             errorMessage = "Missing current user for live room."
             return
@@ -4034,8 +4149,10 @@ private final class LiveAgoraRoomViewModel: NSObject, ObservableObject {
             engine.setEnableSpeakerphone(true)
             speakerRouteEnabled = engine.isSpeakerphoneEnabled()
             streamAudioEnabled = true
-            if shouldPublish && !isCurrentUserHost {
-                micEnabled = true
+            // joinStage turns the mic on up front; a reconnect keeps the guest's own mute choice.
+            if !shouldPublish && !isCurrentUserHost {
+                micEnabled = false
+                cameraEnabled = false
             }
 
             if cameraEnabled && shouldPublish {
@@ -4063,7 +4180,9 @@ private final class LiveAgoraRoomViewModel: NSObject, ObservableObject {
                     userInfo: [NSLocalizedDescriptionKey: "Agora join failed with code \(joinCode)."]
                 )
             }
-            reconnectAttempts = 0
+            if isCurrentUserHost {
+                LiveRoomActivity.hostBroadcastDidStart(sessionId: sessionId)
+            }
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
             statusMessage = nil
@@ -4311,8 +4430,18 @@ private final class LiveAgoraRoomViewModel: NSObject, ObservableObject {
         reconnectAttempts += 1
         isJoined = false
         statusMessage = "Reconnecting to live stream..."
+#if canImport(AgoraRtcKit)
+        // Agora rejects joinChannel while still in a failed channel; suppress the resulting
+        // .disconnected callback so it doesn't start a second reconnect.
+        suppressReconnect = true
+        engine?.leaveChannel(nil)
+#endif
         try? await Task.sleep(nanoseconds: 1_000_000_000)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, !isEndingStream else { return }
+#if canImport(AgoraRtcKit)
+        // leaveChannel() during the wait means the user left; don't rejoin behind their back.
+        guard engine != nil else { return }
+#endif
         await joinChannel(requestedRole: currentJoinRole)
     }
 }
@@ -4715,6 +4844,17 @@ private final class LiveRoomRealtimeViewModel: ObservableObject {
                     #if DEBUG
                     print("Live session document listener error: \(error.localizedDescription)")
                     #endif
+                    // Ended sessions with owner-only replays stop being readable by viewers, so the ENDED
+                    // snapshot never arrives; a denial on an active session means it ended or access was revoked.
+                    let nsError = error as NSError
+                    if nsError.domain == FirestoreErrorDomain,
+                       nsError.code == FirestoreErrorCode.permissionDenied.rawValue,
+                       !self.isCurrentUserHost,
+                       self.isSessionActive {
+                        self.sessionStatus = "ENDED"
+                        self.statusMessage = "This live stream has ended or is no longer available."
+                        return
+                    }
                     self.errorMessage = AppErrorMapper.message(from: error)
                 }
             }
@@ -5182,27 +5322,15 @@ private final class LiveRoomRealtimeViewModel: ObservableObject {
         }
     }
 
+    // The server ends host sessions whose presence heartbeat goes stale, so transient failures
+    // must keep retrying instead of silently stopping the loop.
     private func pushViewerPresenceLoop() async {
-        guard !sessionId.isEmpty, !currentUserId.isEmpty, isSessionActive else { return }
-
-        do {
-            try await repository.upsertLiveViewerPresence(
-                sessionId: sessionId,
-                userId: currentUserId,
-                displayName: currentUserName,
-                isHost: isCurrentUserHost,
-                isVisibleToAudience: currentUserVisibleInAudience
-            )
-        } catch {
-            await MainActor.run {
-                self.errorMessage = AppErrorMapper.message(from: error)
-            }
-            return
-        }
+        let heartbeatInterval: UInt64 = 25
+        var consecutiveFailures = 0
 
         while !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: 25_000_000_000)
-            guard !Task.isCancelled, isSessionActive else { break }
+            guard !sessionId.isEmpty, !currentUserId.isEmpty, isSessionActive else { return }
+
             do {
                 try await repository.upsertLiveViewerPresence(
                     sessionId: sessionId,
@@ -5211,12 +5339,27 @@ private final class LiveRoomRealtimeViewModel: ObservableObject {
                     isHost: isCurrentUserHost,
                     isVisibleToAudience: currentUserVisibleInAudience
                 )
+                consecutiveFailures = 0
             } catch {
-                await MainActor.run {
-                    self.errorMessage = AppErrorMapper.message(from: error)
+                guard !Task.isCancelled else { return }
+                let nsError = error as NSError
+                if nsError.domain == FirestoreErrorDomain,
+                   nsError.code == FirestoreErrorCode.permissionDenied.rawValue {
+                    errorMessage = isCurrentUserHost
+                        ? "Your live presence couldn’t be verified, so the stream may end automatically. Make sure your profile name is set, then restart the stream."
+                        : "Your viewer presence couldn’t be verified for this stream."
+                    return
                 }
-                break
+                consecutiveFailures += 1
+                if consecutiveFailures == 3 {
+                    errorMessage = AppErrorMapper.message(from: error)
+                }
             }
+
+            let delaySeconds = consecutiveFailures == 0
+                ? heartbeatInterval
+                : min(heartbeatInterval, UInt64(1) << UInt64(min(consecutiveFailures, 4)))
+            try? await Task.sleep(nanoseconds: delaySeconds * 1_000_000_000)
         }
     }
 }

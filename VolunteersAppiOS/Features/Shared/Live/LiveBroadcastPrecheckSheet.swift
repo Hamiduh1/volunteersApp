@@ -8,6 +8,7 @@ struct LiveBroadcastPrecheckSheet: View {
 
     @StateObject private var viewModel = LiveBroadcastPrecheckViewModel()
     @Environment(\.openURL) private var openURL
+    @State private var didConfirmGoLive = false
 
     var body: some View {
         NavigationStack {
@@ -53,8 +54,11 @@ struct LiveBroadcastPrecheckSheet: View {
                         title: "Go Live",
                         systemImage: "video.fill",
                         tint: .red,
-                        isDisabled: !viewModel.canProceed || viewModel.isRunning
+                        isDisabled: !viewModel.canProceed || viewModel.isRunning || didConfirmGoLive
                     ) {
+                        // onReady can fire twice while the sheet animates away.
+                        guard !didConfirmGoLive else { return }
+                        didConfirmGoLive = true
                         onReady()
                     }
                 }
