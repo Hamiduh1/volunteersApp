@@ -2214,6 +2214,15 @@ const hasAcceptedLiveJoinRequest = async (sessionId: string, userId: string): Pr
   return status === "accepted";
 };
 
+const LIVE_STAGE_GUEST_TOKEN_TTL_SECONDS = 600;
+
+/** Clients name live channels `live-<hostUid>-<timestamp>`; anything else could be another user's channel. */
+const isLiveChannelOwnedByHost = (channelName: string, hostId: string): boolean => {
+  if (!channelName || !hostId) return false;
+  const prefix = `live-${hostId}-`;
+  return channelName.startsWith(prefix) && /^\d{9,13}$/.test(channelName.slice(prefix.length));
+};
+
 const sessionHostOwnsOrganizerEventSource = async (
   session: Record<string, unknown>,
   hostId: string
@@ -2221,7 +2230,8 @@ const sessionHostOwnsOrganizerEventSource = async (
   if (!hostId) return false;
   const sourceType = String(session.sourceType || "").trim().toLowerCase();
   const sourceId = String(session.sourceId || "").trim();
-  if (sourceType !== "organizer_event" || !sourceId) return false;
+  // Android labels the same organizer-event link "event".
+  if ((sourceType !== "organizer_event" && sourceType !== "event") || !sourceId) return false;
 
   const eventSnap = await db.collection("events").doc(sourceId).get();
   if (!eventSnap.exists) return false;
@@ -2340,7 +2350,8 @@ const canUserJoinLiveStage = async (
   case "request_to_join":
     return hasAcceptedLiveJoinRequest(sessionId, userId);
   case "open_to_accepted_volunteers":
-    return hasApprovedLiveEventAccess(session, userId, hostId) || hasAcceptedLiveJoinRequest(sessionId, userId);
+    return (await hasApprovedLiveEventAccess(session, userId, hostId)) ||
+      (await hasAcceptedLiveJoinRequest(sessionId, userId));
   }
 };
 
@@ -2440,10 +2451,12 @@ const getLiveReplayAccessTtlSeconds = (purpose: LiveReplayAccessPurpose): number
   const raw = Number(
     purpose === "share" ?
       (process.env.LIVE_REPLAY_SHARE_TTL_SECONDS || 86400) :
-      (process.env.LIVE_REPLAY_ACCESS_TTL_SECONDS || 900)
+      // HLS segment URLs carry this token for the whole watch; liveReplayMedia re-authorizes
+      // every request against current visibility, so a longer lifetime doesn't extend access.
+      (process.env.LIVE_REPLAY_ACCESS_TTL_SECONDS || 14400)
   );
   if (!Number.isFinite(raw) || raw <= 0) {
-    return purpose === "share" ? 86400 : 900;
+    return purpose === "share" ? 86400 : 14400;
   }
   return Math.max(60, Math.floor(raw));
 };
@@ -2498,8 +2511,13 @@ const assertLiveReplayMediaPathAllowed = (
   objectPath: string
 ): string => {
   const recordingConfig = getAgoraRecordingConfig();
-  const allowedPrefix = String(session.archiveObjectPrefix || "").trim() ||
-    buildLiveArchiveObjectPrefix(recordingConfig, sessionId).joined;
+  const expectedPrefix = buildLiveArchiveObjectPrefix(recordingConfig, sessionId).joined;
+  // Session docs were once host-writable, so a stored prefix is only trusted when it is this session's folder.
+  const storedPrefix = sanitizeLiveArchiveObjectPath(String(session.archiveObjectPrefix || ""));
+  const storedSegments = storedPrefix.split("/");
+  const allowedPrefix = storedPrefix && storedSegments[storedSegments.length - 1] === sessionId ?
+    storedPrefix :
+    expectedPrefix;
   const cleanPath = sanitizeLiveArchiveObjectPath(objectPath);
   if (!cleanPath) {
     throw new Error("Replay media path is missing.");
@@ -3459,6 +3477,10 @@ export const resolveLiveShareAccess = functions.https.onRequest(async (req, res)
       res.status(500).json({error: "Live stream channel is missing."});
       return;
     }
+    if (!isLiveChannelOwnedByHost(channelName, hostId)) {
+      res.status(403).json({error: "Live stream channel does not match this session."});
+      return;
+    }
 
     // Host-minted share JWTs intentionally delegate watch access on the web without Firebase auth.
     functions.logger.info("resolveLiveShareAccess granted live web viewer via host share bearer.", {
@@ -3543,6 +3565,9 @@ export const getAgoraRtcToken = functions.runWith({enforceAppCheck: true})
 
     if (liveSnap.exists) {
       const hostId = String(session.hostId || session.hostUid || "").trim();
+      if (!isLiveChannelOwnedByHost(expectedChannel, hostId)) {
+        throw new functions.https.HttpsError("permission-denied", "Channel does not match session.");
+      }
       const statusRaw = String(session.status || "").trim().toLowerCase();
       const isLiveLike =
         statusRaw.includes("live") || statusRaw.includes("active") || statusRaw.includes("started");
@@ -3705,14 +3730,22 @@ export const getAgoraRtcToken = functions.runWith({enforceAppCheck: true})
       );
     }
 
+    // Stage guests renew through this callable, which re-checks removal and blocks, so a short
+    // lifetime caps how long a removed guest's modified client could keep publishing.
+    const isLiveStageGuest = liveSnap.exists && canPublish &&
+      String(session.hostId || session.hostUid || "").trim() !== authUid;
+    const tokenTtlSeconds = isLiveStageGuest ?
+      Math.min(ttlSeconds, LIVE_STAGE_GUEST_TOKEN_TTL_SECONDS) :
+      ttlSeconds;
+
     const token = RtcTokenBuilder.buildTokenWithUid(
       appId,
       appCertificate,
       channelName,
       agoraUid,
       rtcRole,
-      ttlSeconds,
-      ttlSeconds
+      tokenTtlSeconds,
+      tokenTtlSeconds
     );
 
     return {
@@ -3721,7 +3754,7 @@ export const getAgoraRtcToken = functions.runWith({enforceAppCheck: true})
       // Certificate stays server-side only.
       appId,
       tokenRequired: true,
-      expiresInSeconds: ttlSeconds,
+      expiresInSeconds: tokenTtlSeconds,
       role: requestedRole,
       requestedRole,
       canPublish,
@@ -4483,6 +4516,13 @@ const notifyFollowers = async (params: {
     if (clean) recipientIds.add(clean);
   });
   recipientIds.delete(actorId);
+  // Follow docs survive a block, so a blocked user could otherwise keep receiving the actor's alerts.
+  const [actorBlockedSnap, actorBlockedLegacySnap] = await Promise.all([
+    db.collection("users").doc(actorId).collection("blocked_users").get(),
+    db.collection("users").doc(actorId).collection("blockedUsers").get(),
+  ]);
+  actorBlockedSnap.docs.forEach((doc) => recipientIds.delete(doc.id));
+  actorBlockedLegacySnap.docs.forEach((doc) => recipientIds.delete(doc.id));
   if (recipientIds.size === 0) {
     return;
   }
@@ -4493,8 +4533,13 @@ const notifyFollowers = async (params: {
   const timestamp = admin.firestore.FieldValue.serverTimestamp();
 
   for (const followerId of recipientIds) {
-    const settingsDoc = await db.collection("users").doc(followerId)
-      .collection("settings").doc("notifications").get();
+    const [settingsDoc, recipientBlockedActor] = await Promise.all([
+      db.collection("users").doc(followerId).collection("settings").doc("notifications").get(),
+      userHasBlocked(followerId, actorId),
+    ]);
+    if (recipientBlockedActor) {
+      continue;
+    }
     const settings = settingsDoc.data();
 
     if (!shouldNotifyFollower(settings, settingsField)) {
@@ -8577,6 +8622,14 @@ const startLiveArchiveRecording = async (
     });
     return;
   }
+  const archiveHostId = String(latestData.hostId || latestData.hostUid || "").trim();
+  if (!isLiveChannelOwnedByHost(channelName, archiveHostId)) {
+    await updateLiveArchiveFields(sessionRef, {
+      archiveStatus: "FAILED",
+      archiveError: "Live channel does not belong to this host.",
+    });
+    return;
+  }
 
   const storage = buildLiveArchiveStorageConfig(recordingConfig, sessionId);
   functions.logger.info("Live archive start configuration", {
@@ -9015,6 +9068,64 @@ const stopLiveArchiveRecording = async (
   }
 };
 
+/**
+ * A blocked user's RTC token stays valid until it expires, so a modified client could keep
+ * watching or publishing. Agora's kicking rule removes them from the channel right away.
+ */
+export const onLiveViewerBlockedKickFromChannel = functions.firestore
+  .document("live_sessions/{sessionId}/blocked_users/{blockedUid}")
+  .onCreate(async (_snapshot, context) => {
+    const sessionId = String(context.params.sessionId || "").trim();
+    const blockedUid = String(context.params.blockedUid || "").trim();
+    if (!sessionId || !blockedUid) return;
+
+    const sessionSnap = await db.collection("live_sessions").doc(sessionId).get();
+    if (!sessionSnap.exists) return;
+    const session = (sessionSnap.data() || {}) as Record<string, unknown>;
+    const status = String(session.status || "").trim().toLowerCase();
+    if (!["live", "active", "started"].includes(status)) return;
+
+    const hostId = String(session.hostId || session.hostUid || "").trim();
+    const channelName = String(session.agoraChannelName || session.channelName || "").trim();
+    if (blockedUid === hostId || !isLiveChannelOwnedByHost(channelName, hostId)) return;
+
+    const recordingConfig = getAgoraRecordingConfig();
+    const {appId, ttlSeconds} = getAgoraConfig();
+    if (!appId || !recordingConfig.customerId || !recordingConfig.customerSecret) {
+      functions.logger.warn("Agora REST credentials missing; blocked live viewer was not kicked.", {sessionId});
+      return;
+    }
+
+    try {
+      await axios.post(
+        "https://api.agora.io/dev/v1/kicking-rule",
+        {
+          appid: appId,
+          cname: channelName,
+          uid: stableAgoraUidFromFirebaseUid(blockedUid),
+          // Outlasts any token already issued; new tokens are refused by the block check.
+          time: Math.min(1440, Math.max(1, Math.ceil(ttlSeconds / 60))),
+          privileges: ["join_channel"],
+        },
+        {
+          timeout: 15000,
+          headers: {
+            Authorization: buildAgoraRecordingAuthorizationHeader(
+              recordingConfig.customerId,
+              recordingConfig.customerSecret
+            ),
+            "Content-Type": "application/json;charset=utf-8",
+          },
+        }
+      );
+    } catch (error) {
+      functions.logger.warn("Failed to kick blocked live viewer from Agora channel.", {
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+
 export const onLiveSessionCreatedStartArchive = functions.runWith({
   timeoutSeconds: 120,
   memory: "512MB",
@@ -9222,7 +9333,10 @@ const claimLiveFollowerNotification = async (sessionId: string): Promise<boolean
   }
 };
 
-export const onLiveSessionStartedNotifyFollowers = functions.firestore
+// The notification lock is claimed before fan-out and the trigger isn't retried, so a
+// timeout on a large follower list would silently drop the remaining pushes.
+export const onLiveSessionStartedNotifyFollowers = functions.runWith({timeoutSeconds: 540, memory: "512MB"})
+  .firestore
   .document("live_sessions/{sessionId}")
   .onWrite(async (change) => {
     const after = change.after.exists ? change.after.data() : undefined;
