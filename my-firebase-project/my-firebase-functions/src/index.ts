@@ -8509,6 +8509,9 @@ const liveArchiveProcessingHasExpired = (session: Record<string, unknown>): bool
 const liveArchiveProcessingTimedOutMessage =
   "Replay recording did not reach secure storage in time. This broadcast cannot be replayed; start a new live stream to record another replay.";
 
+/** Agora keeps retrying `backuped` uploads, so timed-out replays are re-checked for this long. */
+const LIVE_ARCHIVE_LATE_UPLOAD_RECOVERY_MS = 24 * 60 * 60 * 1000;
+
 interface LiveArchiveStopMetadata {
   archiveStatus?: AgoraRecordingStatus;
   channelName: string;
@@ -9165,18 +9168,31 @@ export const reconcilePendingLiveReplayArchives = functions.pubsub
     const recordingConfig = getAgoraRecordingConfig();
     if (!recordingConfig.storage.bucket) return undefined;
 
-    const pending = await db.collection("live_sessions")
-      .where("archiveStatus", "==", "PROCESSING")
-      .limit(40)
-      .get();
+    const [pending, timedOut] = await Promise.all([
+      db.collection("live_sessions")
+        .where("archiveStatus", "==", "PROCESSING")
+        .limit(40)
+        .get(),
+      db.collection("live_sessions")
+        .where("archiveStatus", "==", "FAILED")
+        .where("archiveError", "==", liveArchiveProcessingTimedOutMessage)
+        .limit(100)
+        .get(),
+    ]);
+    const recoverable = timedOut.docs.filter((snapshot) => {
+      const startedAtMs = liveArchiveProcessingStartedAtMs(snapshot.data() || {});
+      return startedAtMs > 0 && Date.now() - startedAtMs < LIVE_ARCHIVE_LATE_UPLOAD_RECOVERY_MS;
+    });
     let promoted = 0;
+    let recovered = 0;
 
-    for (const snapshot of pending.docs) {
+    for (const snapshot of [...pending.docs, ...recoverable]) {
       const session = (snapshot.data() || {}) as Record<string, unknown>;
+      const isLateRecovery = String(session.archiveStatus || "").trim().toUpperCase() === "FAILED";
       const primaryFile = String(session.archivePrimaryFile || "").trim();
       const primaryFileExists = primaryFile && await liveArchivePrimaryFileExists(primaryFile);
       if (!primaryFileExists) {
-        if (liveArchiveProcessingHasExpired(session)) {
+        if (!isLateRecovery && liveArchiveProcessingHasExpired(session)) {
           await updateLiveArchiveFields(snapshot.ref, {
             archiveStatus: "FAILED",
             archiveError: liveArchiveProcessingTimedOutMessage,
@@ -9207,6 +9223,10 @@ export const reconcilePendingLiveReplayArchives = functions.pubsub
           objectPrefix: String(session.archiveObjectPrefix || "").trim(),
         });
         promoted += 1;
+        if (isLateRecovery) {
+          recovered += 1;
+          functions.logger.info("Timed-out live replay recovered after a late upload.", {sessionId: snapshot.id});
+        }
       } catch (error) {
         functions.logger.warn("Could not reconcile pending live replay archive.", {
           sessionId: snapshot.id,
@@ -9216,7 +9236,7 @@ export const reconcilePendingLiveReplayArchives = functions.pubsub
     }
 
     if (promoted > 0) {
-      functions.logger.info("Pending live replay archives promoted.", {promoted});
+      functions.logger.info("Pending live replay archives promoted.", {promoted, recovered});
     }
     return undefined;
   });
