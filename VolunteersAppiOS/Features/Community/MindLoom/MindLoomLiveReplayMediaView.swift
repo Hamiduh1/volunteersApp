@@ -81,7 +81,7 @@ struct MindLoomLiveReplayMediaView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .background(Capsule().fill(Color.red.opacity(0.82)))
+                    .background(Capsule().fill(LivePalette.onAirGradient))
                 }
             }
         }
@@ -285,7 +285,7 @@ struct MindLoomLiveSessionPromoView: View {
     init(
         title: String,
         badgeTitle: String = "LIVE NOW",
-        badgeTint: Color = .red,
+        badgeTint: Color = LivePalette.onAir,
         actionTitle: String = "Watch Live",
         actionSystemImage: String = "dot.radiowaves.left.and.right",
         isActionEnabled: Bool = true,

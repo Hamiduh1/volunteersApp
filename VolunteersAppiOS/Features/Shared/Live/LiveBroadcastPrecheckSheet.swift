@@ -53,7 +53,7 @@ struct LiveBroadcastPrecheckSheet: View {
                     LiveModernPrimaryButton(
                         title: "Go Live",
                         systemImage: "video.fill",
-                        tint: .red,
+                        tint: LivePalette.accent,
                         isDisabled: !viewModel.canProceed || viewModel.isRunning || didConfirmGoLive
                     ) {
                         // onReady can fire twice while the sheet animates away.

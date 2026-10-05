@@ -5,6 +5,38 @@ enum LiveModernStyle {
     static let chipRadius: CGFloat = 10
 }
 
+/// Live brand colors: indigo-to-teal accents and a coral-to-violet on-air signal.
+/// Destructive actions (end, delete, block) and warnings intentionally stay system red.
+enum LivePalette {
+    static let indigo = Color(red: 0.40, green: 0.36, blue: 0.98)
+    static let teal = Color(red: 0.08, green: 0.78, blue: 0.72)
+    static let onAir = Color(red: 1.00, green: 0.33, blue: 0.47)
+    static let onAirDeep = Color(red: 0.70, green: 0.27, blue: 0.96)
+    static let ink = Color(red: 0.05, green: 0.06, blue: 0.14)
+    static let accent = indigo
+
+    static let accentGradient = LinearGradient(
+        colors: [indigo, teal],
+        startPoint: .leading,
+        endPoint: .trailing
+    )
+    static let onAirGradient = LinearGradient(
+        colors: [onAir, onAirDeep],
+        startPoint: .leading,
+        endPoint: .trailing
+    )
+    static let heroColors: [Color] = [
+        Color(red: 0.07, green: 0.09, blue: 0.25),
+        Color(red: 0.22, green: 0.18, blue: 0.56),
+        Color(red: 0.04, green: 0.40, blue: 0.47)
+    ]
+    static let stageBackdrop: [Color] = [
+        ink,
+        Color(red: 0.09, green: 0.08, blue: 0.24),
+        Color(red: 0.04, green: 0.20, blue: 0.27)
+    ]
+}
+
 // MARK: - Hero & stats
 
 struct LiveStudioHeroHeader: View {
@@ -16,11 +48,7 @@ struct LiveStudioHeroHeader: View {
             RoundedRectangle(cornerRadius: LiveModernStyle.cardRadius, style: .continuous)
                 .fill(
                     LinearGradient(
-                        colors: [
-                            Color(red: 0.45, green: 0.08, blue: 0.14),
-                            Color(red: 0.18, green: 0.05, blue: 0.22),
-                            Color(red: 0.06, green: 0.10, blue: 0.24)
-                        ],
+                        colors: LivePalette.heroColors,
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
@@ -31,7 +59,7 @@ struct LiveStudioHeroHeader: View {
                 )
 
             RadialGradient(
-                colors: [Color.red.opacity(0.35), Color.clear],
+                colors: [LivePalette.teal.opacity(0.40), Color.clear],
                 center: .topTrailing,
                 startRadius: 8,
                 endRadius: 180
@@ -65,7 +93,7 @@ struct LiveStudioHeroHeader: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .background(Capsule().fill(Color.red.opacity(0.85)))
+                        .background(Capsule().fill(LivePalette.onAirGradient))
                 }
             }
             .padding(18)
@@ -160,7 +188,7 @@ struct LiveFilterChip: View {
                 .frame(maxWidth: .infinity, minHeight: 46)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(isSelected ? Color.red.opacity(0.92) : Color(.tertiarySystemGroupedBackground))
+                        .fill(isSelected ? AnyShapeStyle(LivePalette.accentGradient) : AnyShapeStyle(Color(.tertiarySystemGroupedBackground)))
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -220,18 +248,18 @@ struct LiveModernStatusPill: View {
         HStack(spacing: 5) {
             if isLive {
                 Circle()
-                    .fill(Color.red)
+                    .fill(LivePalette.onAir)
                     .frame(width: 7, height: 7)
             }
             Text(title)
                 .font(.caption2.weight(.bold))
         }
-        .foregroundStyle(isLive ? .red : .secondary)
+        .foregroundStyle(isLive ? LivePalette.onAir : .secondary)
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .background(
             Capsule(style: .continuous)
-                .fill(isLive ? Color.red.opacity(0.14) : Color.secondary.opacity(0.10))
+                .fill(isLive ? LivePalette.onAir.opacity(0.14) : Color.secondary.opacity(0.10))
         )
     }
 }
@@ -245,7 +273,7 @@ struct LiveHostAvatarBadge: View {
             Circle()
                 .fill(
                     LinearGradient(
-                        colors: [Color.indigo.opacity(0.85), Color.purple.opacity(0.75)],
+                        colors: [LivePalette.indigo.opacity(0.9), LivePalette.teal.opacity(0.8)],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
@@ -258,7 +286,7 @@ struct LiveHostAvatarBadge: View {
                 )
             if isLive {
                 Circle()
-                    .fill(Color.red)
+                    .fill(LivePalette.onAirGradient)
                     .frame(width: 12, height: 12)
                     .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 2))
             }
@@ -309,8 +337,8 @@ struct LiveAnimatedSessionPreview: View {
                     LinearGradient(
                         colors: [
                             accent.opacity(0.92),
-                            Color.purple.opacity(0.68),
-                            Color.indigo.opacity(0.78)
+                            LivePalette.indigo.opacity(0.75),
+                            LivePalette.teal.opacity(0.7)
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
@@ -433,7 +461,7 @@ struct LiveModernSkeletonCard: View {
 struct LiveModernPrimaryButton: View {
     let title: String
     let systemImage: String
-    var tint: Color = .red
+    var tint: Color = LivePalette.accent
     var isLoading: Bool = false
     var isDisabled: Bool = false
     let action: () -> Void
@@ -635,7 +663,7 @@ struct LiveMindLoomSuccessToast: View {
     }
 }
 
-// MARK: - YouTube-style discovery
+// MARK: - Stream discovery
 
 enum LiveStreamFormat {
     static func compactCount(_ value: Int) -> String {
@@ -700,12 +728,12 @@ struct LiveDiscoveryChipBar<Option: Hashable>: View {
                     } label: {
                         Text(title(option))
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(isSelected ? Color(.systemBackground) : Color.primary)
+                            .foregroundStyle(isSelected ? Color.white : Color.primary)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
                             .background(
                                 Capsule(style: .continuous)
-                                    .fill(isSelected ? Color.primary : Color(.tertiarySystemFill))
+                                    .fill(isSelected ? AnyShapeStyle(LivePalette.accentGradient) : AnyShapeStyle(Color(.tertiarySystemFill)))
                             )
                     }
                     .buttonStyle(.plain)
@@ -738,7 +766,7 @@ struct LiveChannelAvatar: View {
             )
             .overlay(
                 Circle()
-                    .stroke(isLive ? Color.red : Color.clear, lineWidth: 2)
+                    .stroke(isLive ? AnyShapeStyle(LivePalette.onAirGradient) : AnyShapeStyle(Color.clear), lineWidth: 2)
                     .padding(-3)
             )
             .accessibilityHidden(true)
@@ -758,10 +786,10 @@ struct LiveChannelAvatar: View {
 
 enum LiveStreamPalette {
     private static let palettes: [[Color]] = [
-        [Color(red: 0.93, green: 0.27, blue: 0.29), Color(red: 0.55, green: 0.12, blue: 0.43)],
+        [Color(red: 0.98, green: 0.45, blue: 0.58), Color(red: 0.45, green: 0.27, blue: 0.86)],
         [Color(red: 0.20, green: 0.47, blue: 0.96), Color(red: 0.36, green: 0.20, blue: 0.75)],
         [Color(red: 0.06, green: 0.65, blue: 0.56), Color(red: 0.10, green: 0.33, blue: 0.55)],
-        [Color(red: 0.98, green: 0.58, blue: 0.16), Color(red: 0.82, green: 0.22, blue: 0.31)],
+        [Color(red: 0.99, green: 0.69, blue: 0.29), Color(red: 0.93, green: 0.36, blue: 0.53)],
         [Color(red: 0.55, green: 0.33, blue: 0.95), Color(red: 0.16, green: 0.20, blue: 0.53)],
         [Color(red: 0.12, green: 0.62, blue: 0.86), Color(red: 0.05, green: 0.36, blue: 0.40)]
     ]
@@ -825,16 +853,16 @@ struct LiveStreamThumbnail: View {
                     .font(.caption.weight(.heavy))
             }
             .foregroundStyle(.white)
-            .padding(.horizontal, 7)
+            .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.red))
+            .background(Capsule(style: .continuous).fill(LivePalette.onAirGradient))
         } else if let text = durationText ?? statusText {
             Text(text)
                 .font(.caption.weight(.bold).monospacedDigit())
                 .foregroundStyle(.white)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
-                .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.black.opacity(0.8)))
+                .background(Capsule(style: .continuous).fill(LivePalette.ink.opacity(0.78)))
         }
     }
 }

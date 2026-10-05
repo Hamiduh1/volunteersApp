@@ -104,7 +104,7 @@ private enum LiveArchiveDisplayState: String {
         switch self {
         case .notConfigured: return .secondary
         case .starting: return .orange
-        case .recording: return .red
+        case .recording: return LivePalette.onAir
         case .processing: return .orange
         case .ready: return .green
         case .failed: return .red
@@ -461,11 +461,11 @@ struct LiveSessionsView: View {
         HStack(spacing: 12) {
             ZStack {
                 Circle()
-                    .fill(Color.red.opacity(0.14))
+                    .fill(LivePalette.accent.opacity(0.14))
                     .frame(width: 44, height: 44)
                 Image(systemName: active == nil ? "video.fill" : "dot.radiowaves.left.and.right")
                     .font(.headline.weight(.bold))
-                    .foregroundStyle(.red)
+                    .foregroundStyle(active == nil ? LivePalette.accent : LivePalette.onAir)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(active == nil ? "Go live" : "You're live")
@@ -496,7 +496,7 @@ struct LiveSessionsView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 9)
-                    .background(Capsule(style: .continuous).fill(Color.red))
+                    .background(Capsule(style: .continuous).fill(LivePalette.accentGradient))
             }
             .buttonStyle(.plain)
         }
@@ -541,7 +541,7 @@ struct LiveSessionsView: View {
                     LiveShelfHeader(
                         title: "Live now",
                         systemImage: "dot.radiowaves.left.and.right",
-                        tint: .red,
+                        tint: LivePalette.onAir,
                         trailing: live.count == 1 ? "1 stream" : "\(live.count) streams"
                     )
                     LazyVGrid(columns: streamGridColumns, spacing: 22) {
@@ -554,7 +554,7 @@ struct LiveSessionsView: View {
 
             if !upcoming.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
-                    LiveShelfHeader(title: "Upcoming", systemImage: "calendar", tint: .blue)
+                    LiveShelfHeader(title: "Upcoming", systemImage: "calendar", tint: LivePalette.teal)
                     LazyVGrid(columns: streamGridColumns, spacing: 22) {
                         ForEach(upcoming) { session in
                             streamCard(session)
@@ -832,7 +832,7 @@ struct LiveSessionsView: View {
                     LiveStudioActionTile(
                         title: "Open Studio",
                         systemImage: "dot.radiowaves.left.and.right",
-                        tint: .red
+                        tint: LivePalette.onAir
                     ) {
                         activeRoom = LiveRoomRoute(
                             id: liveRoomRouteId(for: session),
@@ -1011,7 +1011,7 @@ struct LiveSessionsView: View {
 
                     if let active = viewModel.activeHostedSession(for: user.uid) {
                         HStack(spacing: 8) {
-                            LiveModernChip(title: "You are live", systemImage: "dot.radiowaves.left.and.right", tint: .red)
+                            LiveModernChip(title: "You are live", systemImage: "dot.radiowaves.left.and.right", tint: LivePalette.onAir)
                             Text(active.title ?? "Untitled Session")
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1)
@@ -1028,7 +1028,7 @@ struct LiveSessionsView: View {
                         LiveModernPrimaryButton(
                             title: "Go Live",
                             systemImage: "video.fill",
-                            tint: .red,
+                            tint: LivePalette.accent,
                             isLoading: viewModel.isHostOperationInProgress
                         ) {
                             showBroadcastPrecheck = true
@@ -1070,7 +1070,7 @@ struct LiveSessionsView: View {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "calendar.badge.checkmark")
                         .font(.headline)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(LivePalette.accent)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(event.title ?? "Untitled Event")
                             .font(.subheadline.weight(.semibold))
@@ -1084,7 +1084,7 @@ struct LiveSessionsView: View {
                 .padding(10)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.red.opacity(0.08))
+                        .fill(LivePalette.accent.opacity(0.08))
                 )
             } else if !viewModel.isLoadingHostLinkableEvents && viewModel.hostLinkableEvents.isEmpty {
                 Text("Create an event to stream privately to its accepted guests.")
@@ -2168,10 +2168,10 @@ private struct MindLoomLiveRoomView: View {
                     } label: {
                         Label(isResolvingReplay ? "Opening..." : "Watch replay", systemImage: "play.fill")
                             .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.black)
+                            .foregroundStyle(.white)
                             .padding(.horizontal, 18)
                             .padding(.vertical, 9)
-                            .background(Capsule(style: .continuous).fill(Color.white))
+                            .background(Capsule(style: .continuous).fill(LivePalette.accentGradient))
                     }
                     .buttonStyle(.plain)
                     .disabled(isResolvingReplay)
@@ -2294,9 +2294,9 @@ private struct MindLoomLiveRoomView: View {
                             .font(.caption2.weight(.heavy))
                     }
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 7)
+                    .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.red))
+                    .background(Capsule(style: .continuous).fill(LivePalette.onAirGradient))
 
                     Text("\(LiveStreamFormat.compactCount(liveRoomViewModel.viewerCount)) watching")
                         .font(.caption.weight(.semibold))
@@ -2368,19 +2368,19 @@ private struct MindLoomLiveRoomView: View {
                             if isUpdatingFollow {
                                 ProgressView()
                                     .controlSize(.small)
-                                    .tint(isFollowingHost ? .primary : Color(.systemBackground))
+                                    .tint(isFollowingHost ? .primary : .white)
                             } else {
                                 Text(isFollowingHost ? "Following" : "Follow")
                             }
                         }
                         .font(.subheadline.weight(.bold))
-                        .foregroundStyle(isFollowingHost ? Color.primary : Color(.systemBackground))
+                        .foregroundStyle(isFollowingHost ? Color.primary : Color.white)
                         .frame(minWidth: 84)
                         .padding(.vertical, 8)
                         .padding(.horizontal, 14)
                         .background(
                             Capsule(style: .continuous)
-                                .fill(isFollowingHost ? Color(.tertiarySystemFill) : Color.primary)
+                                .fill(isFollowingHost ? AnyShapeStyle(Color(.tertiarySystemFill)) : AnyShapeStyle(LivePalette.accentGradient))
                         )
                     }
                     .buttonStyle(.plain)
@@ -2555,11 +2555,7 @@ private struct MindLoomLiveRoomView: View {
                     .ignoresSafeArea()
             } else {
                 LinearGradient(
-                    colors: [
-                        Color.black,
-                        Color(red: 0.12, green: 0.03, blue: 0.05),
-                        Color(red: 0.15, green: 0.06, blue: 0.12)
-                    ],
+                    colors: LivePalette.stageBackdrop,
                     startPoint: .top,
                     endPoint: .bottom
                 )
@@ -2737,7 +2733,7 @@ private struct MindLoomLiveRoomView: View {
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
-                .background(liveRoomViewModel.isSessionActive ? Color.red : Color.gray.opacity(0.85))
+                .background(liveRoomViewModel.isSessionActive ? AnyShapeStyle(LivePalette.onAirGradient) : AnyShapeStyle(Color.gray.opacity(0.85)))
 
                 if liveRoomViewModel.isSessionActive {
                     TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -2992,7 +2988,7 @@ private struct MindLoomLiveRoomView: View {
                     .lineLimit(1)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(Capsule().fill(liveRoomViewModel.isSessionActive ? Color.red : Color.gray.opacity(0.8)))
+                    .background(Capsule().fill(liveRoomViewModel.isSessionActive ? AnyShapeStyle(LivePalette.onAirGradient) : AnyShapeStyle(Color.gray.opacity(0.8))))
                     .scaleEffect(liveRoomViewModel.isSessionActive ? (pulseLiveBadge ? 1.08 : 1.0) : 1.0)
                     .onAppear {
                         guard liveRoomViewModel.isSessionActive else { return }
@@ -5434,7 +5430,7 @@ private struct LiveRoomInlineChatOverlay: View {
                                 HStack(alignment: .top, spacing: 6) {
                                     Text(comment.authorName)
                                         .font(.caption.weight(.bold))
-                                        .foregroundStyle(isHostComment(comment) ? Color.red.opacity(0.95) : .white.opacity(0.92))
+                                        .foregroundStyle(isHostComment(comment) ? LivePalette.teal : .white.opacity(0.92))
                                     Text(comment.text)
                                         .font(.caption)
                                         .foregroundStyle(.white.opacity(0.95))
@@ -5697,7 +5693,7 @@ private struct LiveWatchChatPanel: View {
         let isHost = isHostComment(comment)
         return HStack(alignment: .top, spacing: 10) {
             LiveChannelAvatar(name: comment.authorName, size: 24)
-            Text("\(Text(comment.authorName).fontWeight(.semibold).foregroundStyle(isHost ? Color.black : Color.secondary))  \(comment.text)")
+            Text("\(Text(comment.authorName).fontWeight(.semibold).foregroundStyle(isHost ? LivePalette.accent : Color.secondary))  \(comment.text)")
                 .font(.footnote)
                 .foregroundStyle(Color.primary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -5904,12 +5900,12 @@ private struct LiveRoomCommentsSheet: View {
                                             if isHostComment {
                                                 Text("HOST")
                                                     .font(.caption2.weight(.bold))
-                                                    .foregroundStyle(.red)
+                                                    .foregroundStyle(LivePalette.accent)
                                                     .padding(.horizontal, 6)
                                                     .padding(.vertical, 2)
                                                     .background(
                                                         Capsule(style: .continuous)
-                                                            .fill(Color.red.opacity(0.12))
+                                                            .fill(LivePalette.accent.opacity(0.12))
                                                     )
                                             }
                                             Spacer(minLength: 0)
