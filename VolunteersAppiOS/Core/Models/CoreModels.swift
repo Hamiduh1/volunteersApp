@@ -1194,6 +1194,16 @@ enum LiveReplayVisibility: String, Codable, CaseIterable, Identifiable {
         self == .public || self == .followersOnly
     }
 
+    /// Replay audience that matches who could watch the stream live; the host can still change it.
+    static func defaultValue(for viewAccessMode: LiveViewAccessMode) -> LiveReplayVisibility {
+        switch viewAccessMode {
+        case .public: return .public
+        case .followersOnly: return .followersOnly
+        case .inviteOnly: return .sharedLink
+        case .acceptedEventVolunteers: return .ownerOnly
+        }
+    }
+
     /// The server only honours replay share links while visibility allows link access.
     var allowsLinkSharing: Bool {
         self == .sharedLink || self == .public
@@ -1209,6 +1219,11 @@ enum LiveSessionSourceType: String, Codable {
         let normalized = (rawValue ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
+        // Android stores organizer-event streams as "event".
+        if normalized == "event" {
+            self = .organizerEvent
+            return
+        }
         self = LiveSessionSourceType(rawValue: normalized) ?? .standalone
     }
 }
@@ -2243,6 +2258,22 @@ extension MindLoomPostRecord {
         let sessionId = (sourceLiveSessionId ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return sessionId.isEmpty ? nil : sessionId
+    }
+
+    /// Broadcast title without the "Live now:" / "Replay:" prefix the post text was written with.
+    var liveBroadcastTitle: String {
+        var title = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["Live now:", "Replay:"] where title.lowercased().hasPrefix(prefix.lowercased()) {
+            title = String(title.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return title
+    }
+
+    var liveShareLink: URL? {
+        guard isLiveSessionPost || isLiveReplayPost else { return nil }
+        let raw = (sourceLiveShareUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: raw), url.scheme == "https" else { return nil }
+        return url
     }
 
     /// Stable identity for MindLoom lists even when Firestore document ids are temporarily unavailable.

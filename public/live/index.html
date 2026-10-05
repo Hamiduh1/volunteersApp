@@ -470,6 +470,10 @@
       var resolvingAccess = null;
       var agoraClient = null;
       var remoteVideoMounted = false;
+      var terminalState = false;
+      var canResolveAccess = Boolean(shareToken || (sessionId && hostId));
+      var isAppleTouchDevice = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
       var elements = {
         eyebrow: document.getElementById("eyebrow"),
@@ -652,12 +656,20 @@
         if (resolvingAccess) {
           return resolvingAccess;
         }
-        if (!shareToken) {
+        if (!canResolveAccess) {
           return Promise.reject(new Error("This link does not contain browser viewing access."));
         }
 
         var endpoint = new URL("/api/live-share-access", window.location.origin);
-        endpoint.searchParams.set("token", shareToken);
+        if (shareToken) {
+          endpoint.searchParams.set("token", shareToken);
+        }
+        if (sessionId) {
+          endpoint.searchParams.set("sessionId", sessionId);
+        }
+        if (hostId) {
+          endpoint.searchParams.set("hostId", hostId);
+        }
 
         resolvingAccess = fetch(endpoint.toString(), {
           method: "GET",
@@ -670,6 +682,9 @@
               if (!response.ok) {
                 var error = new Error(payload && payload.error ? payload.error : "Could not resolve this live share.");
                 error.payload = payload;
+                if (payload && payload.state) {
+                  updateResolvedMetadata(payload);
+                }
                 throw error;
               }
               return payload;
@@ -704,6 +719,8 @@
         if (payload && payload.appUrl) {
           elements.openApp.setAttribute("href", payload.appUrl);
         }
+
+        terminalState = state === "processing" || state === "ended" || state === "restricted";
 
         if (state === "live") {
           elements.statusPill.textContent = "Live ready on web";
@@ -747,7 +764,7 @@
           setPlaceholder(
             "This stream has ended.",
             "The replay is still processing on the server. You can try again in a little while.",
-            "Once processing finishes, the same shared link can open the replay on web."
+            "If the host allows link access, this same link opens the replay once processing finishes."
           );
           setStageCopy(
             title,
@@ -770,6 +787,24 @@
             title,
             hostName + " already ended this stream.",
             "No replay is available on this link right now."
+          );
+        } else if (state === "restricted") {
+          var reason = payload && payload.error ? payload.error : "This broadcast is not open to browser viewers.";
+          elements.statusPill.textContent = "App only";
+          elements.modePill.textContent = "Open in App";
+          elements.metaBrowser.textContent = reason;
+          elements.stageState.textContent = "PRIVATE";
+          elements.stageMode.textContent = "App Only";
+          elements.watchWeb.disabled = true;
+          setPlaceholder(
+            "Browser viewing is not available for this link.",
+            "Open it in Volunteers App to check whether your account can watch.",
+            reason
+          );
+          setStageCopy(
+            title,
+            hostName + " limited who can watch this broadcast.",
+            reason
           );
         }
       }
@@ -845,6 +880,27 @@
           }
         });
 
+        // Each resolve mints a fresh viewer uid, so rejoin instead of renewing the token in place.
+        client.on("token-privilege-did-expire", function () {
+          resolvedAccess = null;
+          resolveAccess()
+            .then(function (fresh) {
+              if (fresh.state === "live" && fresh.web && fresh.web.mode === "agora_live_viewer") {
+                return startLiveViewer(fresh);
+              }
+              if (fresh.state === "replay" && fresh.web && fresh.web.playbackUrl) {
+                return startReplay(fresh.web.playbackUrl);
+              }
+              teardownVideoSurface();
+              showPlaceholder();
+            })
+            .catch(function (error) {
+              teardownVideoSurface();
+              showPlaceholder();
+              setStatus(error && error.message ? error.message : "Browser viewing ended.", "Watch ended");
+            });
+        });
+
         client.on("user-left", function () {
           remoteVideoMounted = false;
           showPlaceholder();
@@ -890,6 +946,10 @@
           }
         } catch (error) {
           showPlaceholder();
+          if (terminalState) {
+            setStatus(error && error.message ? error.message : "This link is not watchable on the web right now.");
+            return;
+          }
           setStatus(error && error.message ? error.message : "Could not load this live stream on the web.", "Watch unavailable");
           setPlaceholder(
             "Web playback is not available right now.",
@@ -902,7 +962,7 @@
             "Browser playback could not be prepared."
           );
         } finally {
-          elements.watchWeb.disabled = false;
+          elements.watchWeb.disabled = terminalState;
           elements.watchWeb.textContent = originalLabel;
         }
       }
@@ -911,7 +971,7 @@
         handleWatchOnWeb();
       });
 
-      if (!shareToken) {
+      if (!canResolveAccess) {
         elements.watchWeb.disabled = true;
         elements.metaBrowser.textContent = "This link opens the app, but it does not include browser playback access.";
         setPlaceholder(
@@ -921,20 +981,28 @@
         );
       } else {
         resolveAccess().catch(function (error) {
+          if (terminalState) {
+            setStatus(error && error.message ? error.message : "This link is not watchable on the web right now.");
+            return;
+          }
           setStatus(error && error.message ? error.message : "Could not check browser access for this link.", "Link check failed");
           elements.metaBrowser.textContent = "Browser playback could not be prepared right now.";
         });
       }
 
-      window.setTimeout(function () {
-        window.location.replace(elements.openApp.getAttribute("href"));
-      }, 120);
+      // Installed iOS apps open universal links before this page loads; a custom-scheme redirect
+      // would only show Safari's "invalid address" alert when the app is missing.
+      if (!isAppleTouchDevice) {
+        window.setTimeout(function () {
+          window.location.replace(elements.openApp.getAttribute("href"));
+        }, 120);
+      }
 
       window.setTimeout(function () {
         if (leftPageForApp) {
           return;
         }
-        if (shareToken) {
+        if (canResolveAccess && !terminalState) {
           setStatus("If Volunteers App did not open, use Watch on Web to keep viewing here.", "App or Web");
         } else {
           setStatus("If Volunteers App did not open, install the app to continue from this link.", "App required");

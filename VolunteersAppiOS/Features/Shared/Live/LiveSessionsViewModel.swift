@@ -29,7 +29,7 @@ final class LiveSessionsViewModel: ObservableObject {
     @Published var hostSessionTitle = ""
     @Published var hostViewAccessMode: LiveViewAccessMode = .public
     @Published var hostStageAccessMode: LiveStageAccessMode = .requestToJoin
-    @Published var hostReplayVisibility: LiveReplayVisibility = .ownerOnly
+    @Published var hostReplayVisibility: LiveReplayVisibility = .public
     @Published var hostNotifyFollowers = true
     /// Organizer event the next broadcast is linked to; empty for a standalone stream.
     @Published private(set) var hostLinkedEventId = ""
@@ -56,6 +56,7 @@ final class LiveSessionsViewModel: ObservableObject {
     private let organizerRepository = OrganizerRepository()
     /// Event-only streams never come back from list queries; these were verified against the guest's application.
     private var verifiedEventGuestSessionIds: Set<String> = []
+    private var invitedViewerSessionIds: Set<String> = []
     private var sessionsListener: ListenerRegistration?
     private var viewerCountsTask: Task<Void, Never>?
     private var currentUserId = ""
@@ -408,7 +409,7 @@ final class LiveSessionsViewModel: ObservableObject {
 
     func canLinkEvents(user: AppSessionUser) -> Bool {
         switch user.role {
-        case .organizer, .owner, .admin:
+        case .organizer, .employer, .owner, .admin:
             return true
         default:
             return false
@@ -507,6 +508,18 @@ final class LiveSessionsViewModel: ObservableObject {
         return approved
     }
 
+    /// Viewers admitted through a share link return via MindLoom or after the link expires; the server still lets them in.
+    func verifyInvitedViewerAccess(for session: LiveSessionRecord) async -> Bool {
+        let mode = session.resolvedViewAccessMode
+        guard mode == .followersOnly || mode == .inviteOnly else { return false }
+        let sessionId = (session.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sessionId.isEmpty, !currentUserId.isEmpty else { return false }
+        if invitedViewerSessionIds.contains(sessionId) { return true }
+        let invited = await repository.isInvitedLiveViewer(sessionId: sessionId, uid: currentUserId)
+        if invited { invitedViewerSessionIds.insert(sessionId) }
+        return invited
+    }
+
     func startLiveSession(user: AppSessionUser) async {
         // The repository's "already live" check races between two in-flight starts, so a
         // double tap must be rejected here before either call reaches Firestore.
@@ -559,7 +572,7 @@ final class LiveSessionsViewModel: ObservableObject {
             hostLinkedEventId = ""
             hostViewAccessMode = .public
             hostStageAccessMode = .requestToJoin
-            hostReplayVisibility = .ownerOnly
+            hostReplayVisibility = .public
             hostNotifyFollowers = true
             statusMessage = "Live session started: \(created.title ?? "Untitled Session")."
             await refresh(user: user)
@@ -725,17 +738,18 @@ final class LiveSessionsViewModel: ObservableObject {
             return false
         }
 
+        let sessionId = (session.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let isInvitedViewer = !sessionId.isEmpty && invitedViewerSessionIds.contains(sessionId)
         switch session.resolvedViewAccessMode {
         case .public:
             return true
         case .followersOnly:
-            return !hostId.isEmpty && followingIds.contains(hostId)
+            return isInvitedViewer || (!hostId.isEmpty && followingIds.contains(hostId))
         case .inviteOnly:
             // Invite-only rooms should not leak through the general live directory.
             // Invitees can still open them through a direct share path / approval flow.
-            return false
+            return isInvitedViewer
         case .acceptedEventVolunteers:
-            let sessionId = (session.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return !sessionId.isEmpty && verifiedEventGuestSessionIds.contains(sessionId)
         }
     }

@@ -1004,7 +1004,8 @@ struct LiveSessionsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .onChange(of: viewModel.hostViewAccessMode) { _, _ in
+                    .onChange(of: viewModel.hostViewAccessMode) { _, newMode in
+                        viewModel.hostReplayVisibility = LiveReplayVisibility.defaultValue(for: newMode)
                         guard !viewModel.availableHostStageAccessModes.contains(viewModel.hostStageAccessMode) else { return }
                         viewModel.hostStageAccessMode = .requestToJoin
                     }
@@ -1549,6 +1550,8 @@ struct LiveSessionsView: View {
         if viewModel.isLiveSession(resolvedSession) {
             if resolvedSession.resolvedViewAccessMode == .acceptedEventVolunteers {
                 _ = await viewModel.verifyEventGuestAccess(for: resolvedSession)
+            } else if !hasLiveInvite {
+                _ = await viewModel.verifyInvitedViewerAccess(for: resolvedSession)
             }
             guard viewModel.canWatchLiveSession(resolvedSession, hasValidatedShareToken: hasLiveInvite) else {
                 viewModel.errorMessage = "You do not have access to this live session."
@@ -3415,8 +3418,11 @@ private struct MindLoomLiveRoomView: View {
         return "\(host) shared a live session on MindLoom: \(title). Open at \(liveShareURL.absoluteString)"
     }
 
+    /// Event-only rooms reject share-link viewers, so an invite link would never open.
     private var canHostShareLive: Bool {
-        isCurrentUserSessionHost && liveRoomViewModel.isSessionActive
+        isCurrentUserSessionHost
+            && liveRoomViewModel.isSessionActive
+            && liveRoomViewModel.viewAccessMode != .acceptedEventVolunteers
     }
 
     private var canHostShareReplay: Bool {

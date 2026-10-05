@@ -1266,10 +1266,9 @@ struct MindLoomCreatorMediaViewer: View {
     private func shareText(for post: MindLoomPostRecord) -> String {
         let author = postDisplayName(for: post)
         let text = (post.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.isEmpty {
-            return "Check out \(author) on MindLoom."
-        }
-        return "\(author): \(text)"
+        let base = text.isEmpty ? "Check out \(author) on MindLoom." : "\(author): \(text)"
+        guard let link = post.liveShareLink else { return base }
+        return "\(base)\n\(link.absoluteString)"
     }
 
     @ViewBuilder

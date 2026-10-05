@@ -865,26 +865,12 @@ struct MindLoomFeedView: View {
         onOpenFullScreen: @escaping () -> Void
     ) -> some View {
         Group {
-            if post.isLiveReplayPost, let sessionId = post.liveReplaySessionId {
-                MindLoomLiveReplayMediaView(
-                    sessionId: sessionId,
-                    shouldPlay: isInlineVideoActive,
-                    likeBurst: likeBurst,
-                    onDoubleTapLike: onDoubleTapLike,
-                    onOpenFullScreen: onOpenFullScreen
-                )
-                .background {
-                    GeometryReader { proxy in
-                        Color.clear.preference(
-                            key: MindLoomInlineVideoVisibilityPreferenceKey.self,
-                            value: inlineVideoVisibilitySample(postId: postId, frame: proxy.frame(in: .global))
-                        )
-                    }
-                }
-            } else if post.isLiveSessionPost, let sessionId = post.liveSessionPostId {
+            // Replay posts go through the session-aware view so viewers outside the replay audience
+            // see a private card instead of a Play button the server will reject.
+            if post.isLiveReplayPost || post.isLiveSessionPost, let sessionId = post.liveSessionPostId {
                 MindLoomLiveSessionMediaView(
                     sessionId: sessionId,
-                    title: (post.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                    title: post.liveBroadcastTitle,
                     shouldPlay: isInlineVideoActive,
                     likeBurst: likeBurst,
                     onDoubleTapLike: onDoubleTapLike,
@@ -1115,10 +1101,9 @@ struct MindLoomFeedView: View {
     private func shareText(for post: MindLoomPostRecord) -> String {
         let author = (post.authorName ?? "User").trimmingCharacters(in: .whitespacesAndNewlines)
         let text = (post.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.isEmpty {
-            return "Check out \(author) on MindLoom."
-        }
-        return "\(author): \(text)"
+        let base = text.isEmpty ? "Check out \(author) on MindLoom." : "\(author): \(text)"
+        guard let link = post.liveShareLink else { return base }
+        return "\(base)\n\(link.absoluteString)"
     }
 }
 

@@ -750,6 +750,19 @@ final class LiveRepository {
         return ["approved", "accepted", "attended", "completed"].contains(status)
     }
 
+    /// Server-written marker for viewers admitted by a host share link; they keep watch access after the link expires.
+    func isInvitedLiveViewer(sessionId: String, uid: String) async -> Bool {
+        let cleanSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSessionId.isEmpty, !cleanUid.isEmpty else { return false }
+        let snapshot = try? await db.collection(FirestoreCollection.liveSessions.rawValue)
+            .document(cleanSessionId)
+            .collection("invited_viewers")
+            .document(cleanUid)
+            .getDocument()
+        return snapshot?.exists == true
+    }
+
     func currentUserFollows(hostUid: String, currentUserId: String) async throws -> Bool {
         let cleanHostUid = hostUid.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanCurrentUserId = currentUserId.trimmingCharacters(in: .whitespacesAndNewlines)

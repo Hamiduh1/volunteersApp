@@ -348,7 +348,6 @@ const configuredLiveArchiveBucketName = (value: unknown): string | undefined => 
   if (!bucket) return undefined;
   const normalized = bucket.toLowerCase();
   if ([
-    "agora_recording_storage_bucket",
     "your-recording-bucket",
     "your-recording-bucket-name",
   ].includes(normalized)) {
@@ -2816,11 +2815,11 @@ const getLiveShareAccessSecret = (): string | undefined => {
 const getLiveShareAccessTtlSeconds = (kind: LiveShareAccessKind): number => {
   const raw = Number(
     kind === "replay" ?
-      (process.env.LIVE_SHARE_REPLAY_TTL_SECONDS || process.env.LIVE_REPLAY_SHARE_TTL_SECONDS || 86400) :
+      (process.env.LIVE_SHARE_REPLAY_TTL_SECONDS || process.env.LIVE_REPLAY_SHARE_TTL_SECONDS || 2592000) :
       (process.env.LIVE_SHARE_ACCESS_TTL_SECONDS || 7200)
   );
   if (!Number.isFinite(raw) || raw <= 0) {
-    return kind === "replay" ? 86400 : 7200;
+    return kind === "replay" ? 2592000 : 7200;
   }
   return Math.max(300, Math.floor(raw));
 };
@@ -2865,6 +2864,20 @@ const signLiveShareAccessToken = (params: {
 };
 
 const verifyLiveShareAccessToken = (token: string): LiveShareAccessClaims => {
+  const {claims, expired} = verifyLiveShareAccessTokenAllowingExpiry(token);
+  if (expired) {
+    throw new Error("Live share access token has expired.");
+  }
+  return claims;
+};
+
+/**
+ * Signature, issuer and audience are always enforced. Expired links are still recognised so a
+ * host-shared link can keep opening a replay whose visibility allows link access.
+ */
+const verifyLiveShareAccessTokenAllowingExpiry = (
+  token: string
+): {claims: LiveShareAccessClaims; expired: boolean} => {
   const secret = getLiveShareAccessSecret();
   if (!secret) {
     throw new Error("Live share signing is not configured on the server.");
@@ -2874,6 +2887,7 @@ const verifyLiveShareAccessToken = (token: string): LiveShareAccessClaims => {
     algorithms: ["HS256"],
     issuer: "volunteersapp-live-share",
     audience: "live-share-access",
+    ignoreExpiration: true,
   });
 
   if (!verified || typeof verified !== "object") {
@@ -2889,11 +2903,15 @@ const verifyLiveShareAccessToken = (token: string): LiveShareAccessClaims => {
     throw new Error("Live share access token payload is incomplete.");
   }
 
+  const exp = Number((verified as Record<string, unknown>).exp || 0);
   return {
-    sid,
-    kind,
-    hostId,
-    version,
+    claims: {
+      sid,
+      kind,
+      hostId,
+      version,
+    },
+    expired: !Number.isFinite(exp) || exp <= 0 || exp * 1000 <= Date.now(),
   };
 };
 
@@ -2910,10 +2928,16 @@ const buildWebViewerRtcCredentials = (channelName: string): {
   uid: number;
   expiresAtMs: number;
 } => {
-  const {appId, appCertificate, ttlSeconds} = getAgoraConfig();
+  const {appId, appCertificate, ttlSeconds: appTtlSeconds} = getAgoraConfig();
   if (!appId || !appCertificate) {
     throw new Error("Agora web playback is not configured on the server.");
   }
+  // Browser viewers cannot renew in place (each resolve mints a new uid), so give them a full viewing window.
+  const webTtlRaw = Number(process.env.LIVE_WEB_VIEWER_TTL_SECONDS || 21600);
+  const ttlSeconds = Math.min(
+    86400,
+    Math.max(appTtlSeconds, Number.isFinite(webTtlRaw) && webTtlRaw > 0 ? Math.floor(webTtlRaw) : 21600)
+  );
 
   const agoraUid = randomInt(100000, 2147483000);
   const token = RtcTokenBuilder.buildTokenWithUid(
@@ -3006,9 +3030,9 @@ export const createLiveReplayAccessLink = functions.runWith({enforceAppCheck: tr
         let hasValidReplayShareToken = false;
         if (shareAccessToken && isLiveReplayLinkShareable(replayVisibility)) {
           try {
-            const claims = verifyLiveShareAccessToken(shareAccessToken);
+            // Matches resolveLiveShareAccess: any host-signed link opens a link-shareable replay.
+            const {claims} = verifyLiveShareAccessTokenAllowingExpiry(shareAccessToken);
             hasValidReplayShareToken = claims.sid === sessionId &&
-              claims.kind === "replay" &&
               claims.hostId === hostId;
           } catch {
             hasValidReplayShareToken = false;
@@ -3081,6 +3105,12 @@ export const createLiveShareAccessLink = functions.runWith({enforceAppCheck: tru
       throw new functions.https.HttpsError(
         "failed-precondition",
         "This live session has ended. Share the replay link instead."
+      );
+    }
+    if (kind === "live" && normalizeLiveViewAccessMode(session.viewAccessMode) === "accepted_event_volunteers") {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "Event-only live streams are limited to accepted event guests, so invite links are not available."
       );
     }
     if (kind === "replay") {
@@ -3212,29 +3242,25 @@ export const liveReplayMedia = functions.runWith({
     await authorizeLiveReplayClaims(claims, session, claims.sid);
 
     const objectPath = assertLiveReplayMediaPathAllowed(claims.sid, session, requestedFile);
-    const bucketName = getLiveArchiveStorageBucketName();
-    if (!bucketName) {
+    if (liveArchiveBucketCandidates(session).length === 0) {
       res.status(500).json({error: "Replay storage is not configured."});
       return;
     }
 
-    const bucket = getStorage().bucket(bucketName);
-    const file = bucket.file(objectPath);
-    let exists = false;
-    try {
-      [exists] = await file.exists();
-    } catch (error) {
-      const details = liveReplayStorageErrorDetails(error);
-      functions.logger.error("Live replay storage availability check failed.", {
-        sessionId: claims.sid,
-        storageErrorCode: details.code,
-        storageErrorMessage: details.message,
-      });
+    const lookup = await findLiveArchiveObjectBucket(session, objectPath);
+    if (!lookup.bucketName && lookup.hadError) {
+      functions.logger.error("Live replay storage availability check failed.", {sessionId: claims.sid});
       res.status(503).json({
         error: "Replay storage is temporarily unavailable. Please try again shortly.",
         code: "REPLAY_STORAGE_UNAVAILABLE",
       });
       return;
+    }
+    const exists = !!lookup.bucketName;
+    if (lookup.bucketName && lookup.bucketName !== String(session.archiveBucket || "").trim()) {
+      liveSnap.ref.set({archiveBucket: lookup.bucketName}, {merge: true}).catch((error) => {
+        functions.logger.warn("Could not remember live replay bucket.", {sessionId: claims.sid, error: String(error)});
+      });
     }
     // Only the server-recorded primary file may demote the replay; the caller picks `file`,
     // so any other missing path must not change session state.
@@ -3265,6 +3291,7 @@ export const liveReplayMedia = functions.runWith({
       return;
     }
 
+    const file = getStorage().bucket(lookup.bucketName as string).file(objectPath);
     const contentType = getLiveReplayMediaContentType(objectPath);
     res.set("Cache-Control", "private, no-store, no-cache, max-age=0");
     res.set("Content-Type", contentType);
@@ -3351,22 +3378,39 @@ export const resolveLiveShareAccess = functions.https.onRequest(async (req, res)
   }
 
   const token = String(req.query["token"] || "").trim();
-  if (!token) {
-    res.status(400).json({error: "Missing live share token."});
+  const requestedSessionId = String(req.query["sessionId"] || "").trim();
+  const requestedHostId = String(req.query["hostId"] || "").trim();
+
+  // Signed links carry host-delegated access; plain links only open what is already public.
+  let claims: LiveShareAccessClaims | undefined;
+  let tokenExpired = false;
+  if (token) {
+    try {
+      const verified = verifyLiveShareAccessTokenAllowingExpiry(token);
+      claims = verified.claims;
+      tokenExpired = verified.expired;
+    } catch (error) {
+      functions.logger.warn("Invalid live share token.", {error});
+      if (!requestedSessionId || !requestedHostId) {
+        res.status(403).json({error: "Live share token is invalid or expired."});
+        return;
+      }
+    }
+  }
+
+  const sessionId = claims?.sid || requestedSessionId;
+  const claimedHostId = claims?.hostId || requestedHostId;
+  if (!sessionId || !claimedHostId || !/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) {
+    res.status(400).json({error: "Missing live share link details."});
+    return;
+  }
+  if (claims && requestedSessionId && requestedSessionId !== claims.sid) {
+    res.status(403).json({error: "Live share link does not match this session."});
     return;
   }
 
-  let claims: LiveShareAccessClaims;
   try {
-    claims = verifyLiveShareAccessToken(token);
-  } catch (error) {
-    functions.logger.warn("Invalid live share token.", {error});
-    res.status(403).json({error: "Live share token is invalid or expired."});
-    return;
-  }
-
-  try {
-    const liveSnap = await db.collection("live_sessions").doc(claims.sid).get();
+    const liveSnap = await db.collection("live_sessions").doc(sessionId).get();
     if (!liveSnap.exists) {
       res.status(404).json({error: "Live session not found."});
       return;
@@ -3374,8 +3418,7 @@ export const resolveLiveShareAccess = functions.https.onRequest(async (req, res)
 
     const session = (liveSnap.data() || {}) as Record<string, unknown>;
     const hostId = String(session.hostId || session.hostUid || "").trim();
-    const sessionId = claims.sid;
-    if (!hostId || hostId !== claims.hostId) {
+    if (!hostId || hostId !== claimedHostId) {
       res.status(403).json({error: "Live share host information does not match."});
       return;
     }
@@ -3384,40 +3427,23 @@ export const resolveLiveShareAccess = functions.https.onRequest(async (req, res)
     const hostName = String(session.hostName || session.hostUsername || "Host").trim() || "Host";
     // The token authorizes invite-only/shared-link access. Returning it in the
     // app link prevents the browser-to-app handoff from silently losing access.
-    const appUrl = buildLiveAppDeepLink(sessionId, hostId, token);
+    const appUrl = buildLiveAppDeepLink(sessionId, hostId, claims ? token : undefined);
     const isActive = isLiveSessionCurrentlyActive(session.status);
     const archiveStatus = String(session.archiveStatus || "").trim().toUpperCase();
     const primaryFile = String(session.archivePrimaryFile || "").trim();
     const replayVisibility = normalizeLiveReplayVisibility(session.replayVisibility);
     const replayReady = archiveStatus === "READY" && Boolean(primaryFile);
+    const replayPending = ["STARTING", "RECORDING", "PROCESSING"].includes(archiveStatus);
+    const viewAccessMode = normalizeLiveViewAccessMode(session.viewAccessMode);
+    const base = {sessionId, hostId, title, hostName, appUrl};
 
-    // A live invite never turns into replay access; replays need a replay-kind link and link-friendly visibility.
-    if (claims.kind === "replay") {
-      if (!isLiveReplayLinkShareable(replayVisibility)) {
-        res.status(403).json({
-          error: "The host has turned off link access to this replay.",
-          state: "restricted",
-          sessionId,
-          hostId,
-          title,
-          hostName,
-          appUrl,
-        });
-        return;
-      }
-      if (!replayReady) {
-        res.status(410).json({
-          error: "Replay is not available right now.",
-          state: "processing",
-          sessionId,
-          hostId,
-          title,
-          hostName,
-          appUrl,
-        });
-        return;
-      }
+    // Any host-signed link opens a replay the host has made link-shareable; public replays open from plain links.
+    // Visibility is rechecked on every media request, so link expiry is not the revocation mechanism here.
+    const replayOpenToLink = claims ?
+      isLiveReplayLinkShareable(replayVisibility) :
+      replayVisibility === "public";
 
+    const sendReplay = (): void => {
       const signedReplay = signLiveReplayAccessToken({
         sessionId,
         purpose: "share",
@@ -3426,48 +3452,61 @@ export const resolveLiveShareAccess = functions.https.onRequest(async (req, res)
         replayVisibility,
         ttlSecondsOverride: 4 * 60 * 60,
       });
-
       res.status(200).json({
         success: true,
         state: "replay",
-        sessionId,
-        hostId,
-        title,
-        hostName,
-        appUrl,
+        ...base,
         web: {
           mode: "video",
           playbackUrl: buildLiveReplayMediaUrl(signedReplay.token, primaryFile),
           expiresAtMs: signedReplay.expiresAtMs,
         },
       });
-      return;
-    }
+    };
 
-    if (!isActive) {
+    if (claims?.kind === "replay" || !isActive) {
+      if (!replayOpenToLink) {
+        const isReplayLink = claims?.kind === "replay";
+        res.status(isReplayLink ? 403 : 410).json({
+          error: isReplayLink ?
+            "The host has turned off link access to this replay." :
+            "This live session has ended.",
+          state: isReplayLink ? "restricted" : "ended",
+          replayAvailable: false,
+          ...base,
+        });
+        return;
+      }
+      if (replayReady) {
+        sendReplay();
+        return;
+      }
       res.status(410).json({
-        error: "This live session has ended.",
-        state: "ended",
-        replayAvailable: replayReady && replayVisibility === "public",
-        sessionId,
-        hostId,
-        title,
-        hostName,
-        appUrl,
+        error: replayPending ? "The replay is still being prepared." : "Replay is not available for this broadcast.",
+        state: replayPending ? "processing" : "ended",
+        replayAvailable: false,
+        ...base,
       });
       return;
     }
 
-    const viewAccessMode = normalizeLiveViewAccessMode(session.viewAccessMode);
     if (viewAccessMode === "accepted_event_volunteers") {
       res.status(403).json({
         error: "Browser share links are not available for event-only live streams.",
         state: "restricted",
-        sessionId,
-        hostId,
-        title,
-        hostName,
-        appUrl,
+        ...base,
+      });
+      return;
+    }
+
+    const hasLiveInvite = claims?.kind === "live" && !tokenExpired;
+    if (!hasLiveInvite && viewAccessMode !== "public") {
+      res.status(403).json({
+        error: claims ?
+          "This live invite has expired. Open it in Volunteers App or ask the host for a new link." :
+          "This live stream is not open to browser viewers. Open it in Volunteers App.",
+        state: "restricted",
+        ...base,
       });
       return;
     }
@@ -3483,21 +3522,18 @@ export const resolveLiveShareAccess = functions.https.onRequest(async (req, res)
     }
 
     // Host-minted share JWTs intentionally delegate watch access on the web without Firebase auth.
-    functions.logger.info("resolveLiveShareAccess granted live web viewer via host share bearer.", {
+    functions.logger.info("resolveLiveShareAccess granted live web viewer.", {
       sessionId,
       hostId,
       viewAccessMode,
+      viaInvite: hasLiveInvite,
     });
 
     const rtc = buildWebViewerRtcCredentials(channelName);
     res.status(200).json({
       success: true,
       state: "live",
-      sessionId,
-      hostId,
-      title,
-      hostName,
-      appUrl,
+      ...base,
       web: {
         mode: "agora_live_viewer",
         appId: rtc.appId,
@@ -3509,7 +3545,7 @@ export const resolveLiveShareAccess = functions.https.onRequest(async (req, res)
     });
   } catch (error) {
     functions.logger.error("Could not resolve live share access.", {
-      sessionId: claims.sid,
+      sessionId,
       error,
     });
     res.status(500).json({error: "Could not load this live stream right now."});
@@ -3592,8 +3628,10 @@ export const getAgoraRtcToken = functions.runWith({enforceAppCheck: true})
             db.collection("live_sessions").doc(sessionId).collection("invited_viewers").doc(authUid).get(),
             canUserJoinLiveStage(sessionId, session, authUid, hostId),
           ]);
-        // A viewer admitted by a share link keeps access for this broadcast even after the link expires.
-        const canWatch = canWatchDirectly || invitedSnap.exists;
+        // A viewer admitted by a share link keeps access for this broadcast even after the link expires,
+        // unless the host has since narrowed the audience to accepted event guests.
+        const isEventOnly = normalizeLiveViewAccessMode(session.viewAccessMode) === "accepted_event_volunteers";
+        const canWatch = canWatchDirectly || (invitedSnap.exists && !isEventOnly);
         const stageMode = normalizeLiveStageAccessMode(session.stageAccessMode);
         if (streamBlockSnap.exists || hostBlockedViewer || viewerBlockedHost) {
           throw new functions.https.HttpsError("permission-denied", "You cannot join this live stream.");
@@ -8215,6 +8253,48 @@ const getLiveArchiveStorageBucketName = (): string | undefined => {
   return configuredLiveArchiveBucketName(getAgoraRecordingConfig().storage.bucket);
 };
 
+/** Buckets that received recordings under earlier configs; replays stored there must stay playable. */
+const LIVE_ARCHIVE_LEGACY_BUCKETS = String(process.env.AGORA_RECORDING_LEGACY_BUCKETS ?? "agora_recording_storage_bucket")
+  .split(",")
+  .map((bucket) => bucket.trim())
+  .filter((bucket) => bucket.length > 0);
+
+const liveArchiveBucketCandidates = (session: Record<string, unknown>): string[] => {
+  const candidates = [
+    configuredLiveArchiveBucketName(session.archiveBucket),
+    getLiveArchiveStorageBucketName(),
+    ...LIVE_ARCHIVE_LEGACY_BUCKETS,
+  ].filter((bucket): bucket is string => !!bucket);
+  return Array.from(new Set(candidates));
+};
+
+/**
+ * The recording bucket can change between deploys, so each replay is looked up in the
+ * bucket recorded on the session first, then the configured and legacy buckets.
+ */
+const findLiveArchiveObjectBucket = async (
+  session: Record<string, unknown>,
+  objectPath: string
+): Promise<{bucketName?: string; hadError: boolean}> => {
+  let hadError = false;
+  for (const bucketName of liveArchiveBucketCandidates(session)) {
+    try {
+      const [exists] = await getStorage().bucket(bucketName).file(objectPath).exists();
+      if (exists) return {bucketName, hadError};
+    } catch (error) {
+      hadError = true;
+      const details = liveReplayStorageErrorDetails(error);
+      functions.logger.warn("Could not check live replay object in bucket.", {
+        bucketName,
+        objectPath,
+        storageErrorCode: details.code,
+        storageErrorMessage: details.message,
+      });
+    }
+  }
+  return {hadError};
+};
+
 /**
  * Keep replay media private. Playback is authorized and streamed by
  * `liveReplayMedia`, so archive objects must never be exposed through a
@@ -8278,24 +8358,13 @@ const restrictLiveArchiveObjectsToServerAccess = async (params: {
  * Agora can report a file list before its backup uploader has completed the
  * transfer to GCS. A replay is only playable after its primary file exists.
  */
-const liveArchivePrimaryFileExists = async (primaryFile: string): Promise<boolean> => {
-  const bucketName = getLiveArchiveStorageBucketName();
+const findLiveArchivePrimaryFileBucket = async (
+  session: Record<string, unknown>,
+  primaryFile: string
+): Promise<string | undefined> => {
   const objectPath = sanitizeLiveArchiveObjectPath(primaryFile);
-  if (!bucketName || !objectPath) return false;
-
-  try {
-    const [exists] = await getStorage().bucket(bucketName).file(objectPath).exists();
-    return exists;
-  } catch (error) {
-    const details = liveReplayStorageErrorDetails(error);
-    functions.logger.warn("Could not check pending live replay upload.", {
-      bucketName,
-      objectPath,
-      storageErrorCode: details.code,
-      storageErrorMessage: details.message,
-    });
-    return false;
-  }
+  if (!objectPath) return undefined;
+  return (await findLiveArchiveObjectBucket(session, objectPath)).bucketName;
 };
 
 const normalizeLiveArchiveFileList = (
@@ -8507,10 +8576,15 @@ const liveArchiveProcessingHasExpired = (session: Record<string, unknown>): bool
 };
 
 const liveArchiveProcessingTimedOutMessage =
-  "Replay recording did not reach secure storage in time. This broadcast cannot be replayed; start a new live stream to record another replay.";
+  "The replay recording has not reached storage yet. It will appear automatically if it arrives in the next few days.";
+/** Earlier wording still stored on timed-out sessions; kept so the recovery query matches them. */
+const liveArchiveProcessingTimedOutMessages = [
+  liveArchiveProcessingTimedOutMessage,
+  "Replay recording did not reach secure storage in time. This broadcast cannot be replayed; start a new live stream to record another replay.",
+];
 
 /** Agora keeps retrying `backuped` uploads, so timed-out replays are re-checked for this long. */
-const LIVE_ARCHIVE_LATE_UPLOAD_RECOVERY_MS = 24 * 60 * 60 * 1000;
+const LIVE_ARCHIVE_LATE_UPLOAD_RECOVERY_MS = 7 * 24 * 60 * 60 * 1000;
 
 interface LiveArchiveStopMetadata {
   archiveStatus?: AgoraRecordingStatus;
@@ -8671,6 +8745,7 @@ const startLiveArchiveRecording = async (
     archiveError: admin.firestore.FieldValue.delete(),
     archiveRecorderUid: recorderUid,
     archiveObjectPrefix: storage.objectPrefix,
+    archiveBucket: recordingConfig.storage.bucket,
   });
 
   try {
@@ -8775,7 +8850,13 @@ const promoteMindLoomLivePostToReplay = async (
     .get();
   if (postsSnap.empty) return;
 
-  const replayVisibility = normalizeLiveReplayVisibility(session.replayVisibility);
+  // The caller's snapshot can predate a slow recording stop; visibility may have changed meanwhile.
+  const freshSnap = await db.collection("live_sessions").doc(sessionId).get();
+  const freshSession = freshSnap.exists ? (freshSnap.data() || {}) as Record<string, unknown> : session;
+  const replayVisibility = normalizeLiveReplayVisibility(freshSession.replayVisibility);
+  const title = String(freshSession.title || session.title || "").trim();
+  const canonicalShareUrl = `${buildLiveShareBaseUrl()}?sessionId=${encodeURIComponent(sessionId)}` +
+    `&hostId=${encodeURIComponent(hostId)}`;
   const batch = db.batch();
   for (const post of postsSnap.docs) {
     const postData = post.data() || {};
@@ -8788,8 +8869,9 @@ const promoteMindLoomLivePostToReplay = async (
       mediaType: "LIVE_REPLAY",
       sourceType: "LIVE_REPLAY",
       sourceReplayVisibility: replayVisibility,
-      // Remove legacy, expiring browser invitations from existing posts.
-      sourceLiveShareUrl: admin.firestore.FieldValue.delete(),
+      ...(title ? {text: `Replay: ${title}`} : {}),
+      // Replace legacy, expiring browser invitations with the canonical link.
+      sourceLiveShareUrl: canonicalShareUrl,
     }, {merge: true});
   }
   await batch.commit();
@@ -8800,8 +8882,8 @@ const deleteLiveArchiveObjects = async (
   sessionId: string,
   session: Record<string, unknown>
 ): Promise<void> => {
-  const bucketName = getLiveArchiveStorageBucketName();
-  if (!bucketName) return;
+  const bucketNames = liveArchiveBucketCandidates(session);
+  if (bucketNames.length === 0) return;
 
   const recordingConfig = getAgoraRecordingConfig();
   const expectedPrefix = buildLiveArchiveObjectPrefix(recordingConfig, sessionId).joined;
@@ -8811,20 +8893,22 @@ const deleteLiveArchiveObjects = async (
     : expectedPrefix;
   if (!objectPrefix) return;
 
-  try {
-    await getStorage().bucket(bucketName).deleteFiles({
-      prefix: `${objectPrefix}/`,
-      force: true,
-    });
-  } catch (error) {
-    // App access is removed below even if an external storage provider is down.
-    // Retain an operator-visible log so its private objects can be cleaned up.
-    functions.logger.warn("Could not remove live archive objects during broadcast deletion.", {
-      sessionId,
-      bucketName,
-      objectPrefix,
-      error,
-    });
+  for (const bucketName of bucketNames) {
+    try {
+      await getStorage().bucket(bucketName).deleteFiles({
+        prefix: `${objectPrefix}/`,
+        force: true,
+      });
+    } catch (error) {
+      // App access is removed below even if an external storage provider is down.
+      // Retain an operator-visible log so its private objects can be cleaned up.
+      functions.logger.warn("Could not remove live archive objects during broadcast deletion.", {
+        sessionId,
+        bucketName,
+        objectPrefix,
+        error,
+      });
+    }
   }
 };
 
@@ -9017,8 +9101,10 @@ const stopLiveArchiveRecording = async (
       buildLiveArchivePlaybackUrl(recordingConfig.playbackBaseUrl, primaryFile.fileName) :
       undefined;
 
-    const primaryFileExists = primaryFile ? await liveArchivePrimaryFileExists(primaryFile.fileName) : false;
-    const replayReady = files.length > 0 && !!primaryFile && primaryFileExists;
+    const primaryFileBucket = primaryFile ?
+      await findLiveArchivePrimaryFileBucket(latestData, primaryFile.fileName) :
+      undefined;
+    const replayReady = files.length > 0 && !!primaryFile && !!primaryFileBucket;
     const replayPendingMessage = uploadStatus.toLowerCase() === "backuped" ?
       "Replay files are still transferring to secure storage. Playback will be enabled automatically when the upload completes." :
       "Replay files are still being prepared. Playback will be enabled automatically when the upload completes.";
@@ -9028,6 +9114,7 @@ const stopLiveArchiveRecording = async (
       archiveUploadStatus: uploadStatus || admin.firestore.FieldValue.delete(),
       archivePrimaryFile: primaryFile?.fileName || admin.firestore.FieldValue.delete(),
       archiveFileCount: files.length,
+      ...(primaryFileBucket ? {archiveBucket: primaryFileBucket} : {}),
       archiveReadyAt: replayReady ? admin.firestore.FieldValue.serverTimestamp() : admin.firestore.FieldValue.delete(),
       archiveError: replayReady ?
         admin.firestore.FieldValue.delete() :
@@ -9048,9 +9135,9 @@ const stopLiveArchiveRecording = async (
         functions.logger.error("Could not promote MindLoom live post to replay", {sessionId, error});
       }
     }
-    if (replayReady && recordingConfig.storage.bucket) {
+    if (replayReady && primaryFileBucket) {
       await restrictLiveArchiveObjectsToServerAccess({
-        bucketName: recordingConfig.storage.bucket,
+        bucketName: primaryFileBucket,
         objectPaths: files.map((file) => file.fileName),
         objectPrefix,
       });
@@ -9166,7 +9253,6 @@ export const reconcilePendingLiveReplayArchives = functions.pubsub
   .schedule("every 5 minutes")
   .onRun(async () => {
     const recordingConfig = getAgoraRecordingConfig();
-    if (!recordingConfig.storage.bucket) return undefined;
 
     const [pending, timedOut] = await Promise.all([
       db.collection("live_sessions")
@@ -9175,7 +9261,7 @@ export const reconcilePendingLiveReplayArchives = functions.pubsub
         .get(),
       db.collection("live_sessions")
         .where("archiveStatus", "==", "FAILED")
-        .where("archiveError", "==", liveArchiveProcessingTimedOutMessage)
+        .where("archiveError", "in", liveArchiveProcessingTimedOutMessages)
         .limit(100)
         .get(),
     ]);
@@ -9190,8 +9276,10 @@ export const reconcilePendingLiveReplayArchives = functions.pubsub
       const session = (snapshot.data() || {}) as Record<string, unknown>;
       const isLateRecovery = String(session.archiveStatus || "").trim().toUpperCase() === "FAILED";
       const primaryFile = String(session.archivePrimaryFile || "").trim();
-      const primaryFileExists = primaryFile && await liveArchivePrimaryFileExists(primaryFile);
-      if (!primaryFileExists) {
+      const primaryFileBucket = primaryFile ?
+        await findLiveArchivePrimaryFileBucket(session, primaryFile) :
+        undefined;
+      if (!primaryFileBucket) {
         if (!isLateRecovery && liveArchiveProcessingHasExpired(session)) {
           await updateLiveArchiveFields(snapshot.ref, {
             archiveStatus: "FAILED",
@@ -9209,6 +9297,7 @@ export const reconcilePendingLiveReplayArchives = functions.pubsub
       try {
         await updateLiveArchiveFields(snapshot.ref, {
           archiveStatus: "READY",
+          archiveBucket: primaryFileBucket,
           archiveReadyAt: admin.firestore.FieldValue.serverTimestamp(),
           archiveError: admin.firestore.FieldValue.delete(),
         });
@@ -9218,7 +9307,7 @@ export const reconcilePendingLiveReplayArchives = functions.pubsub
         );
         await promoteMindLoomLivePostToReplay(snapshot.id, session);
         await restrictLiveArchiveObjectsToServerAccess({
-          bucketName: recordingConfig.storage.bucket,
+          bucketName: primaryFileBucket,
           objectPaths: [primaryFile],
           objectPrefix: String(session.archiveObjectPrefix || "").trim(),
         });
