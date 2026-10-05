@@ -399,7 +399,7 @@ struct TransactionActivityDetailSheet: View {
                             .font(.system(size: 44))
                             .foregroundStyle(statusTint)
 
-                        Text(transaction.title)
+                        Text(AppErrorMapper.neutralizingPartnerNames(transaction.title))
                             .font(.title3.weight(.bold))
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity)

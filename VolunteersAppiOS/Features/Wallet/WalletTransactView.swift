@@ -825,7 +825,7 @@ struct WalletTransactView: View {
                     .foregroundStyle(.blue)
 
                 if let receipt = viewModel.activeTransferReceipt {
-                    Text(receipt.subtitle)
+                    Text(AppErrorMapper.neutralizingPartnerNames(receipt.subtitle))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     HStack(spacing: 8) {
@@ -1255,7 +1255,7 @@ struct WalletTransactView: View {
             HStack(alignment: .top, spacing: 10) {
                 CountryFlagBadge(country: country, size: 40)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(item.title)
+                    Text(AppErrorMapper.neutralizingPartnerNames(item.title))
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                     if let name = item.recipientName?.trimmedNonEmpty {
@@ -1938,7 +1938,7 @@ struct WalletTransactView: View {
         let phone = beneficiary.phone?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let country = beneficiary.country?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let parts = [network, phone, country].filter { !$0.isEmpty }
-        return parts.isEmpty ? "Mobile money recipient" : parts.joined(separator: " • ")
+        return parts.isEmpty ? "Mobile money recipient" : AppErrorMapper.neutralizingPartnerNames(parts.joined(separator: " • "))
     }
 
     @ViewBuilder
@@ -3189,11 +3189,11 @@ private struct WalletTransferReceiptSheet: View {
                             isAnimating: shouldAnimateRefreshIcon
                         )
 
-                        Text(workingReceipt.title)
+                        Text(AppErrorMapper.neutralizingPartnerNames(workingReceipt.title))
                             .font(.title2.weight(.bold))
                             .frame(maxWidth: .infinity)
 
-                        Text(workingReceipt.subtitle)
+                        Text(AppErrorMapper.neutralizingPartnerNames(workingReceipt.subtitle))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -3971,7 +3971,7 @@ private struct TransferReviewRow: View {
             Text(label)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text(value)
+            Text(AppErrorMapper.neutralizingPartnerNames(value))
                 .font(.body.weight(.semibold))
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -3988,7 +3988,7 @@ private struct TransferReviewStatusCard: View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(tint)
-            Text(message)
+            Text(AppErrorMapper.neutralizingPartnerNames(message))
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -4429,7 +4429,7 @@ private struct TransactionHistorySearchSheet: View {
                             HStack(spacing: 10) {
                                 CountryFlagBadge(country: item.recipientCountry, size: 36)
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(item.title)
+                                    Text(AppErrorMapper.neutralizingPartnerNames(item.title))
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.primary)
                                     if let name = item.recipientName?.trimmingCharacters(in: .whitespacesAndNewlines),

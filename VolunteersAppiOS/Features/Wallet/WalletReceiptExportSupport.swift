@@ -207,7 +207,7 @@ enum WalletReceiptExportSupport {
     private static func compactRows(_ rows: [(String, String?)]) -> [(String, String)] {
         rows.compactMap { label, value in
             guard let cleaned = clean(value) else { return nil }
-            return (label, cleaned)
+            return (label, AppErrorMapper.neutralizingPartnerNames(cleaned))
         }
     }
 

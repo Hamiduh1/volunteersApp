@@ -165,8 +165,22 @@ final class GlobalWalletHomeViewModel: ObservableObject {
     @Published private(set) var isLocalEquivalentLoading = false
 
     @Published var isLoading = false
-    @Published var statusMessage: String?
-    @Published var errorMessage: String?
+    @Published var statusMessage: String? {
+        didSet {
+            if let statusMessage {
+                let neutral = AppErrorMapper.neutralizingPartnerNames(statusMessage)
+                if neutral != statusMessage { self.statusMessage = neutral }
+            }
+        }
+    }
+    @Published var errorMessage: String? {
+        didSet {
+            if let errorMessage {
+                let neutral = AppErrorMapper.neutralizingPartnerNames(errorMessage)
+                if neutral != errorMessage { self.errorMessage = neutral }
+            }
+        }
+    }
     @Published private(set) var hostedWalletSetupState: HostedWalletSetupState = .setupRequired(provider: .afriex, detail: nil)
     @Published private(set) var isActivatingHostedWallet = false
     @Published private(set) var hostedWalletSetupNote: String?
@@ -479,26 +493,26 @@ final class GlobalWalletHomeViewModel: ObservableObject {
             return
         }
         if direction == .deposit && isBankMethod(method) && isSwiftBankMethod(method) {
-            errorMessage = "SWIFT banks cannot deposit or fund—Afriex SWIFT is payout/withdraw only. Use mobile money where available, or a local bank. Cards are for Stripe withdrawals only."
+            errorMessage = "SWIFT banks cannot deposit or fund—SWIFT is payout/withdraw only. Use mobile money where available, or a local bank. Cards are for withdrawals only."
             return
         }
         if direction == .deposit && isBankMethod(method) && !isAfriexReadyLocalBankMethod(method) {
             if let country = method.country?.trimmedNonEmpty, isSwiftOnlyPayoutCountry(country) {
-                errorMessage = "Banks in \(country) are SWIFT payout-only. Fund with mobile money where available. Cards are for Stripe withdrawals only."
+                errorMessage = "Banks in \(country) are SWIFT payout-only. Fund with mobile money where available. Cards are for withdrawals only."
             } else {
-                errorMessage = "This bank is not ready for Afriex local-bank funding. Activate the local bank route in Payment Methods first."
+                errorMessage = "This bank is not ready for local-bank funding. Activate the local bank route in Payment Methods first."
             }
             return
         }
         if direction == .withdraw && isCardMethod(method) && !isExternalPayoutReady(method) {
-            errorMessage = "This card is not linked for Stripe withdrawals yet. Use mobile money or a verified bank account, or finish card payout setup."
+            errorMessage = "This card is not linked for withdrawals yet. Use mobile money or a verified bank account, or finish card payout setup."
             return
         }
         if direction == .withdraw && isBankMethod(method) && !isAfriexReadyBankMethod(method) {
             if let country = method.country?.trimmedNonEmpty, isSwiftOnlyPayoutCountry(country) {
-                errorMessage = "Activate this SWIFT bank as an Afriex payout route in Payment Methods, or withdraw with a card or mobile money instead."
+                errorMessage = "Activate this SWIFT bank as a payout route in Payment Methods, or withdraw with a card or mobile money instead."
             } else {
-                errorMessage = "This bank is not ready for Afriex withdrawals. Activate the bank route in Payment Methods first."
+                errorMessage = "This bank is not ready for withdrawals. Activate the bank route in Payment Methods first."
             }
             return
         }
@@ -632,7 +646,7 @@ final class GlobalWalletHomeViewModel: ObservableObject {
                             note: "Wallet cash-out"
                         )
                         if isCardMethod(method) {
-                            message = "Withdrawal submitted. Stripe card payout is processing and may take time to settle."
+                            message = "Withdrawal submitted. Card payout is processing and may take time to settle."
                         } else {
                             message = transferResult.message
                         }
@@ -680,12 +694,12 @@ final class GlobalWalletHomeViewModel: ObservableObject {
         }
         if isBankMethod(method) {
             if isSwiftBankMethod(method) || (method.country?.trimmedNonEmpty).map(isSwiftOnlyPayoutCountry) == true {
-                return "SWIFT banks cannot deposit—Afriex SWIFT is payout/withdraw only. Use mobile money where available. Cards are for Stripe withdrawals only."
+                return "SWIFT banks cannot deposit—SWIFT is payout/withdraw only. Use mobile money where available. Cards are for withdrawals only."
             }
             if !isAfriexReadyLocalBankMethod(method) {
-                return "Activate this local bank as an Afriex funding route in Payment Methods."
+                return "Activate this local bank as a funding route in Payment Methods."
             }
-            return "Local bank funding collects through Afriex where supported."
+            return "Local bank funding is collected where supported."
         }
         if isMobileMoneyMethod(method) {
             let verificationStatus = (method.verificationStatus ?? "")
@@ -711,26 +725,26 @@ final class GlobalWalletHomeViewModel: ObservableObject {
         }
         if isCardMethod(method) {
             if !isStripeSupportedCardWithdrawCountry(method) {
-                return "Card withdrawals require a Stripe-supported payout country. Update the card country or profile country."
+                return "Card withdrawals require a supported payout country. Update the card country or profile country."
             }
             if isExternalPayoutReady(method) { return nil }
-            return "Link this card for Stripe withdrawals in Payment Methods before withdrawing to it."
+            return "Link this card for withdrawals in Payment Methods before withdrawing to it."
         }
         if isBankMethod(method) {
             if isSwiftBankMethod(method) {
                 if !isAfriexReadyBankMethod(method) {
-                    return "Activate this SWIFT bank as an Afriex payout route in Payment Methods. Or withdraw with a card or mobile money."
+                    return "Activate this SWIFT bank as a payout route in Payment Methods. Or withdraw with a card or mobile money."
                 }
-                return "SWIFT withdraw sends to this international bank via Afriex."
+                return "SWIFT withdraw sends to this international bank."
             }
             if !isAfriexReadyBankMethod(method) {
                 if let country = method.country?.trimmedNonEmpty, isSwiftOnlyPayoutCountry(country) {
-                    return "This country is SWIFT payout-only. Save a SWIFT bank for Afriex withdraw, or use a card or mobile money."
+                    return "This country is SWIFT payout-only. Save a SWIFT bank to withdraw, or use a card or mobile money."
                 }
                 if let country = method.country?.trimmedNonEmpty, !isAfriexBankRecipientCountry(country) {
-                    return "Bank withdrawals are limited to Afriex-supported Local and SWIFT countries."
+                    return "Bank withdrawals are limited to supported Local and SWIFT countries."
                 }
-                return "Activate this bank as an Afriex payout route in Payment Methods before withdrawing to it."
+                return "Activate this bank as a payout route in Payment Methods before withdrawing to it."
             }
             return nil
         }

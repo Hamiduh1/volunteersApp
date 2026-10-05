@@ -253,11 +253,25 @@ final class WalletTransactViewModel: ObservableObject {
     @Published var isCreatingBeneficiary = false
     @Published var isVerifyingMobileRecipient = false
     @Published var isVerifyingBankRecipient = false
-    @Published var statusMessage: String?
+    @Published var statusMessage: String? {
+        didSet {
+            if let statusMessage {
+                let neutral = AppErrorMapper.neutralizingPartnerNames(statusMessage)
+                if neutral != statusMessage { self.statusMessage = neutral }
+            }
+        }
+    }
     @Published private(set) var lastSubmittedPayoutRequestId: String?
     @Published private(set) var activeTransferPayoutRequestId: String?
     @Published private(set) var activeTransferReceipt: WalletTransferReceiptRecord?
-    @Published var errorMessage: String?
+    @Published var errorMessage: String? {
+        didSet {
+            if let errorMessage {
+                let neutral = AppErrorMapper.neutralizingPartnerNames(errorMessage)
+                if neutral != errorMessage { self.errorMessage = neutral }
+            }
+        }
+    }
     @Published private(set) var conversionError: String?
     @Published private(set) var isSendingReceiptDelivery = false
     @Published private(set) var receiptDeliveryMessage: String?
@@ -573,18 +587,7 @@ final class WalletTransactViewModel: ObservableObject {
             return nil
         }
 
-        var display = trimmed
-        display = display.replacingOccurrences(
-            of: "Afriex Business API",
-            with: "payment partner",
-            options: [.caseInsensitive]
-        )
-        display = display.replacingOccurrences(
-            of: "Afriex",
-            with: "payment partner",
-            options: [.caseInsensitive]
-        )
-        return display
+        return AppErrorMapper.neutralizingPartnerNames(trimmed)
     }
 
     var isWalletInsufficient: Bool {
@@ -772,15 +775,15 @@ final class WalletTransactViewModel: ObservableObject {
             let last4 = beneficiary.accountLast4?.trimmedNonEmpty
                 ?? beneficiary.accountNumber?.trimmedNonEmpty.map { String($0.suffix(4)) }
             if let last4, !last4.isEmpty {
-                return "\(bankName) ending in \(last4)"
+                return AppErrorMapper.neutralizingPartnerNames("\(bankName) ending in \(last4)")
             }
-            return bankName
+            return AppErrorMapper.neutralizingPartnerNames(bankName)
         }
         let network = beneficiary.network?.trimmedNonEmpty ?? "Mobile money"
         if let phone = beneficiary.phone?.trimmedNonEmpty {
-            return "\(network) • \(phone)"
+            return AppErrorMapper.neutralizingPartnerNames("\(network) • \(phone)")
         }
-        return network
+        return AppErrorMapper.neutralizingPartnerNames(network)
     }
 
     var filteredRecipientMethods: [PaymentMethodRecord] {
@@ -2133,7 +2136,7 @@ final class WalletTransactViewModel: ObservableObject {
         }
         if destinationType == .beneficiary,
            containsMobileMoneyFundingOption(in: fundingPickerOptions) {
-            return "Prefer a charge-ready Stripe card to fund mobile money payouts, or use verified mobile money / local bank."
+            return "Prefer a charge-ready card to fund mobile money payouts, or use verified mobile money / local bank."
         }
         return hostedWalletActivationRequiredMessage
     }
@@ -2268,7 +2271,7 @@ final class WalletTransactViewModel: ObservableObject {
             quote.totalDebitCurrency?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased().trimmedNonEmpty ??
             walletLedgerCurrency
         let label = quote.corridorFeeLabel?.trimmedNonEmpty ?? "Transfer fee"
-        let resolvedLabel = label.lowercased().contains("afriex") ? "Transfer fee" : label
+        let resolvedLabel = AppErrorMapper.neutralizingPartnerNames(label) != label ? "Transfer fee" : label
         return (
             label: resolvedLabel,
             value: "\(currency) \(String(format: "%.2f", feeAmount))"
@@ -2673,7 +2676,7 @@ final class WalletTransactViewModel: ObservableObject {
            let method = selectedFundingMethod,
            !isChargeReadyCardFundingMethod(method) {
             errorMessage = cardFundingIneligibilityReason(method)
-                ?? "Link this card for Stripe charges before funding Send Money."
+                ?? "Link this card for charges before funding Send Money."
             return
         }
         if isTransferBlockedByInsufficientBalance {
@@ -3042,7 +3045,7 @@ final class WalletTransactViewModel: ObservableObject {
     }
 
     func providerHostedRecipientMethodDisplayLabel(_ method: PaymentMethodRecord) -> String {
-        providerHostedRecipientMethodLabel(method)
+        AppErrorMapper.neutralizingPartnerNames(providerHostedRecipientMethodLabel(method))
     }
 
     func clearTransferSupportContext() {
@@ -3484,13 +3487,13 @@ final class WalletTransactViewModel: ObservableObject {
             if isBankBeneficiary(recipient) {
                 guard let country = remittanceCountryName(from: recipient.country),
                       isAfriexBankRecipientCountry(country) else {
-                    return "Bank recipients are limited to Afriex-supported Local and SWIFT countries."
+                    return "Bank recipients are limited to supported Local and SWIFT countries."
                 }
             } else {
                 let country = remittanceCountryName(from: recipient.country)
                     ?? inferredCountryFromPhone(recipient.phone)
                 guard let country, isAfriexLiveMobileMoneyCountry(country) else {
-                    return "Mobile money recipients are limited to Afriex live corridor countries."
+                    return "Mobile money recipients are limited to supported corridor countries."
                 }
             }
             return nil
@@ -4094,7 +4097,7 @@ final class WalletTransactViewModel: ObservableObject {
         if method.requiresRelinkForCharges == true {
             return "Re-link this card in Payment Methods before using it to fund Send Money."
         }
-        return "Link this card for Stripe charges in Payment Methods to fund Send Money (including mobile money payouts)."
+        return "Link this card for charges in Payment Methods to fund Send Money (including mobile money payouts)."
     }
 
     private func isAchVerifiedBankFundingMethod(_ method: PaymentMethodRecord) -> Bool {
@@ -4317,14 +4320,14 @@ final class WalletTransactViewModel: ObservableObject {
                     ?? method.network?.trimmedNonEmpty
                     ?? method.type?.trimmedNonEmpty
                     ?? "Funding Method")
-        return base
+        return AppErrorMapper.neutralizingPartnerNames(base)
     }
 
     private func fundingMethodSubtitle(_ method: PaymentMethodRecord) -> String {
         switch fundingKind(for: method) {
         case .card:
             let tail = method.last4?.trimmedNonEmpty ?? "****"
-            return "Card (Stripe) • ••••\(tail)"
+            return "Card • ••••\(tail)"
         case .bank:
             let tail = method.last4?.trimmedNonEmpty ?? method.accountNumber?.suffix(4).description ?? "****"
             if isSwiftBankMethod(method) {

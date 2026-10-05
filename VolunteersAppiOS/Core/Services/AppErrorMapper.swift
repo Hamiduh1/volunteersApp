@@ -112,6 +112,7 @@ enum AppErrorMapper {
 
         if lower.contains("afriex")
             || lower.contains("dahabshiil")
+            || lower.contains("stripe")
             || lower.contains("provider-hosted wallet")
             || lower.contains("hosted wallet") && lower.contains("provider") {
             return replaceProviderBranding(in: trimmed)
@@ -120,13 +121,45 @@ enum AppErrorMapper {
         return trimmed
     }
 
+    private static let partnerNamePattern = "(?:Stripe|Afriex|Dahabshiil)"
+
+    /// Display-only cleanup that hides payment partner names (Stripe, Afriex, Dahabshiil) from user-facing text.
+    /// Never apply to identifiers, payload values, or anything written back to Firestore.
+    static func neutralizingPartnerNames(_ text: String) -> String {
+        let lower = text.lowercased()
+        guard lower.contains("stripe") || lower.contains("afriex") || lower.contains("dahabshiil") else {
+            return text
+        }
+        let p = partnerNamePattern
+        let rules: [(String, String)] = [
+            ("\\s*\\(\\s*\(p)(?:\\s+[A-Za-z]+)*\\s*\\)", ""),
+            ("\\b\(p)\\s+(?=(?:card|bank|account|payout|wallet|transfer|charge|withdrawal|withdraw|funding|route|mobile|local|swift|ach)s?\\b)", ""),
+            ("\\s+(?:via|through|by|on|with)\\s+\(p)(?:\\s+(?:Business\\s+API|Connect))?\\b", ""),
+            ("\\b\(p)\\s+Business\\s+API\\b", "payment provider"),
+            ("\\b\(p)\\s+Connect(?:ed)?\\b", "payout"),
+            ("\\b\(p)[-_](?=[A-Za-z])", ""),
+            ("\\b\(p)'s\\b", "the payment provider's"),
+            ("\\b\(p)\\b", "payment provider"),
+            ("payment provider(?:\\s+payment provider)+", "payment provider"),
+            ("\\b(?:the|a|an)\\s+the\\s+payment provider", "the payment provider"),
+            ("\\ban\\s+payment provider", "a payment provider"),
+            ("[ \\t]{2,}", " "),
+            ("\\s+([.,;:!?])", "$1")
+        ]
+        var result = text
+        for (pattern, template) in rules {
+            result = result.replacingOccurrences(
+                of: pattern,
+                with: template,
+                options: [.regularExpression, .caseInsensitive]
+            )
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private static func replaceProviderBranding(in message: String) -> String {
-        var result = message
+        var result = neutralizingPartnerNames(message)
         let replacements = [
-            "Afriex",
-            "afriex",
-            "Dahabshiil",
-            "dahabshiil",
             "provider-hosted wallet",
             "hosted wallet",
         ]
@@ -320,7 +353,7 @@ enum AppErrorMapper {
         if lower.contains("required permission for this endpoint")
             || lower.contains("does not have the required permission")
             || (lower.contains("required permission") && lower.contains("acct_")) {
-            return "Your Stripe payout account needs to be set up again. Open Payment Methods, tap Reset Payout Setup, then Continue Setup and link this payment method again."
+            return "Your card payout account needs to be set up again. Open Payment Methods, tap Reset Payout Setup, then Continue Setup and link this payment method again."
         }
         if lower.contains("only live keys can access")
             || lower.contains("test mode account link for an account that was created in live mode") {

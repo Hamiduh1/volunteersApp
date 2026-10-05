@@ -1824,16 +1824,20 @@ struct GlobalWalletHomeView: View {
             let accountNumber = beneficiary.accountNumber?.trimmingCharacters(in: .whitespacesAndNewlines)
             let accountTail = accountLast4?.isEmpty == false ? accountLast4 : accountNumber.map { String($0.suffix(4)) }
             let account = accountTail.map { "Acct ••••\($0)" }
-            return [bankName, account, beneficiary.institutionCode?.trimmingCharacters(in: .whitespacesAndNewlines)]
-                .compactMap { $0 }
-                .filter { !$0.isEmpty }
-                .joined(separator: " · ")
+            return AppErrorMapper.neutralizingPartnerNames(
+                [bankName, account, beneficiary.institutionCode?.trimmingCharacters(in: .whitespacesAndNewlines)]
+                    .compactMap { $0 }
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " · ")
+            )
         }
 
-        return [beneficiary.network, beneficiary.phone]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .joined(separator: " · ")
+        return AppErrorMapper.neutralizingPartnerNames(
+            [beneficiary.network, beneficiary.phone]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: " · ")
+        )
     }
 
     private func beneficiaryBankRouteLabel(_ beneficiary: BeneficiaryRecord) -> String {
@@ -2689,7 +2693,7 @@ struct WalletFundingView: View {
                                 .font(.headline)
                             Text(direction == .deposit ?
                                  "Fund with mobile money or a local bank where supported. SWIFT cannot deposit." :
-                                 "Withdraw to mobile money, a local or SWIFT bank (Afriex), or a card (Stripe).")
+                                 "Withdraw to mobile money, a local or SWIFT bank, or a card.")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
@@ -3550,6 +3554,7 @@ private struct HomeBankBeneficiaryEditorSheet: View {
             .replacingOccurrences(of: " ", with: "_")
     }
 }
+
 
 
 
