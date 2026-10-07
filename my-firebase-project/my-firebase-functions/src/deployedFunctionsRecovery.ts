@@ -25606,3 +25606,137 @@ export const pollAfriexTransactionStatus = functions.runWith({enforceAppCheck: t
       rawStatus: asNonEmptyString(payoutData.providerRawStatus) || null,
     };
   });
+
+// First-party mobile money platform fees (read-only selector support).
+
+// This collection is intentionally separate from Stripe orders and wallet
+// requests: these are first-party service fees, never user-held funds.
+const firstPartyMobileMoneyFeeOrders = db.collection("platform_fee_mobile_money_orders");
+
+const isPendingFirstPartyMobileMoneyFeeOrder = (status: unknown): boolean => {
+  const normalized = String(status || "").trim().toUpperCase();
+  return ["COLLECTION_PENDING", "PENDING_PROVIDER", "PROCESSING_PROVIDER"].includes(normalized);
+};
+
+const firstPartyMobileMoneyCollectionMessage = (status: "PENDING" | "COMPLETED" | "FAILED"): string => {
+  switch (status) {
+  case "COMPLETED":
+    return "Mobile money payment confirmed. Your service is now active.";
+  case "FAILED":
+    return "We could not complete this mobile money payment. No service was activated.";
+  default:
+    return "Approve the mobile money prompt on your phone. Your service activates after confirmation.";
+  }
+};
+
+const isFirstPartyMobileMoneyFeeCollectionEnabled = async (): Promise<boolean> => {
+  if (getMobileMoneyProviderName() !== "AFRIEX") return false;
+  if (!isAfriexRuntimeFlagEnabled("AFRIEX_FIRST_PARTY_MOBILE_MONEY_FEE_COLLECTIONS_ENABLED")) {
+    return false;
+  }
+  const config = await db.collection("app_config").doc("system_config").get();
+  return config.get("enableFirstPartyMobileMoneyFeeCollection") === true;
+};
+
+// Read-only eligibility and status for the platform fee payment selector.
+// Stripe remains the default; mobile money is offered only when this reports
+// an eligible verified method on a live collection corridor.
+export const getPlatformFeeMobileMoneyOptions = functions.runWith({enforceAppCheck: true})
+  .https.onCall(async (data, context) => {
+    if (!context.auth?.uid) throw new functions.https.HttpsError("unauthenticated", "You must be logged in.");
+    const userId = context.auth.uid;
+    const payload = (data || {}) as {kind?: unknown; orderId?: unknown};
+
+    const orderId = asNonEmptyString(payload.orderId);
+    if (orderId) {
+      const orderSnap = await firstPartyMobileMoneyFeeOrders.doc(orderId).get();
+      const order = (orderSnap.data() || {}) as Record<string, unknown>;
+      if (!orderSnap.exists || asNonEmptyString(order.buyerId) !== userId) {
+        throw new functions.https.HttpsError("not-found", "Payment not found.");
+      }
+      const status = String(order.status || "").trim().toUpperCase();
+      return {
+        orderId,
+        kind: String(order.kind || ""),
+        status,
+        pending: isPendingFirstPartyMobileMoneyFeeOrder(status),
+        accessUnlocked: status === "COMPLETED",
+        charged: status === "COMPLETED",
+        message: asNonEmptyString(order.paymentDetail) || firstPartyMobileMoneyCollectionMessage(
+          status === "COMPLETED" ? "COMPLETED" : (status === "FAILED" ? "FAILED" : "PENDING")
+        ),
+        amountUsd: roundMoney(Number(order.amountUsd || 0)),
+        sourceAmount: Number(order.sourceAmount || 0) || null,
+        sourceCurrency: asNonEmptyString(order.sourceCurrency) || null,
+        paymentMethodLast4: asNonEmptyString(order.paymentMethodLast4) || null,
+      };
+    }
+
+    const kind = String(payload.kind || "").trim().toUpperCase();
+    if (!["SPONSORED_AD", "BLIND_DATE_JOIN", "BLIND_DATE_REJOIN"].includes(kind)) {
+      throw new functions.https.HttpsError("invalid-argument", "Choose a supported service.");
+    }
+    const feeSettings = await getRuntimeFeeSettings();
+    const amountUsd = roundMoney(Math.max(0, kind === "SPONSORED_AD" ? feeSettings.adPostFeeUsd : feeSettings.blindDateFeeUsd));
+    const liveProvider = String(process.env.MOBILE_MONEY_PROVIDER_MODE || "MANUAL").trim().toUpperCase() === "HTTP_API";
+    if (amountUsd <= 0 || !liveProvider || !(await isFirstPartyMobileMoneyFeeCollectionEnabled())) {
+      return {enabled: false, defaultRail: "STRIPE", amountUsd, methods: []};
+    }
+
+    const methodsSnap = await db.collection("users").doc(userId).collection("payment_methods").get();
+    const rateByCurrency = new Map<string, number | null>();
+    const methods = [];
+    for (const doc of methodsSnap.docs) {
+      const method = (doc.data() || {}) as Record<string, unknown>;
+      if (normalizeMethodType(method.type || method.methodType) !== "MOBILE_MONEY") continue;
+      const phone = normalizeAfriexIdentityPhone(
+        asNonEmptyString(method.phoneNumber, method.phone, method.mobileNumber, method.accountNumber) || ""
+      );
+      const country = asNonEmptyString(method.country) || "";
+      const network = asNonEmptyString(method.network, method.institutionName) || "";
+      const currency = asNonEmptyString(method.currency, resolveMobileMoneyCurrency(method))?.toUpperCase() || "";
+      const name = asNonEmptyString(method.registeredName, method.accountName, method.holderName);
+      let reason: string | null = null;
+      if (method.phoneOwnershipVerified !== true || String(method.verificationStatus || "").trim().toUpperCase() !== "VERIFIED") {
+        reason = "Verify this number before paying with it.";
+      } else if (!name || !phone || !country || !network || !/^[A-Z]{3}$/.test(currency)) {
+        reason = "Update this payment method before paying with it.";
+      } else {
+        try {
+          assertAfriexLiveMobileMoneyDepositForCountry(country);
+        } catch {
+          reason = "Mobile money payment is not available in this country yet.";
+        }
+      }
+      let estimatedLocalAmount: number | null = null;
+      if (!reason) {
+        if (!rateByCurrency.has(currency)) {
+          try {
+            rateByCurrency.set(currency, currency === "USD" ? 1 : await fetchAfriexBusinessExchangeRatePair(
+              resolveAfriexBusinessApiConfig(), currency, "USD"
+            ));
+          } catch (error) {
+            functions.logger.warn("Platform fee mobile money pricing unavailable.", {currency, error});
+            rateByCurrency.set(currency, null);
+          }
+        }
+        const rate = rateByCurrency.get(currency);
+        if (rate && Number.isFinite(rate) && rate > 0) {
+          estimatedLocalAmount = roundMoney(amountUsd / rate);
+        } else {
+          reason = "Live mobile money pricing is temporarily unavailable.";
+        }
+      }
+      methods.push({
+        id: doc.id,
+        network,
+        country,
+        currency,
+        last4: phone.slice(-4),
+        eligible: !reason,
+        reason,
+        estimatedLocalAmount,
+      });
+    }
+    return {enabled: true, defaultRail: "STRIPE", amountUsd, methods};
+  });

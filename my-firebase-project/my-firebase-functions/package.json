@@ -2,7 +2,7 @@
   "name": "my-firebase-functions",
   "private": true,
   "engines": {
-    "node": "20"
+    "node": "22"
   },
   "main": "lib/index.js",
   "scripts": {
@@ -20,7 +20,7 @@
   },
   "devDependencies": {
     "@types/jsonwebtoken": "^9.0.7",
-    "@types/node": "^20.17.10",
+    "@types/node": "^22.20.5",
     "typescript": "^5.7.2"
   }
 }

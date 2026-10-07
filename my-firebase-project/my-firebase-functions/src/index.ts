@@ -45780,6 +45780,7 @@ export {
   deleteEmployerJob,
   deleteOrganizerEvent,
   ensureDatingEligibility,
+  getPlatformFeeMobileMoneyOptions,
   getPortalProfile,
   getRecipientPayoutMethods,
   onChatMessageCreated,
