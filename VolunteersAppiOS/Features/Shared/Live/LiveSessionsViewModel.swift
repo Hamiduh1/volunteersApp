@@ -16,7 +16,7 @@ enum LiveSessionStatusFilter: String, CaseIterable, Identifiable {
         case .all: return "All"
         case .live: return "Live"
         case .scheduled: return "Upcoming"
-        case .ended: return "Past streams"
+        case .ended: return "My replays"
         }
     }
 }
@@ -724,7 +724,9 @@ final class LiveSessionsViewModel: ObservableObject {
         sessions.filter { session in
             let isEnded = matchesStatus(session.status, filter: .ended)
             guard isEnded else { return canDiscoverLiveSession(session) }
-            return canViewReplay(session)
+            // The Live screen lists only the viewer's own replays.
+            let hostId = (session.hostId ?? session.hostUid ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return !hostId.isEmpty && hostId == currentUserId
         }
     }
 

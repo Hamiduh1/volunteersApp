@@ -95,7 +95,6 @@ final class LiveRepository {
     // Firestore allows at most 30 OR branches after query normalization.
     // Never combine `hostId in` with `status in` (e.g. 10 x 9 = 90).
     private static let liveStatusesForHostInQuery = ["LIVE", "live", "active"]
-    private static let endedStatusesForHostInQuery = ["ENDED", "ended", "completed"]
     private static let maxFollowingDiscoveryHosts = 30
 
     private let viewerPresenceStaleAfter: TimeInterval = 90
@@ -231,14 +230,7 @@ final class LiveRepository {
             }
         )
 
-        queries.append(
-            contentsOf: Self.endedStatusesForHostInQuery.map { status in
-                collection
-                    .whereField("replayVisibility", isEqualTo: LiveReplayVisibility.public.rawValue)
-                    .whereField("status", isEqualTo: status)
-                    .limit(to: perQueryLimit)
-            }
-        )
+        // Other hosts' replays are reached through MindLoom and share links, not the Live directory.
 
         // Followers-only discovery must be one host per query so Firestore rules can validate access.
         let following = Array(
@@ -253,15 +245,6 @@ final class LiveRepository {
                     collection
                         .whereField("hostId", isEqualTo: hostId)
                         .whereField("viewAccessMode", isEqualTo: LiveViewAccessMode.followersOnly.rawValue)
-                        .whereField("status", isEqualTo: status)
-                        .limit(to: perQueryLimit)
-                )
-            }
-            for status in Self.endedStatusesForHostInQuery {
-                queries.append(
-                    collection
-                        .whereField("hostId", isEqualTo: hostId)
-                        .whereField("replayVisibility", isEqualTo: LiveReplayVisibility.followersOnly.rawValue)
                         .whereField("status", isEqualTo: status)
                         .limit(to: perQueryLimit)
                 )

@@ -528,7 +528,7 @@ struct LiveSessionsView: View {
                     .font(.headline)
                 Text(viewModel.canHostLive(user: user)
                      ? "Check back soon, or go live and be the first."
-                     : "Live streams and saved replays from hosts you can watch will appear here.")
+                     : "Live streams you can watch and your own replays will appear here.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
