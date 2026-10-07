@@ -2922,6 +2922,18 @@ const buildLiveShareCorsHeaders = (res: functions.Response): void => {
   res.set("Cache-Control", "private, no-store, no-cache, max-age=0");
 };
 
+/** Replay URLs carry a signed access token, so any web origin may fetch them (hls.js loads them with XHR). */
+const applyLiveReplayCorsHeaders = (req: functions.https.Request, res: functions.Response): boolean => {
+  res.set("Access-Control-Allow-Origin", "*");
+  res.set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+  res.set("Access-Control-Allow-Headers", "Range");
+  res.set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Content-Type");
+  res.set("Access-Control-Max-Age", "3600");
+  if (String(req.method || "").toUpperCase() !== "OPTIONS") return false;
+  res.status(204).end();
+  return true;
+};
+
 const buildWebViewerRtcCredentials = (channelName: string): {
   appId: string;
   rtcToken: string;
@@ -3147,6 +3159,7 @@ export const createLiveShareAccessLink = functions.runWith({enforceAppCheck: tru
   });
 
 export const liveReplayAccess = functions.https.onRequest(async (req, res) => {
+  if (applyLiveReplayCorsHeaders(req, res)) return;
   if (!["GET", "HEAD"].includes(String(req.method || "").toUpperCase())) {
     res.status(405).json({error: "Method not allowed. Use GET."});
     return;
@@ -3204,6 +3217,7 @@ export const liveReplayMedia = functions.runWith({
   timeoutSeconds: 120,
   memory: "512MB",
 }).https.onRequest(async (req, res) => {
+  if (applyLiveReplayCorsHeaders(req, res)) return;
   if (!["GET", "HEAD"].includes(String(req.method || "").toUpperCase())) {
     res.status(405).json({error: "Method not allowed. Use GET."});
     return;
@@ -8547,6 +8561,12 @@ const LIVE_ARCHIVE_TERMINAL_STATUSES: AgoraRecordingStatus[] = [
   "FAILED",
   "READY",
 ];
+/** The recorder leaves the channel when its token expires, so it must outlast any broadcast (Agora caps at 24h). */
+const LIVE_ARCHIVE_RECORDER_TOKEN_TTL_SECONDS = 24 * 60 * 60;
+const LIVE_ARCHIVE_ENDED_BEFORE_START_MESSAGE = "Live ended before replay recording finished starting on the server.";
+const LIVE_ARCHIVE_PENDING_UPLOAD_MESSAGE =
+  "Replay files are still being prepared. Playback will be enabled automatically when the upload completes.";
+const LIVE_ARCHIVE_ENDED_SESSION_STATUSES = ["ended", "completed", "closed"];
 const LIVE_ARCHIVE_STOP_METADATA_WAIT_ATTEMPTS = 25;
 const LIVE_ARCHIVE_STOP_METADATA_WAIT_MS = 3000;
 const LIVE_ARCHIVE_PROCESSING_TIMEOUT_MS = Math.max(
@@ -8748,6 +8768,7 @@ const startLiveArchiveRecording = async (
     archiveBucket: recordingConfig.storage.bucket,
   });
 
+  let finalizeAfterStart: Record<string, unknown> | undefined;
   try {
     const acquireResponse = await callAgoraRecordingApi<AgoraAcquireResponse>(
       "/acquire",
@@ -8773,8 +8794,8 @@ const startLiveArchiveRecording = async (
       channelName,
       Number.parseInt(recorderUid, 10),
       RtcRole.SUBSCRIBER,
-      agoraConfig.ttlSeconds,
-      agoraConfig.ttlSeconds
+      Math.max(agoraConfig.ttlSeconds, LIVE_ARCHIVE_RECORDER_TOKEN_TTL_SECONDS),
+      Math.max(agoraConfig.ttlSeconds, LIVE_ARCHIVE_RECORDER_TOKEN_TTL_SECONDS)
     );
 
     const startResponse = await callAgoraRecordingApi<AgoraStartResponse>(
@@ -8804,16 +8825,58 @@ const startLiveArchiveRecording = async (
       throw new Error("Agora did not return a recording SID.");
     }
 
-    await updateLiveArchiveFields(sessionRef, {
-      archiveStatus: "RECORDING",
-      archiveResourceId: resourceId,
-      archiveSid: sid,
-      archiveRecorderUid: recorderUid,
-      archiveObjectPrefix: storage.objectPrefix,
-      archiveStartedAt: admin.firestore.FieldValue.serverTimestamp(),
-      archiveError: admin.firestore.FieldValue.delete(),
+    // The end-of-live trigger may have run while Agora was starting; never overwrite a later state.
+    const claim = await db.runTransaction(async (transaction) => {
+      const current = await transaction.get(sessionRef);
+      const currentData = (current.data() || {}) as Record<string, unknown>;
+      if (!current.exists) return {recorded: false, ended: false, data: currentData};
+      const currentArchiveStatus = normalizeLiveArchiveStatus(currentData.archiveStatus);
+      const endedBeforeStart = currentArchiveStatus === "FAILED" &&
+        String(currentData.archiveError || "").trim() === LIVE_ARCHIVE_ENDED_BEFORE_START_MESSAGE;
+      if (currentArchiveStatus !== "STARTING" && !endedBeforeStart) {
+        return {recorded: false, ended: false, data: currentData};
+      }
+      transaction.set(sessionRef, {
+        archiveStatus: "RECORDING",
+        archiveResourceId: resourceId,
+        archiveSid: sid,
+        archiveRecorderUid: recorderUid,
+        archiveObjectPrefix: storage.objectPrefix,
+        archiveStartedAt: admin.firestore.FieldValue.serverTimestamp(),
+        archiveStoppedAt: admin.firestore.FieldValue.delete(),
+        archiveError: admin.firestore.FieldValue.delete(),
+      }, {merge: true});
+      const liveStatus = String(currentData.status || "").trim().toLowerCase();
+      return {
+        recorded: true,
+        ended: LIVE_ARCHIVE_ENDED_SESSION_STATUSES.includes(liveStatus),
+        data: {
+          ...currentData,
+          archiveStatus: "RECORDING",
+          archiveResourceId: resourceId,
+          archiveSid: sid,
+          archiveRecorderUid: recorderUid,
+          archiveObjectPrefix: storage.objectPrefix,
+        } as Record<string, unknown>,
+      };
     });
+
+    if (!claim.recorded) {
+      functions.logger.warn("Live archive start was superseded; stopping the untracked recorder.", {sessionId});
+      await callAgoraRecordingApi(
+        `/resourceid/${resourceId}/sid/${sid}/mode/${LIVE_ARCHIVE_MODE}/stop`,
+        {cname: channelName, uid: recorderUid, clientRequest: {async_stop: true}},
+        recordingConfig
+      ).catch((stopError) => {
+        functions.logger.warn("Could not stop superseded live archive recorder.", {
+          sessionId,
+          message: extractAgoraRecordingErrorMessage(stopError, "Stop failed."),
+        });
+      });
+      return;
+    }
     functions.logger.info("Live archive recording started", {sessionId});
+    if (claim.ended) finalizeAfterStart = claim.data;
   } catch (error) {
     const message = extractAgoraRecordingErrorMessage(
       error,
@@ -8827,6 +8890,11 @@ const startLiveArchiveRecording = async (
       archiveStatus: "FAILED",
       archiveError: message,
     });
+  }
+
+  if (finalizeAfterStart) {
+    functions.logger.info("Live ended while the recorder was starting; finalizing the replay now.", {sessionId});
+    await stopLiveArchiveRecording(sessionId, finalizeAfterStart);
   }
 };
 
@@ -9051,7 +9119,7 @@ const stopLiveArchiveRecording = async (
 
   if (!channelName || !resourceId || !sid || !recorderUid || !recordingConfig.customerId || !recordingConfig.customerSecret) {
     const archiveError = metadata.archiveStatus === "STARTING" || metadata.archiveStatus === undefined ?
-      "Live ended before replay recording finished starting on the server." :
+      LIVE_ARCHIVE_ENDED_BEFORE_START_MESSAGE :
       "Live replay recording could not be finalized because recorder metadata was missing.";
     functions.logger.warn("Live archive stop skipped because recorder metadata was incomplete.", {
       sessionId,
@@ -9063,18 +9131,45 @@ const stopLiveArchiveRecording = async (
       hasCustomerId: !!recordingConfig.customerId,
       hasCustomerSecret: !!recordingConfig.customerSecret,
     });
-    await updateLiveArchiveFields(sessionRef, {
-      archiveStatus: "FAILED",
-      archiveStoppedAt: admin.firestore.FieldValue.serverTimestamp(),
-      archiveError,
+    const canStopRecorder = !!recordingConfig.customerId && !!recordingConfig.customerSecret;
+    const recorderStartedMeanwhile = await db.runTransaction(async (transaction) => {
+      const current = await transaction.get(sessionRef);
+      if (!current.exists) return false;
+      const currentData = (current.data() || {}) as Record<string, unknown>;
+      const currentMetadata = buildLiveArchiveStopMetadata(currentData, snapshotData, recordingConfig, sessionId);
+      if (canStopRecorder && currentMetadata.archiveStatus === "RECORDING" &&
+        hasLiveArchiveRecorderMetadata(currentMetadata)) {
+        return true;
+      }
+      transaction.set(sessionRef, {
+        archiveStatus: "FAILED",
+        archiveStoppedAt: admin.firestore.FieldValue.serverTimestamp(),
+        archiveError,
+      }, {merge: true});
+      return false;
     });
+    if (recorderStartedMeanwhile) {
+      await stopLiveArchiveRecording(sessionId, snapshotData);
+    }
     return;
   }
 
-  await updateLiveArchiveFields(sessionRef, {
-    archiveStatus: "PROCESSING",
-    archiveStoppedAt: admin.firestore.FieldValue.serverTimestamp(),
+  // The end-of-live trigger and the reconciler can both reach this point; only one may stop the recorder.
+  const claimedStop = await db.runTransaction(async (transaction) => {
+    const current = await transaction.get(sessionRef);
+    if (!current.exists) return false;
+    const currentStatus = normalizeLiveArchiveStatus((current.data() || {}).archiveStatus);
+    if (currentStatus !== "RECORDING" && currentStatus !== "STARTING") return false;
+    transaction.set(sessionRef, {
+      archiveStatus: "PROCESSING",
+      archiveStoppedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, {merge: true});
+    return true;
   });
+  if (!claimedStop) {
+    functions.logger.info("Live archive stop is already being handled", {sessionId});
+    return;
+  }
 
   try {
     const stopResponse = await callAgoraRecordingApi<AgoraStopResponse>(
@@ -9107,18 +9202,16 @@ const stopLiveArchiveRecording = async (
     const replayReady = files.length > 0 && !!primaryFile && !!primaryFileBucket;
     const replayPendingMessage = uploadStatus.toLowerCase() === "backuped" ?
       "Replay files are still transferring to secure storage. Playback will be enabled automatically when the upload completes." :
-      "Replay files are still being prepared. Playback will be enabled automatically when the upload completes.";
+      LIVE_ARCHIVE_PENDING_UPLOAD_MESSAGE;
 
     await updateLiveArchiveFields(sessionRef, {
-      archiveStatus: files.length === 0 ? "FAILED" : (replayReady ? "READY" : "PROCESSING"),
+      archiveStatus: replayReady ? "READY" : "PROCESSING",
       archiveUploadStatus: uploadStatus || admin.firestore.FieldValue.delete(),
       archivePrimaryFile: primaryFile?.fileName || admin.firestore.FieldValue.delete(),
       archiveFileCount: files.length,
       ...(primaryFileBucket ? {archiveBucket: primaryFileBucket} : {}),
       archiveReadyAt: replayReady ? admin.firestore.FieldValue.serverTimestamp() : admin.firestore.FieldValue.delete(),
-      archiveError: replayReady ?
-        admin.firestore.FieldValue.delete() :
-        (files.length === 0 ? "No replay files were returned by the recording service." : replayPendingMessage),
+      archiveError: replayReady ? admin.firestore.FieldValue.delete() : replayPendingMessage,
     });
     functions.logger.info("Live archive finalization result", {
       sessionId,
@@ -9151,9 +9244,21 @@ const stopLiveArchiveRecording = async (
       sessionId,
       message,
     });
+    const agoraErrorCode = axios.isAxiosError(error) ?
+      Number((error.response?.data as Record<string, unknown> | undefined)?.code) :
+      Number.NaN;
+    // Agora 435: nothing was recorded because no one published media.
+    if (agoraErrorCode === 435) {
+      await updateLiveArchiveFields(sessionRef, {
+        archiveStatus: "FAILED",
+        archiveError: "No video was published during this broadcast, so there is no replay.",
+      });
+      return;
+    }
+    // The recorder can stop on its own (idle timeout) and still upload; reconciliation finds the files in storage.
     await updateLiveArchiveFields(sessionRef, {
-      archiveStatus: "FAILED",
-      archiveError: message,
+      archiveStatus: "PROCESSING",
+      archiveError: LIVE_ARCHIVE_PENDING_UPLOAD_MESSAGE,
     });
   }
 };
@@ -9217,7 +9322,7 @@ export const onLiveViewerBlockedKickFromChannel = functions.firestore
   });
 
 export const onLiveSessionCreatedStartArchive = functions.runWith({
-  timeoutSeconds: 120,
+  timeoutSeconds: 540,
   memory: "512MB",
 }).firestore
   .document("live_sessions/{sessionId}")
@@ -9249,10 +9354,104 @@ export const onLiveSessionEndedFinalizeArchive = functions.runWith({
  * Agora retries files marked `backuped` after the stop call. Promote only
  * archives whose actual primary file has reached our private storage bucket.
  */
-export const reconcilePendingLiveReplayArchives = functions.pubsub
+const LIVE_ARCHIVE_STUCK_RECORDER_GRACE_MS = 3 * 60 * 1000;
+const LIVE_ARCHIVE_STUCK_START_GRACE_MS = 15 * 60 * 1000;
+const liveArchiveRecoveryExpiredMessage =
+  "The replay recording never reached storage, so this broadcast can't be replayed.";
+
+/** Finds the host's replay playlist in storage when Agora's stop response never listed it. */
+const discoverLiveArchivePrimaryFile = async (
+  sessionId: string,
+  session: Record<string, unknown>
+): Promise<string | undefined> => {
+  const storedPrefix = sanitizeLiveArchiveObjectPath(String(session.archiveObjectPrefix || ""));
+  const objectPrefix = storedPrefix.split("/").includes(sessionId) ?
+    storedPrefix :
+    buildLiveArchiveObjectPrefix(getAgoraRecordingConfig(), sessionId).joined;
+  if (!objectPrefix) return undefined;
+
+  const hostId = String(session.hostId || session.hostUid || "").trim();
+  const hostAgoraUid = hostId ? String(stableAgoraUidFromFirebaseUid(hostId)) : "";
+  // Individual mode names files `<sid>_<cname>__uid_s_<uid>__uid_e_<av|video|audio>.m3u8`.
+  const rank = (fileName: string): number => {
+    const match = /__uid_s_(\d+)__uid_e_([a-z]+)\.(m3u8|mp4)$/i.exec(fileName);
+    const uid = match?.[1] || "";
+    const track = (match?.[2] || "").toLowerCase();
+    const trackScore = track === "av" ? 2 : (track === "video" ? 1 : 0);
+    return (hostAgoraUid && uid === hostAgoraUid ? 10 : 0) + trackScore;
+  };
+
+  for (const bucketName of liveArchiveBucketCandidates(session)) {
+    try {
+      const [objects] = await getStorage().bucket(bucketName).getFiles({prefix: `${objectPrefix}/`});
+      const playable = objects
+        .map((object) => String(object.name || "").trim())
+        .filter((name) => /\.(m3u8|mp4)$/i.test(name))
+        .sort((left, right) => rank(right) - rank(left));
+      if (playable.length > 0) return playable[0];
+    } catch (error) {
+      functions.logger.warn("Could not list live archive objects for replay discovery.", {
+        sessionId,
+        bucketName,
+        error: String(error),
+      });
+    }
+  }
+  return undefined;
+};
+
+/** The end-of-live trigger can time out or miss a recorder that was still starting; finish those here. */
+const finalizeStuckLiveArchiveRecorders = async (): Promise<void> => {
+  const stuck = await db.collection("live_sessions")
+    .where("archiveStatus", "in", ["STARTING", "RECORDING"])
+    .limit(40)
+    .get();
+  const recordingConfig = getAgoraRecordingConfig();
+
+  for (const snapshot of stuck.docs) {
+    const session = (snapshot.data() || {}) as Record<string, unknown>;
+    const liveStatus = String(session.status || "").trim().toLowerCase();
+    if (!LIVE_ARCHIVE_ENDED_SESSION_STATUSES.includes(liveStatus)) continue;
+
+    const endedAtMs = readFirestoreTimestampMs(session.endedAt) || readFirestoreTimestampMs(session.updatedAt);
+    const sinceEndMs = endedAtMs > 0 ? Date.now() - endedAtMs : Number.POSITIVE_INFINITY;
+    const metadata = buildLiveArchiveStopMetadata(session, session, recordingConfig, snapshot.id);
+    try {
+      if (hasLiveArchiveRecorderMetadata(metadata)) {
+        if (sinceEndMs < LIVE_ARCHIVE_STUCK_RECORDER_GRACE_MS) continue;
+        functions.logger.warn("Finalizing a live replay recorder that was never stopped.", {sessionId: snapshot.id});
+        await stopLiveArchiveRecording(snapshot.id, session);
+      } else if (sinceEndMs >= LIVE_ARCHIVE_STUCK_START_GRACE_MS) {
+        await db.runTransaction(async (transaction) => {
+          const current = await transaction.get(snapshot.ref);
+          if (!current.exists) return;
+          const currentData = (current.data() || {}) as Record<string, unknown>;
+          if (normalizeLiveArchiveStatus(currentData.archiveStatus) !== "STARTING") return;
+          if (String(currentData.archiveSid || "").trim()) return;
+          transaction.set(snapshot.ref, {
+            archiveStatus: "FAILED",
+            archiveError: LIVE_ARCHIVE_ENDED_BEFORE_START_MESSAGE,
+          }, {merge: true});
+        });
+      }
+    } catch (error) {
+      functions.logger.warn("Could not finalize a stuck live replay recorder.", {
+        sessionId: snapshot.id,
+        error: String(error),
+      });
+    }
+  }
+};
+
+export const reconcilePendingLiveReplayArchives = functions.runWith({
+  timeoutSeconds: 540,
+  memory: "512MB",
+}).pubsub
   .schedule("every 5 minutes")
   .onRun(async () => {
     const recordingConfig = getAgoraRecordingConfig();
+
+    await finalizeStuckLiveArchiveRecorders();
 
     const [pending, timedOut] = await Promise.all([
       db.collection("live_sessions")
@@ -9265,17 +9464,29 @@ export const reconcilePendingLiveReplayArchives = functions.pubsub
         .limit(100)
         .get(),
     ]);
-    const recoverable = timedOut.docs.filter((snapshot) => {
+    const recoverable: FirebaseFirestore.QueryDocumentSnapshot[] = [];
+    for (const snapshot of timedOut.docs) {
       const startedAtMs = liveArchiveProcessingStartedAtMs(snapshot.data() || {});
-      return startedAtMs > 0 && Date.now() - startedAtMs < LIVE_ARCHIVE_LATE_UPLOAD_RECOVERY_MS;
-    });
+      if (startedAtMs > 0 && Date.now() - startedAtMs < LIVE_ARCHIVE_LATE_UPLOAD_RECOVERY_MS) {
+        recoverable.push(snapshot);
+      } else {
+        // Leaving the recovery query keeps stale rows from crowding out recent ones.
+        await updateLiveArchiveFields(snapshot.ref, {archiveError: liveArchiveRecoveryExpiredMessage});
+      }
+    }
     let promoted = 0;
     let recovered = 0;
 
     for (const snapshot of [...pending.docs, ...recoverable]) {
       const session = (snapshot.data() || {}) as Record<string, unknown>;
       const isLateRecovery = String(session.archiveStatus || "").trim().toUpperCase() === "FAILED";
-      const primaryFile = String(session.archivePrimaryFile || "").trim();
+      let primaryFile = String(session.archivePrimaryFile || "").trim();
+      if (!primaryFile) {
+        primaryFile = (await discoverLiveArchivePrimaryFile(snapshot.id, session)) || "";
+        if (primaryFile) {
+          await updateLiveArchiveFields(snapshot.ref, {archivePrimaryFile: primaryFile});
+        }
+      }
       const primaryFileBucket = primaryFile ?
         await findLiveArchivePrimaryFileBucket(session, primaryFile) :
         undefined;
