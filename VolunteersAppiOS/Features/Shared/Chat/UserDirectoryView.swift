@@ -344,7 +344,7 @@ struct UserDirectoryView: View {
     private func statusBanner(_ message: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "checkmark.seal.fill")
-                .foregroundStyle(.green)
+                .foregroundStyle(.indigo)
             Text(message)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -354,11 +354,11 @@ struct UserDirectoryView: View {
         .padding(.vertical, 10)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.green.opacity(0.10))
+                .fill(Color.indigo.opacity(0.10))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.green.opacity(0.20), lineWidth: 1)
+                .stroke(Color.indigo.opacity(0.20), lineWidth: 1)
         )
     }
 
@@ -452,16 +452,16 @@ struct UserDirectoryView: View {
                 .padding(.vertical, 10)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(isSent ? Color.green.opacity(0.14) : Color.blue.opacity(0.12))
+                        .fill(isSent ? Color.indigo.opacity(0.14) : Color.blue.opacity(0.12))
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke((isSent ? Color.green : Color.blue).opacity(0.18), lineWidth: 1)
+                        .stroke((isSent ? Color.indigo : Color.blue).opacity(0.18), lineWidth: 1)
                 )
             }
             .buttonStyle(.plain)
             .disabled(isSent || isSending || isBlocking)
-            .foregroundStyle(isSent ? .green : .blue)
+            .foregroundStyle(isSent ? .indigo : .blue)
         }
         .frame(width: 220, alignment: .leading)
         .padding(14)
@@ -588,14 +588,14 @@ struct UserDirectoryView: View {
                     .padding(.vertical, 9)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(isSent ? .green : .blue)
+                .foregroundStyle(isSent ? .indigo : .blue)
                 .background(
                     Capsule(style: .continuous)
-                        .fill(isSent ? Color.green.opacity(0.14) : Color.blue.opacity(0.12))
+                        .fill(isSent ? Color.indigo.opacity(0.14) : Color.blue.opacity(0.12))
                 )
                 .overlay(
                     Capsule(style: .continuous)
-                        .stroke((isSent ? Color.green : Color.blue).opacity(0.18), lineWidth: 1)
+                        .stroke((isSent ? Color.indigo : Color.blue).opacity(0.18), lineWidth: 1)
                 )
                 .disabled(isSent || isSending || isBlocking)
                 .accessibilityLabel(isSent ? "Invitation sent" : "Invite")
@@ -693,7 +693,7 @@ struct UserDirectoryView: View {
             items.append(DirectoryIdentityItem(text: maskedEmail(cleanEmail), icon: "envelope.fill", tint: .teal))
         }
         if !cleanPhone.isEmpty {
-            items.append(DirectoryIdentityItem(text: maskedPhone(cleanPhone), icon: "phone.fill", tint: .green))
+            items.append(DirectoryIdentityItem(text: maskedPhone(cleanPhone), icon: "phone.fill", tint: .indigo))
         }
 
         return items
@@ -761,12 +761,12 @@ struct UserDirectoryView: View {
             Text(isSent ? "Connected" : "Live")
                 .font(.caption2.weight(.semibold))
         }
-        .foregroundStyle(isSent ? .green : Color.blue)
+        .foregroundStyle(isSent ? .indigo : Color.blue)
         .padding(.horizontal, 9)
         .padding(.vertical, 6)
         .background(
             Capsule(style: .continuous)
-                .fill((isSent ? Color.green : Color.blue).opacity(0.12))
+                .fill((isSent ? Color.indigo : Color.blue).opacity(0.12))
         )
     }
 

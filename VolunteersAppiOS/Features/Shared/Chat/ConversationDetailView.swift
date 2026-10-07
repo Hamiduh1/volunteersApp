@@ -5,11 +5,6 @@ import AVFoundation
 import PhotosUI
 import UIKit
 
-private enum ChatMediaBubbleStyle {
-    case standalone
-    case captionCompanion
-}
-
 struct ConversationDetailView: View {
     let user: AppSessionUser
     let conversationId: String
@@ -77,7 +72,7 @@ struct ConversationDetailView: View {
             selectedVideoItems = []
             Task { await viewModel.importChatMediaVideo(from: item) }
         }
-        .sheet(item: $previewMedia) { preview in
+        .fullScreenCover(item: $previewMedia) { preview in
             ChatMediaPreviewSheet(preview: preview) {
                 Task {
                     guard let message = viewModel.messages.first(where: { $0.id == preview.messageId }) else { return }
@@ -98,7 +93,6 @@ struct ConversationDetailView: View {
 
     private var mainContent: some View {
         VStack(spacing: 0) {
-            conversationOverviewStrip
             messagesSection
             composerSection
         }
@@ -108,103 +102,10 @@ struct ConversationDetailView: View {
 
     private var chatBackground: some View {
         ZStack {
-            LinearGradient(
-                colors: [
-                    Color(red: 0.93, green: 0.96, blue: 0.94),
-                    Color(red: 0.90, green: 0.94, blue: 0.98),
-                    Color(.systemBackground)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-
+            ChatPalette.wallpaper
             ChatConversationWallpaper()
-                .opacity(0.42)
         }
         .ignoresSafeArea()
-    }
-
-    private var conversationOverviewStrip: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 12) {
-                conversationHeroAvatar
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(navigationTitle)
-                            .font(.headline.weight(.semibold))
-                            .lineLimit(1)
-                        if !isGroupChat {
-                            Circle()
-                                .fill(viewModel.isOtherParticipantOnline ? Color.green : Color.gray.opacity(0.45))
-                                .frame(width: 8, height: 8)
-                        }
-                    }
-                    Text(conversationOverviewSubtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-
-                Spacer(minLength: 0)
-
-                Text(conversationOverviewBadge)
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(conversationAccentColor)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(conversationAccentColor.opacity(0.14))
-                    )
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    conversationMetaChip(
-                        title: isGroupChat ? "\(memberCount) members" : (viewModel.isOtherParticipantOnline ? "Online now" : "Replies later"),
-                        tint: isGroupChat ? .indigo : (viewModel.isOtherParticipantOnline ? .green : .blue),
-                        background: isGroupChat ? Color.indigo.opacity(0.12) : (viewModel.isOtherParticipantOnline ? Color.green.opacity(0.12) : Color.blue.opacity(0.10)),
-                        iconName: isGroupChat ? "person.3.fill" : (viewModel.isOtherParticipantOnline ? "dot.radiowaves.left.and.right" : "clock.fill")
-                    )
-
-                    conversationMetaChip(
-                        title: "Media ready",
-                        tint: .teal,
-                        background: Color.teal.opacity(0.12),
-                        iconName: "photo.on.rectangle.angled"
-                    )
-
-                    if let lastTimestamp = viewModel.messages.last?.timestamp?.dateValue() {
-                        conversationMetaChip(
-                            title: lastTimestamp.formatted(date: .abbreviated, time: .shortened),
-                            tint: .secondary,
-                            background: Color(.tertiarySystemFill),
-                            iconName: "clock.arrow.circlepath"
-                        )
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .background(
-            .ultraThinMaterial,
-            in: RoundedRectangle(cornerRadius: 22, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(
-                    LinearGradient(
-                        colors: [conversationAccentColor.opacity(0.22), conversationAccentColor.opacity(0.06)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1
-                )
-        )
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
     }
 
     @ViewBuilder
@@ -216,45 +117,46 @@ struct ConversationDetailView: View {
         } else if viewModel.messages.isEmpty {
             Spacer()
             VStack(spacing: 10) {
-                ZStack {
-                    Circle()
-                        .fill(conversationAccentColor.opacity(0.12))
-                        .frame(width: 62, height: 62)
-                    Image(systemName: "bubble.left.and.bubble.right.fill")
-                        .font(.title2.weight(.bold))
-                        .foregroundStyle(conversationAccentColor)
-                }
-                Text("No messages yet")
+                ChatAvatarView(
+                    name: navigationTitle,
+                    urlString: conversationAvatarURL,
+                    isGroup: isGroupChat,
+                    size: 68
+                )
+                Text(navigationTitle)
                     .font(.headline.weight(.semibold))
-                Text("Send the first message to start the conversation.")
-                    .font(.subheadline)
+                    .lineLimit(1)
+                Text("No messages yet. Say hello, or share a photo, video, or voice note.")
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             }
-            .padding(22)
-            .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(.ultraThinMaterial)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .stroke(Color.white.opacity(0.12), lineWidth: 1)
-            )
-            .padding(.horizontal, 24)
+            .padding(.horizontal, 22)
+            .padding(.vertical, 20)
+            .background(ChatPalette.systemChip, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .shadow(color: .black.opacity(0.06), radius: 6, x: 0, y: 2)
+            .padding(.horizontal, 36)
             Spacer()
         } else {
             GeometryReader { geometry in
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 10) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
                             ForEach(Array(viewModel.messages.enumerated()), id: \.offset) { index, message in
-                                if shouldShowDateDivider(current: message, previous: index > 0 ? viewModel.messages[index - 1] : nil) {
+                                let previous = index > 0 ? viewModel.messages[index - 1] : nil
+                                let showsDate = shouldShowDateDivider(current: message, previous: previous)
+                                if showsDate {
                                     timelineDateDivider(for: message)
                                 }
-                                messageRow(message, containerWidth: geometry.size.width)
+                                messageRow(
+                                    message,
+                                    containerWidth: geometry.size.width,
+                                    startsRun: showsDate || previous?.senderId != message.senderId
+                                )
                             }
                         }
                         .padding(.horizontal, horizontalMessagePadding(for: geometry.size.width))
-                        .padding(.vertical)
+                        .padding(.vertical, 10)
                     }
                     .onAppear {
                         guard let lastId = viewModel.messages.last?.id else { return }
@@ -283,198 +185,166 @@ struct ConversationDetailView: View {
     }
 
     @ViewBuilder
-    private func messageRow(_ message: ChatMessageRecord, containerWidth: CGFloat) -> some View {
+    private func messageRow(_ message: ChatMessageRecord, containerWidth: CGFloat, startsRun: Bool) -> some View {
         let isMine = message.senderId == user.uid
-        let isGroup = viewModel.conversation?.isGroupChat ?? false
-        let bubbleWidth = max(180, min(containerWidth * 0.78, 460))
+        let bubbleWidth = max(200, min(containerWidth * 0.8, 460))
         let deleted = message.isDeleted == true
-        let textContent = (message.messageText ?? message.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let bodyColor = deleted ? (isMine ? Color.white.opacity(0.78) : .secondary) : messagePrimaryTextColor(isMine: isMine)
-        let metadataColor = messageMetaTextColor(isMine: isMine)
-        let mediaType = deleted ? nil : resolvedMediaType(for: message)
-        let isMediaOnly = mediaType != nil && textContent.isEmpty
 
-        HStack {
-            if isMine { Spacer(minLength: 32) }
+        ChatSwipeToReplyContainer(isEnabled: !deleted) {
+            viewModel.beginReply(to: message)
+            composerFocused = true
+        } content: {
+            HStack(spacing: 0) {
+                if isMine { Spacer(minLength: 44) }
 
-            VStack(alignment: .leading, spacing: 4) {
-                if isGroup && !isMine {
-                    Text(message.senderDisplayName ?? "Member")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, isMediaOnly ? 4 : 0)
+                messageBubble(
+                    message,
+                    isMine: isMine,
+                    deleted: deleted,
+                    bubbleWidth: bubbleWidth,
+                    startsRun: startsRun
+                )
+                .contextMenu {
+                    messageContextMenu(for: message, deleted: deleted, isMine: isMine)
                 }
 
-                if isMediaOnly, !deleted, let mediaType {
-                    mediaOnlyBubble(
-                        message: message,
-                        mediaType: mediaType,
-                        isMine: isMine,
-                        bubbleWidth: bubbleWidth
-                    )
-                } else {
-                    standardMessageBubble(
-                        message: message,
-                        isMine: isMine,
-                        deleted: deleted,
-                        textContent: textContent,
-                        bodyColor: bodyColor,
-                        metadataColor: metadataColor,
-                        bubbleWidth: bubbleWidth
-                    )
-                }
+                if !isMine { Spacer(minLength: 44) }
             }
-            .contextMenu {
-                messageContextMenu(for: message, deleted: deleted, isMine: isMine)
-            }
-
-            if !isMine { Spacer(minLength: 32) }
         }
+        .padding(.top, startsRun ? 7 : 2)
         .id(message.id ?? "\(message.timestamp?.dateValue().timeIntervalSince1970 ?? 0)")
     }
 
     @ViewBuilder
-    private func standardMessageBubble(
-        message: ChatMessageRecord,
+    private func messageBubble(
+        _ message: ChatMessageRecord,
         isMine: Bool,
         deleted: Bool,
-        textContent: String,
-        bodyColor: Color,
-        metadataColor: Color,
-        bubbleWidth: CGFloat
+        bubbleWidth: CGFloat,
+        startsRun: Bool
     ) -> some View {
-        let hasMedia = !deleted && resolvedMediaType(for: message) != nil
+        let textContent = deleted ? "" : messageText(message)
+        let mediaType = deleted ? nil : resolvedMediaType(for: message)
+        let isVisualMedia = mediaType == "image" || mediaType == "video"
+        let isVoice = mediaType == "audio"
+        let mediaWidth = min(280, bubbleWidth - 6)
+        let showsSender = isGroupChat && !isMine && startsRun
+        let hasReply = !deleted
+            && !(message.replyToText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
 
         VStack(alignment: .leading, spacing: 0) {
-            if let replyText = message.replyToText?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !replyText.isEmpty {
-                replyQuote(for: message, isMine: isMine)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 9)
-                    .padding(.bottom, hasMedia ? 6 : 0)
+            if showsSender {
+                Text(message.senderDisplayName ?? "Member")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(ChatPalette.senderNameColor(for: message.senderId))
+                    .lineLimit(1)
+                    .padding(.horizontal, isVisualMedia ? 6 : 0)
+                    .padding(.top, isVisualMedia ? 2 : 0)
+                    .padding(.bottom, 3)
             }
 
-            if hasMedia {
-                messageMedia(message: message, maxWidth: bubbleWidth, style: .captionCompanion)
-                    .padding(.horizontal, 4)
-                    .padding(.top, message.replyToText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? 0 : 4)
+            if hasReply {
+                replyQuote(for: message, isMine: isMine)
+                    .padding(.bottom, isVisualMedia ? 3 : 5)
             }
 
             if deleted {
-                Text("Message deleted")
-                    .font(.callout.italic())
-                    .foregroundStyle(bodyColor)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-            } else if !textContent.isEmpty {
-                Text(textContent)
-                    .font(.body)
-                    .foregroundStyle(bodyColor)
-                    .padding(.horizontal, 12)
-                    .padding(.top, hasMedia ? 8 : 9)
-                    .padding(.bottom, 4)
-            }
+                textWithInlineMetadata(
+                    Text("\(Image(systemName: "nosign")) \(isMine ? "You deleted this message" : "This message was deleted")")
+                        .italic()
+                        .foregroundStyle(isMine ? ChatPalette.outgoingMeta : ChatPalette.incomingMeta),
+                    message: message,
+                    isMine: isMine
+                )
+            } else if isVisualMedia {
+                ZStack(alignment: .bottomTrailing) {
+                    messageMedia(message: message, width: mediaWidth)
 
-            messageMetadataRow(
-                message: message,
-                isMine: isMine,
-                tint: metadataColor,
-                onMedia: false
-            )
-            .padding(.horizontal, 12)
-            .padding(.bottom, 8)
-            .padding(.top, (deleted || !textContent.isEmpty || hasMedia) ? 0 : 9)
+                    if textContent.isEmpty {
+                        messageMetadata(for: message, isMine: isMine, onMedia: true)
+                            .padding(6)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+                if !textContent.isEmpty {
+                    textWithInlineMetadata(Text(verbatim: textContent), message: message, isMine: isMine)
+                        .padding(.horizontal, 6)
+                        .padding(.top, 5)
+                        .padding(.bottom, 3)
+                }
+            } else if isVoice {
+                messageMedia(message: message, width: bubbleWidth)
+
+                if textContent.isEmpty {
+                    HStack {
+                        Spacer(minLength: 0)
+                        messageMetadata(for: message, isMine: isMine, onMedia: false)
+                    }
+                } else {
+                    textWithInlineMetadata(Text(verbatim: textContent), message: message, isMine: isMine)
+                        .padding(.top, 4)
+                }
+            } else {
+                textWithInlineMetadata(Text(verbatim: textContent), message: message, isMine: isMine)
+            }
         }
-        .frame(maxWidth: bubbleWidth, alignment: .leading)
-        .background(messageBubbleBackground(isMine: isMine))
-        .clipShape(messageBubbleShape(isMine: isMine))
-        .overlay(
-            messageBubbleShape(isMine: isMine)
-                .stroke(messageBubbleStrokeColor(isMine: isMine), lineWidth: 1)
-        )
-        .shadow(
-            color: isMine ? Color.blue.opacity(0.14) : Color.black.opacity(0.04),
-            radius: isMine ? 12 : 8,
-            x: 0,
-            y: 4
+        .padding(.horizontal, isVisualMedia ? 3 : 9)
+        .padding(.vertical, isVisualMedia ? 3 : 6)
+        .frame(maxWidth: isVisualMedia ? mediaWidth + 6 : bubbleWidth, alignment: .leading)
+        .background(
+            ChatBubbleShape(isMine: isMine, showsTail: startsRun)
+                .fill(isMine ? ChatPalette.outgoingBubble : ChatPalette.incomingBubble)
+                .shadow(color: .black.opacity(0.10), radius: 0.5, x: 0, y: 1)
         )
     }
 
-    @ViewBuilder
-    private func mediaOnlyBubble(
-        message: ChatMessageRecord,
-        mediaType: String,
-        isMine: Bool,
-        bubbleWidth: CGFloat
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let replyText = message.replyToText?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !replyText.isEmpty {
-                replyQuote(for: message, isMine: isMine)
-                    .padding(.horizontal, 4)
-            }
+    /// Reserves invisible room at the end of the last line so the time and ticks sit inside the bubble.
+    private func textWithInlineMetadata(_ content: Text, message: ChatMessageRecord, isMine: Bool) -> some View {
+        ZStack(alignment: .bottomTrailing) {
+            Text("\(content)\(Text(verbatim: metadataPlaceholder(for: message, isMine: isMine)).font(.caption2).foregroundStyle(.clear))")
+                .font(.body)
+                .foregroundStyle(ChatPalette.bubbleText)
+                .tint(ChatPalette.brandDeep)
 
-            ZStack(alignment: .bottomTrailing) {
-                messageMedia(
-                    message: message,
-                    maxWidth: bubbleWidth,
-                    style: .standalone
-                )
-
-                LinearGradient(
-                    colors: [Color.black.opacity(0.0), Color.black.opacity(0.52)],
-                    startPoint: .center,
-                    endPoint: .bottom
-                )
-                .allowsHitTesting(false)
-
-                messageMetadataRow(
-                    message: message,
-                    isMine: isMine,
-                    tint: Color.white.opacity(0.92),
-                    onMedia: true
-                )
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(Color.white.opacity(isMine ? 0.08 : 0.14), lineWidth: 1)
-            )
-            .shadow(
-                color: isMine ? Color.blue.opacity(0.16) : Color.black.opacity(0.08),
-                radius: 10,
-                x: 0,
-                y: 4
-            )
+            messageMetadata(for: message, isMine: isMine, onMedia: false)
+                .offset(y: 2)
         }
-        .frame(maxWidth: bubbleWidth, alignment: .leading)
+    }
+
+    private func metadataPlaceholder(for message: ChatMessageRecord, isMine: Bool) -> String {
+        let time = message.timestamp?.dateValue().formatted(date: .omitted, time: .shortened) ?? ""
+        let showsTicks = isMine && message.isDeleted != true
+        return " \u{2007}" + time + (showsTicks ? "\u{2007}\u{2007}\u{2007}" : "")
     }
 
     @ViewBuilder
-    private func messageMetadataRow(
-        message: ChatMessageRecord,
-        isMine: Bool,
-        tint: Color,
-        onMedia: Bool
-    ) -> some View {
-        HStack(spacing: 6) {
+    private func messageMetadata(for message: ChatMessageRecord, isMine: Bool, onMedia: Bool) -> some View {
+        let metaColor: Color = onMedia
+            ? Color.white.opacity(0.95)
+            : (isMine ? ChatPalette.outgoingMeta : ChatPalette.incomingMeta)
+
+        HStack(spacing: 3) {
             if let time = message.timestamp?.dateValue() {
                 Text(time.formatted(date: .omitted, time: .shortened))
-                    .font(.caption2.weight(onMedia ? .semibold : .regular))
-                    .foregroundStyle(tint)
-                    .padding(.horizontal, onMedia ? 7 : 0)
-                    .padding(.vertical, onMedia ? 3 : 0)
-                    .background {
-                        if onMedia {
-                            Capsule(style: .continuous)
-                                .fill(Color.black.opacity(0.34))
-                        }
-                    }
+                    .font(.caption2)
+                    .foregroundStyle(metaColor)
             }
-            if isMine {
-                messageTicks(for: message, onDarkBackground: onMedia)
+            if isMine && message.isDeleted != true {
+                ChatTicksView(
+                    state: tickState(for: message),
+                    tint: metaColor,
+                    readTint: onMedia ? Color(red: 0.55, green: 0.85, blue: 1.0) : ChatPalette.readTick
+                )
+            }
+        }
+        .padding(.horizontal, onMedia ? 6 : 0)
+        .padding(.vertical, onMedia ? 2 : 0)
+        .background {
+            if onMedia {
+                Capsule(style: .continuous)
+                    .fill(Color.black.opacity(0.38))
             }
         }
     }
@@ -488,8 +358,18 @@ struct ConversationDetailView: View {
         if !deleted {
             Button {
                 viewModel.beginReply(to: message)
+                composerFocused = true
             } label: {
                 Label("Reply", systemImage: "arrowshape.turn.up.left")
+            }
+
+            let copyText = messageText(message)
+            if !copyText.isEmpty {
+                Button {
+                    UIPasteboard.general.string = copyText
+                } label: {
+                    Label("Copy", systemImage: "doc.on.doc")
+                }
             }
 
             if let shareText = shareText(for: message) {
@@ -512,82 +392,61 @@ struct ConversationDetailView: View {
     private func replyQuote(for message: ChatMessageRecord, isMine: Bool) -> some View {
         if let replyText = message.replyToText?.trimmingCharacters(in: .whitespacesAndNewlines),
            !replyText.isEmpty {
+            let isReplyToSelf = message.replyToSenderId == user.uid
+            let nameColor = isReplyToSelf ? ChatPalette.brand : ChatPalette.senderNameColor(for: message.replyToSenderId)
+
             VStack(alignment: .leading, spacing: 2) {
-                Text(message.replyToSenderName ?? "Reply")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(isMine ? Color.white.opacity(0.88) : .secondary)
+                Text(isReplyToSelf ? "You" : (message.replyToSenderName ?? "Reply"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(nameColor)
+                    .lineLimit(1)
                 Text(replyText)
                     .font(.caption)
-                    .foregroundStyle(isMine ? Color.white.opacity(0.78) : .secondary)
+                    .foregroundStyle(isMine ? ChatPalette.outgoingMeta : ChatPalette.incomingMeta)
                     .lineLimit(2)
             }
-            .padding(.horizontal, 8)
+            .padding(.leading, 12)
+            .padding(.trailing, 8)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                (isMine ? Color.white.opacity(0.14) : Color.white.opacity(0.10)),
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-            )
+            .background(isMine ? ChatPalette.quoteOutgoing : ChatPalette.quoteIncoming)
             .overlay(alignment: .leading) {
                 Rectangle()
-                    .fill(isMine ? Color.white.opacity(0.92) : Color.yellow.opacity(0.85))
-                    .frame(width: 3)
-                    .clipShape(Capsule())
+                    .fill(nameColor)
+                    .frame(width: 4)
             }
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
     }
 
     @ViewBuilder
-    private func messageMedia(
-        message: ChatMessageRecord,
-        maxWidth: CGFloat,
-        style: ChatMediaBubbleStyle = .standalone
-    ) -> some View {
+    private func messageMedia(message: ChatMessageRecord, width: CGFloat) -> some View {
         if let mediaUrl = message.mediaUrl,
            let url = URL(string: mediaUrl),
            let type = resolvedMediaType(for: message) {
-            let width = attachmentPreviewWidth(maxWidth: maxWidth, style: style)
-            let maxHeight = attachmentPreviewMaxHeight(style: style)
+            let playbackId = (message.id?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? (message.id ?? mediaUrl)
+                : mediaUrl
 
             if type == "image" {
-                ChatRemoteImageBubble(
-                    url: url,
-                    width: width,
-                    maxHeight: maxHeight,
-                    style: style
-                ) {
+                ChatRemoteImageBubble(url: url, width: width, maxHeight: 340) {
                     activeInlineVideoMessageId = nil
-                    previewMedia = ChatMediaPreview(
-                        messageId: message.id ?? "",
-                        url: url,
-                        mediaType: type,
-                        canDelete: message.senderId == user.uid
-                    )
+                    previewMedia = mediaPreview(for: message, url: url, type: type)
                 }
             } else if type == "video" {
                 ChatInlineVideoBubble(
-                    messageId: (message.id?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-                        ? (message.id ?? mediaUrl)
-                        : mediaUrl,
+                    messageId: playbackId,
                     url: url,
                     width: width,
-                    height: min(maxHeight, width * 0.72),
-                    style: style,
+                    height: min(340, width * 0.75),
                     activeMessageId: $activeInlineVideoMessageId
                 ) {
                     activeInlineVideoMessageId = nil
-                    previewMedia = ChatMediaPreview(
-                        messageId: message.id ?? "",
-                        url: url,
-                        mediaType: type,
-                        canDelete: message.senderId == user.uid
-                    )
+                    previewMedia = mediaPreview(for: message, url: url, type: type)
                 }
             } else if type == "audio" {
                 ChatInlineVoiceBubble(
-                    messageId: (message.id?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-                        ? (message.id ?? mediaUrl)
-                        : mediaUrl,
+                    messageId: playbackId,
                     url: url,
                     isMine: message.senderId == user.uid,
                     durationHint: nil,
@@ -597,13 +456,21 @@ struct ConversationDetailView: View {
         }
     }
 
-    private func attachmentPreviewWidth(maxWidth: CGFloat, style: ChatMediaBubbleStyle) -> CGFloat {
-        let base = max(180, min(300, maxWidth - (style == .standalone ? 0 : 20)))
-        return style == .standalone ? base : max(150, base)
+    private func mediaPreview(for message: ChatMessageRecord, url: URL, type: String) -> ChatMediaPreview {
+        let isMine = message.senderId == user.uid
+        return ChatMediaPreview(
+            messageId: message.id ?? "",
+            url: url,
+            mediaType: type,
+            canDelete: isMine,
+            senderName: isMine ? "You" : (message.senderDisplayName ?? navigationTitle),
+            sentAt: message.timestamp?.dateValue(),
+            caption: messageText(message)
+        )
     }
 
-    private func attachmentPreviewMaxHeight(style: ChatMediaBubbleStyle) -> CGFloat {
-        style == .standalone ? 360 : 280
+    private func messageText(_ message: ChatMessageRecord) -> String {
+        (message.messageText ?? message.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func shouldShowDateDivider(current: ChatMessageRecord, previous: ChatMessageRecord?) -> Bool {
@@ -618,43 +485,21 @@ struct ConversationDetailView: View {
     @ViewBuilder
     private func timelineDateDivider(for message: ChatMessageRecord) -> some View {
         if let timestamp = message.timestamp?.dateValue() {
-            HStack(spacing: 10) {
-                Rectangle()
-                    .fill(Color.secondary.opacity(0.16))
-                    .frame(height: 1)
-
-                Text(timestamp.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()))
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(.ultraThinMaterial)
-                    )
-
-                Rectangle()
-                    .fill(Color.secondary.opacity(0.16))
-                    .frame(height: 1)
-            }
-            .padding(.vertical, 8)
+            Text(ChatDateLabel.dayLabel(for: timestamp))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(ChatPalette.systemChip, in: Capsule(style: .continuous))
+                .shadow(color: .black.opacity(0.06), radius: 1.5, x: 0, y: 1)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 12)
+                .padding(.bottom, 4)
         }
     }
 
     private func horizontalMessagePadding(for width: CGFloat) -> CGFloat {
-        width > 700 ? 32 : 14
-    }
-
-    private func messagePrimaryTextColor(isMine: Bool) -> Color {
-        isMine ? Color.white.opacity(0.98) : .primary
-    }
-
-    private func messageMetaTextColor(isMine: Bool) -> Color {
-        isMine ? Color.white.opacity(0.76) : .secondary
-    }
-
-    private func messageBubbleStrokeColor(isMine: Bool) -> Color {
-        isMine ? Color.white.opacity(0.06) : Color.white.opacity(0.14)
+        width > 700 ? 32 : 12
     }
 
     private func resolvedMediaType(for message: ChatMessageRecord) -> String? {
@@ -709,61 +554,6 @@ struct ConversationDetailView: View {
         return "Delete Message"
     }
 
-    private func messageBubbleShape(isMine: Bool) -> UnevenRoundedRectangle {
-        UnevenRoundedRectangle(
-            cornerRadii: .init(
-                topLeading: 18,
-                bottomLeading: isMine ? 18 : 6,
-                bottomTrailing: isMine ? 6 : 18,
-                topTrailing: 18
-            ),
-            style: .continuous
-        )
-    }
-
-    @ViewBuilder
-    private func messageBubbleBackground(isMine: Bool) -> some View {
-        Group {
-            if isMine {
-                UnevenRoundedRectangle(
-                    cornerRadii: .init(topLeading: 18, bottomLeading: 18, bottomTrailing: 6, topTrailing: 18),
-                    style: .continuous
-                )
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            Color.blue.opacity(0.88),
-                            Color.indigo.opacity(0.72)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .overlay(alignment: .topTrailing) {
-                    Circle()
-                        .fill(Color.white.opacity(0.08))
-                        .frame(width: 48, height: 48)
-                        .offset(x: 14, y: -14)
-                }
-            } else {
-                UnevenRoundedRectangle(
-                    cornerRadii: .init(topLeading: 18, bottomLeading: 6, bottomTrailing: 18, topTrailing: 18),
-                    style: .continuous
-                )
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            Color(.secondarySystemBackground).opacity(0.98),
-                            Color.white.opacity(0.82)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-            }
-        }
-    }
-
     private var composerSection: some View {
         VStack(spacing: 8) {
             if viewModel.isUploadingMedia || viewModel.isSending || viewModel.isImportingMedia {
@@ -786,190 +576,165 @@ struct ConversationDetailView: View {
                 pendingMediaComposerPreview(pendingMedia)
             }
 
-            HStack(spacing: 10) {
-                Menu {
-                    Button {
-                        composerFocused = false
-                        showPhotoPicker = true
-                    } label: {
-                        Label("Photo", systemImage: "photo")
-                    }
-
-                    Button {
-                        composerFocused = false
-                        showVideoPicker = true
-                    } label: {
-                        Label("Video", systemImage: "video")
-                    }
-
-                    Button {
-                        composerFocused = false
-                        Task { await viewModel.startVoiceRecording(user: user, conversationId: conversationId) }
-                    } label: {
-                        Label("Voice message", systemImage: "mic.fill")
-                    }
-
-                    if viewModel.hasPendingMedia {
-                        Button(role: .destructive) {
-                            composerFocused = false
-                            viewModel.clearPendingMedia()
-                        } label: {
-                            Label("Remove attachment", systemImage: "trash")
-                        }
-                    }
-                } label: {
-                    Image(systemName: viewModel.hasPendingMedia ? "paperclip.circle.fill" : "plus.circle")
-                        .font(.title3)
-                        .foregroundStyle(viewModel.hasPendingMedia ? .blue : .secondary)
-                        .frame(width: 44, height: 44)
-                        .background(
-                            Circle()
-                                .fill(viewModel.hasPendingMedia ? Color.blue.opacity(0.14) : Color(.tertiarySystemFill))
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(!viewModel.isConversationMessagingAvailable || viewModel.isImportingMedia || viewModel.isRecordingVoice)
-                .accessibilityLabel("Attach")
-                .accessibilityHint("Choose a photo, video, or voice message to send.")
-
+            HStack(alignment: .bottom, spacing: 6) {
                 if viewModel.isRecordingVoice {
                     voiceRecordingComposer
                 } else {
+                    composerAttachMenu
+
                     TextField(
-                        viewModel.hasPendingMedia ? "Add a caption…" : "Message…",
+                        viewModel.hasPendingMedia ? "Add a caption" : "Message",
                         text: $viewModel.composerText,
                         axis: .vertical
                     )
-                    .lineLimit(1...5)
+                    .lineLimit(1...6)
                     .disabled(!viewModel.isConversationMessagingAvailable || viewModel.isImportingMedia)
                     .focused($composerFocused)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
-                    .background(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .fill(Color(.systemBackground).opacity(0.88))
-                    )
+                    .padding(.vertical, 8)
+                    .frame(minHeight: 36)
+                    .background(ChatPalette.composerField, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .stroke(
-                                composerFocused ? conversationAccentColor.opacity(0.35) : Color.white.opacity(0.18),
-                                lineWidth: composerFocused ? 1.5 : 1
-                            )
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .stroke(Color(.separator).opacity(0.6), lineWidth: 0.5)
                     )
-                }
 
-                if viewModel.isRecordingVoice {
-                    Button {
-                        Task { await viewModel.finishVoiceRecording(sendImmediately: true) }
-                    } label: {
-                        Image(systemName: "checkmark")
-                            .font(.headline.weight(.bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 48, height: 48)
-                            .background(Circle().fill(Color.green))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Send voice message")
-                } else if canSend {
-                    Button {
-                        composerFocused = false
-                        Task { await viewModel.send(user: user, conversationId: conversationId) }
-                    } label: {
-                        Group {
-                            if viewModel.isSending || viewModel.isUploadingMedia || viewModel.isImportingMedia {
-                                ProgressView()
-                                    .tint(.white)
-                            } else {
-                                Image(systemName: "paperplane.fill")
-                                    .font(.headline.weight(.bold))
-                                    .symbolRenderingMode(.hierarchical)
-                            }
+                    if isComposerTextEmpty && !viewModel.hasPendingMedia {
+                        Button {
+                            composerFocused = false
+                            showPhotoPicker = true
+                        } label: {
+                            Image(systemName: "camera")
+                                .font(.system(size: 19, weight: .medium))
+                                .foregroundStyle(ChatPalette.brand)
+                                .frame(width: 36, height: 36)
+                                .contentShape(Rectangle())
                         }
-                        .foregroundStyle(.white)
-                        .frame(width: 48, height: 48)
-                        .contentShape(Circle())
-                        .background(
-                            Circle().fill(
-                                LinearGradient(
-                                    colors: [Color.blue, Color.indigo],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                        )
+                        .buttonStyle(.plain)
+                        .disabled(!viewModel.isConversationMessagingAvailable || viewModel.isImportingMedia)
+                        .accessibilityLabel("Send a photo")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!canSend)
-                    .accessibilityLabel(
-                        viewModel.isSending || viewModel.isUploadingMedia || viewModel.isImportingMedia ? "Sending" : "Send"
-                    )
-                    .accessibilityHint("Sends your message and any attachment.")
-                } else {
-                    Button {
-                        composerFocused = false
-                        Task { await viewModel.startVoiceRecording(user: user, conversationId: conversationId) }
-                    } label: {
-                        Image(systemName: "mic.fill")
-                            .font(.headline.weight(.bold))
-                            .foregroundStyle(canRecordVoice ? .white : .secondary)
-                            .frame(width: 48, height: 48)
-                            .background(
-                                Circle().fill(
-                                    canRecordVoice
-                                        ? LinearGradient(
-                                            colors: [Color.red.opacity(0.92), Color.pink],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                        : LinearGradient(
-                                            colors: [Color.white.opacity(0.10), Color.white.opacity(0.10)],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                )
-                            )
-                            .overlay(
-                                Circle().stroke(Color.white.opacity(canRecordVoice ? 0.0 : 0.14), lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canRecordVoice)
-                    .accessibilityLabel("Record voice message")
-                    .accessibilityHint("Records a voice note in this conversation.")
                 }
-            }
-            .padding(12)
-            .background(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color(.secondarySystemBackground).opacity(0.98),
-                                Color.blue.opacity(0.06)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .stroke(Color.white.opacity(0.16), lineWidth: 1)
-            )
 
-            if !viewModel.hasPendingMedia && !viewModel.isRecordingVoice {
-                composerAttachmentShortcuts
+                composerTrailingButton
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(
-            .regularMaterial,
-            in: RoundedRectangle(cornerRadius: 28, style: .continuous)
-        )
-        .padding(.horizontal, 10)
-        .padding(.bottom, 8)
+        .padding(.horizontal, 8)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+        .background(.bar)
+        .animation(.snappy(duration: 0.2), value: isComposerTextEmpty)
+        .animation(.snappy(duration: 0.2), value: viewModel.replyingTo?.id)
+    }
+
+    private var isComposerTextEmpty: Bool {
+        viewModel.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var isComposerBusy: Bool {
+        viewModel.isSending || viewModel.isUploadingMedia || viewModel.isImportingMedia
+    }
+
+    private var composerAttachMenu: some View {
+        Menu {
+            Button {
+                composerFocused = false
+                showPhotoPicker = true
+            } label: {
+                Label("Photo", systemImage: "photo")
+            }
+
+            Button {
+                composerFocused = false
+                showVideoPicker = true
+            } label: {
+                Label("Video", systemImage: "video")
+            }
+
+            Button {
+                composerFocused = false
+                Task { await viewModel.startVoiceRecording(user: user, conversationId: conversationId) }
+            } label: {
+                Label("Voice message", systemImage: "mic.fill")
+            }
+
+            if viewModel.hasPendingMedia {
+                Button(role: .destructive) {
+                    composerFocused = false
+                    viewModel.clearPendingMedia()
+                } label: {
+                    Label("Remove attachment", systemImage: "trash")
+                }
+            }
+        } label: {
+            Image(systemName: viewModel.hasPendingMedia ? "paperclip" : "plus")
+                .font(.system(size: 21, weight: .regular))
+                .foregroundStyle(ChatPalette.brand)
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!viewModel.isConversationMessagingAvailable || viewModel.isImportingMedia || viewModel.isRecordingVoice)
+        .accessibilityLabel("Attach")
+        .accessibilityHint("Choose a photo, video, or voice message to send.")
+    }
+
+    @ViewBuilder
+    private var composerTrailingButton: some View {
+        if viewModel.isRecordingVoice {
+            Button {
+                Task { await viewModel.finishVoiceRecording(sendImmediately: true) }
+            } label: {
+                composerSendCircle(showsProgress: false)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Send voice message")
+        } else if canSend || isComposerBusy {
+            Button {
+                Task { await viewModel.send(user: user, conversationId: conversationId) }
+            } label: {
+                composerSendCircle(showsProgress: isComposerBusy)
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+            .accessibilityLabel(isComposerBusy ? "Sending" : "Send")
+            .accessibilityHint("Sends your message and any attachment.")
+        } else {
+            Button {
+                composerFocused = false
+                Task { await viewModel.startVoiceRecording(user: user, conversationId: conversationId) }
+            } label: {
+                Image(systemName: "mic")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(canRecordVoice ? ChatPalette.brand : Color.secondary)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canRecordVoice)
+            .accessibilityLabel("Record voice message")
+            .accessibilityHint("Records a voice note in this conversation.")
+        }
+    }
+
+    private func composerSendCircle(showsProgress: Bool) -> some View {
+        ZStack {
+            Circle()
+                .fill(ChatPalette.brand)
+            if showsProgress {
+                ProgressView()
+                    .tint(.white)
+                    .controlSize(.small)
+            } else {
+                Image(systemName: "paperplane.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .offset(x: -1, y: 1)
+            }
+        }
+        .frame(width: 36, height: 36)
+        .contentShape(Circle())
+        .transition(.scale.combined(with: .opacity))
     }
 
     private var composerActivityBanner: some View {
@@ -1040,111 +805,72 @@ struct ConversationDetailView: View {
         return "We will deliver it as soon as the conversation is ready."
     }
 
-    private var composerAttachmentShortcuts: some View {
-        HStack(spacing: 10) {
-            attachmentShortcutButton(
-                title: "Photo",
-                subtitle: "Camera roll",
-                icon: "photo.fill",
-                tint: .blue
-            ) {
-                composerFocused = false
-                showPhotoPicker = true
-            }
+    private func replyComposerPreview(_ message: ChatMessageRecord) -> some View {
+        let isOwn = message.senderId == user.uid
+        let nameColor = isOwn ? ChatPalette.brand : ChatPalette.senderNameColor(for: message.senderId)
 
-            attachmentShortcutButton(
-                title: "Video",
-                subtitle: "Short clip",
-                icon: "video.fill",
-                tint: .indigo
-            ) {
-                composerFocused = false
-                showVideoPicker = true
+        return HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(isOwn ? "You" : (message.senderDisplayName ?? "Member"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(nameColor)
+                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    if let icon = replyPreviewIcon(for: message) {
+                        Image(systemName: icon)
+                    }
+                    Text(replyPreviewText(for: message))
+                        .lineLimit(1)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
-
-            attachmentShortcutButton(
-                title: "Voice",
-                subtitle: "Record note",
-                icon: "mic.fill",
-                tint: .red
-            ) {
-                composerFocused = false
-                Task { await viewModel.startVoiceRecording(user: user, conversationId: conversationId) }
-            }
+            .padding(.leading, 12)
+            .padding(.vertical, 7)
 
             Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 2)
-    }
 
-    private func attachmentShortcutButton(
-        title: String,
-        subtitle: String,
-        icon: String,
-        tint: Color,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(tint)
-                    .frame(width: 32, height: 32)
-                    .background(
-                        Circle()
-                            .fill(tint.opacity(0.14))
-                    )
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Text(subtitle)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color.white.opacity(0.58))
-            )
-        }
-        .buttonStyle(.plain)
-        .disabled(!viewModel.isConversationMessagingAvailable)
-    }
-
-    private func replyComposerPreview(_ message: ChatMessageRecord) -> some View {
-        HStack(spacing: 10) {
-            Rectangle()
-                .fill(Color.yellow)
-                .frame(width: 3)
-                .clipShape(Capsule())
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Replying to \(message.senderId == user.uid ? "yourself" : (message.senderDisplayName ?? "Member"))")
-                    .font(.caption.weight(.semibold))
-                Text((message.messageText ?? message.text ?? message.mediaType ?? "Message").trimmingCharacters(in: .whitespacesAndNewlines))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer()
             Button {
                 viewModel.cancelReply()
             } label: {
-                Image(systemName: "xmark.circle.fill")
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.bold))
                     .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(Color(.tertiarySystemFill), in: Circle())
             }
             .buttonStyle(.plain)
+            .padding(.trailing, 8)
             .accessibilityLabel("Cancel reply")
         }
-        .padding(10)
-        .background(Color.yellow.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.yellow.opacity(0.14), lineWidth: 1)
-        )
+        .background(Color(.secondarySystemBackground))
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(nameColor)
+                .frame(width: 4)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private func replyPreviewIcon(for message: ChatMessageRecord) -> String? {
+        switch resolvedMediaType(for: message) {
+        case "image": return "camera.fill"
+        case "video": return "video.fill"
+        case "audio": return "mic.fill"
+        default: return nil
+        }
+    }
+
+    private func replyPreviewText(for message: ChatMessageRecord) -> String {
+        let text = messageText(message)
+        if !text.isEmpty { return text }
+        switch resolvedMediaType(for: message) {
+        case "image": return "Photo"
+        case "video": return "Video"
+        case "audio": return "Voice message"
+        default: return "Message"
+        }
     }
 
     private func pendingMediaComposerPreview(_ draft: PendingChatMediaDraft) -> some View {
@@ -1246,64 +972,55 @@ struct ConversationDetailView: View {
     @ToolbarContentBuilder
     private func toolbarItems() -> some ToolbarContent {
         ToolbarItem(placement: .principal) {
-            VStack(spacing: 0) {
-                HStack(spacing: 6) {
+            HStack(spacing: 9) {
+                ChatAvatarView(
+                    name: navigationTitle,
+                    urlString: conversationAvatarURL,
+                    isGroup: isGroupChat,
+                    size: 34,
+                    isOnline: isHeaderOnline
+                )
+
+                VStack(alignment: .leading, spacing: 1) {
                     Text(navigationTitle)
-                        .font(.headline)
+                        .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
-                    if !isGroupChat {
-                        Circle()
-                            .fill(viewModel.isOtherParticipantOnline ? Color.green : Color.gray.opacity(0.55))
-                            .frame(width: 7, height: 7)
-                    }
-                }
-                if isGroupChat {
-                    Text("\(memberCount) members")
+                    Text(headerSubtitle)
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text(viewModel.isOtherParticipantOnline ? "Online" : "Offline")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(isHeaderOnline ? ChatPalette.brand : Color.secondary)
+                        .lineLimit(1)
+                        .contentTransition(.opacity)
                 }
             }
+            .animation(.easeInOut(duration: 0.2), value: viewModel.isOtherParticipantOnline)
+            .accessibilityElement(children: .combine)
         }
 
         ToolbarItemGroup(placement: .topBarTrailing) {
             Button {
                 composerFocused = false
-                Task { await viewModel.startCall(user: user, conversationId: conversationId, isVideo: false) }
+                Task { await viewModel.startCall(user: user, conversationId: conversationId, isVideo: true) }
             } label: {
-                toolbarCallActionButton(
-                    icon: viewModel.isInitiatingCall(conversationId: conversationId, isVideo: false)
-                        ? "phone.badge.clock.fill"
-                        : "phone.fill",
-                    tint: .green
-                )
+                toolbarCallIcon("video", isLoading: viewModel.isInitiatingCall(conversationId: conversationId, isVideo: true))
             }
-            .accessibilityLabel(isGroupChat ? "Start voice call in group" : "Start voice call")
+            .accessibilityLabel(isGroupChat ? "Start video call in group" : "Start video call")
             .accessibilityHint(
                 canStartGroupCall
-                    ? "Starts a voice call in this conversation."
+                    ? "Starts a video call in this conversation."
                     : "Add another member to the group before starting a call."
             )
             .disabled(!canPlaceCalls)
 
             Button {
                 composerFocused = false
-                Task { await viewModel.startCall(user: user, conversationId: conversationId, isVideo: true) }
+                Task { await viewModel.startCall(user: user, conversationId: conversationId, isVideo: false) }
             } label: {
-                toolbarCallActionButton(
-                    icon: viewModel.isInitiatingCall(conversationId: conversationId, isVideo: true)
-                        ? "video.badge.clock.fill"
-                        : "video.fill",
-                    tint: .blue
-                )
+                toolbarCallIcon("phone", isLoading: viewModel.isInitiatingCall(conversationId: conversationId, isVideo: false))
             }
-            .accessibilityLabel(isGroupChat ? "Start video call in group" : "Start video call")
+            .accessibilityLabel(isGroupChat ? "Start voice call in group" : "Start voice call")
             .accessibilityHint(
                 canStartGroupCall
-                    ? "Starts a video call in this conversation."
+                    ? "Starts a voice call in this conversation."
                     : "Add another member to the group before starting a call."
             )
             .disabled(!canPlaceCalls)
@@ -1321,11 +1038,24 @@ struct ConversationDetailView: View {
                     }
                     .disabled(viewModel.isLeavingGroup)
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    Image(systemName: "ellipsis")
+                        .foregroundStyle(ChatPalette.brand)
                 }
                 .accessibilityLabel("Group options")
                 .accessibilityHint("Leave this group or manage group actions.")
             }
+        }
+    }
+
+    @ViewBuilder
+    private func toolbarCallIcon(_ systemName: String, isLoading: Bool) -> some View {
+        if isLoading {
+            ProgressView()
+                .controlSize(.small)
+        } else {
+            Image(systemName: systemName)
+                .font(.body.weight(.medium))
+                .foregroundStyle(ChatPalette.brand)
         }
     }
 
@@ -1355,80 +1085,26 @@ struct ConversationDetailView: View {
         return "Conversation"
     }
 
-    private var conversationAccentColor: Color {
-        isGroupChat ? .indigo : .blue
+    private var conversationAvatarURL: String? {
+        isGroupChat ? viewModel.conversation?.groupPhotoUrl : viewModel.conversation?.otherParticipantProfilePicUrl
     }
 
-    @ViewBuilder
-    private func toolbarCallActionButton(icon: String, tint: Color) -> some View {
-        Image(systemName: icon)
-            .font(.body.weight(.bold))
-            .foregroundStyle(tint)
-            .frame(width: 40, height: 40)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(tint.opacity(0.14))
-            )
-            .overlay {
-                Capsule(style: .continuous)
-                    .stroke(tint.opacity(0.18), lineWidth: 1)
-            }
-            .contentShape(Capsule())
+    private var isHeaderOnline: Bool {
+        !isGroupChat && viewModel.isOtherParticipantOnline
     }
 
-    @ViewBuilder
-    private var conversationHeroAvatar: some View {
-        ZStack {
-            Circle()
-                .fill(
-                    LinearGradient(
-                        colors: [conversationAccentColor.opacity(0.92), conversationAccentColor.opacity(0.54)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .frame(width: 50, height: 50)
-
-            Image(systemName: isGroupChat ? "person.3.fill" : "bubble.left.and.bubble.right.fill")
-                .font(.title3.weight(.bold))
-                .foregroundStyle(.white)
-        }
-    }
-
-    @ViewBuilder
-    private func conversationMetaChip(title: String, tint: Color, background: Color, iconName: String) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: iconName)
-                .font(.caption2.weight(.bold))
-            Text(title)
-                .lineLimit(1)
-        }
-        .font(.caption2.weight(.semibold))
-        .foregroundStyle(tint)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(
-            Capsule(style: .continuous)
-                .fill(background)
-        )
-    }
-
-    private var conversationOverviewSubtitle: String {
+    private var headerSubtitle: String {
         if isGroupChat {
-            return canStartGroupCall
-                ? "\(memberCount) members ready for chat, audio, or video."
-                : "Add another active member to enable group calling."
+            let names: [String] = viewModel.conversation.map { conversation in
+                conversation.activeParticipantIds
+                    .filter { $0 != user.uid }
+                    .compactMap { conversation.participantDisplayNames?[$0]?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+            } ?? []
+            if names.isEmpty { return "\(memberCount) members" }
+            return (names + ["You"]).joined(separator: ", ")
         }
-        return viewModel.isOtherParticipantOnline
-            ? "Your contact is online now and ready to reply."
-            : "Messages stay here so the conversation can resume anytime."
-    }
-
-    private var conversationOverviewBadge: String {
-        if isGroupChat {
-            return canStartGroupCall ? "Calls ready" : "Need more members"
-        }
-        return viewModel.isOtherParticipantOnline ? "Online" : "Offline"
+        return viewModel.isOtherParticipantOnline ? "online" : "offline"
     }
 
     private var composerPhotoAccessHint: some View {
@@ -1474,44 +1150,38 @@ struct ConversationDetailView: View {
             Button {
                 viewModel.cancelVoiceRecording()
             } label: {
-                Image(systemName: "xmark")
-                    .font(.headline.weight(.bold))
+                Image(systemName: "trash")
+                    .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(.red)
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Color.red.opacity(0.12)))
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Cancel recording")
 
             Circle()
                 .fill(Color.red)
-                .frame(width: 10, height: 10)
-                .opacity(viewModel.voiceRecordingElapsed.truncatingRemainder(dividingBy: 1) < 0.5 ? 1 : 0.35)
+                .frame(width: 9, height: 9)
+                .opacity(viewModel.voiceRecordingElapsed.truncatingRemainder(dividingBy: 1) < 0.5 ? 1 : 0.3)
 
             Text(formatVoiceDuration(viewModel.voiceRecordingElapsed))
-                .font(.subheadline.monospacedDigit().weight(.semibold))
+                .font(.body.monospacedDigit())
 
             Capsule()
-                .fill(Color.red.opacity(voiceMeterOpacity))
-                .frame(width: 8 + CGFloat(voiceMeterOpacity) * 56, height: 8)
+                .fill(ChatPalette.brand.opacity(0.35 + voiceMeterOpacity * 0.65))
+                .frame(width: 10 + CGFloat(voiceMeterOpacity) * 70, height: 6)
                 .animation(.easeOut(duration: 0.08), value: voiceMeterOpacity)
 
             Spacer(minLength: 0)
 
             Text("Recording")
-                .font(.caption.weight(.semibold))
+                .font(.footnote)
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 11)
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color.red.opacity(0.08))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(Color.red.opacity(0.18), lineWidth: 1)
-        )
+        .padding(.leading, 2)
+        .padding(.trailing, 12)
+        .frame(minHeight: 36)
+        .background(ChatPalette.composerField, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private var voiceMeterOpacity: Double {
@@ -1574,62 +1244,51 @@ struct ConversationDetailView: View {
             && !viewModel.isInitiatingAnyCall(conversationId: conversationId)
     }
 
-    @ViewBuilder
-    private func messageTicks(for message: ChatMessageRecord, onDarkBackground: Bool = false) -> some View {
+    private func tickState(for message: ChatMessageRecord) -> ChatTickState {
         let otherUid = viewModel.conversation?.otherParticipantId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let hasOther = !otherUid.isEmpty
-
-        let read = hasOther && (message.readBy?[otherUid] != nil)
-        let delivered = hasOther && (message.deliveredTo?[otherUid] != nil)
-
-        let showTwo = read || delivered || viewModel.isOtherParticipantOnline
-        let tint: Color = read
-            ? (onDarkBackground ? Color.cyan.opacity(0.95) : .cyan)
-            : (onDarkBackground ? Color.white.opacity(0.92) : Color.white.opacity(0.82))
-
-        HStack(spacing: -3) {
-            Image(systemName: "checkmark")
-            if showTwo {
-                Image(systemName: "checkmark")
-            }
-        }
-        .font(.caption2.weight(.semibold))
-        .foregroundStyle(tint)
-        .accessibilityLabel(read ? "Read" : (showTwo ? "Delivered" : "Sent"))
+        if hasOther && message.readBy?[otherUid] != nil { return .read }
+        let delivered = hasOther && message.deliveredTo?[otherUid] != nil
+        if delivered || viewModel.isOtherParticipantOnline { return .delivered }
+        return .sent
     }
 }
 
 private struct ChatConversationWallpaper: View {
     private let icons = [
-        "bubble.left.and.bubble.right.fill",
-        "camera.fill",
-        "video.fill",
-        "mic.fill",
-        "heart.fill",
-        "paperplane.fill"
+        "bubble.left", "camera", "heart", "music.note", "paperplane", "star",
+        "cloud", "phone", "face.smiling", "gift", "moon", "hands.clap",
+        "book", "globe", "sun.max", "leaf"
     ]
 
     var body: some View {
-        GeometryReader { proxy in
-            let columns = max(3, Int(proxy.size.width / 88))
-            let rows = max(8, Int(proxy.size.height / 88))
-
-            VStack(spacing: 30) {
-                ForEach(0..<rows, id: \.self) { row in
-                    HStack(spacing: 30) {
-                        ForEach(0..<columns, id: \.self) { column in
-                            Image(systemName: icons[(row + column) % icons.count])
-                                .font(.system(size: 22, weight: .semibold))
-                                .foregroundStyle(Color.teal.opacity(0.14))
-                                .rotationEffect(.degrees(Double((row + column) % 5) * 8 - 16))
-                        }
-                    }
-                    .offset(x: row.isMultiple(of: 2) ? 16 : 0)
+        Canvas { context, size in
+            let spacing: CGFloat = 58
+            let columns = Int(size.width / spacing) + 2
+            let rows = Int(size.height / spacing) + 2
+            for row in 0..<rows {
+                for column in 0..<columns {
+                    let index = (row * 7 + column * 3) % icons.count
+                    guard let symbol = context.resolveSymbol(id: index) else { continue }
+                    var cell = context
+                    cell.translateBy(
+                        x: CGFloat(column) * spacing + (row.isMultiple(of: 2) ? spacing / 2 : 0),
+                        y: CGFloat(row) * spacing
+                    )
+                    cell.rotate(by: .degrees(Double((row * 13 + column * 29) % 50) - 25))
+                    cell.draw(symbol, at: .zero)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } symbols: {
+            ForEach(icons.indices, id: \.self) { index in
+                Image(systemName: icons[index])
+                    .font(.system(size: 17, weight: .light))
+                    .foregroundStyle(ChatPalette.doodle)
+                    .tag(index)
+            }
         }
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -1637,40 +1296,44 @@ private struct ChatRemoteImageBubble: View {
     let url: URL
     let width: CGFloat
     let maxHeight: CGFloat
-    let style: ChatMediaBubbleStyle
     let onTap: () -> Void
 
     var body: some View {
-        AsyncImage(url: url) { phase in
+        AsyncImage(url: url, transaction: Transaction(animation: .easeOut(duration: 0.2))) { phase in
             switch phase {
             case .success(let image):
                 image
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: width, maxHeight: maxHeight)
-                    .background(Color.black.opacity(0.08))
+                    .frame(minWidth: min(width, 160))
             case .failure:
-                mediaPlaceholder
+                placeholder
                     .overlay {
-                        Label("Couldn't load", systemImage: "photo")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                        VStack(spacing: 6) {
+                            Image(systemName: "photo")
+                                .font(.title3)
+                            Text("Couldn't load photo")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(.secondary)
                     }
             default:
-                mediaPlaceholder
+                placeholder
                     .overlay(ProgressView().controlSize(.small))
             }
         }
-        .frame(maxWidth: width)
-        .clipShape(RoundedRectangle(cornerRadius: style == .standalone ? 14 : 12, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: style == .standalone ? 14 : 12, style: .continuous))
+        .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel("Photo")
+        .accessibilityHint("Opens the photo full screen.")
     }
 
-    private var mediaPlaceholder: some View {
-        RoundedRectangle(cornerRadius: style == .standalone ? 14 : 12, style: .continuous)
-            .fill(Color.white.opacity(0.12))
-            .frame(width: width, height: min(maxHeight, width * 0.72))
+    private var placeholder: some View {
+        Rectangle()
+            .fill(Color.gray.opacity(0.18))
+            .frame(width: width, height: min(maxHeight, width * 0.75))
     }
 }
 
@@ -1679,11 +1342,12 @@ private struct ChatInlineVideoBubble: View {
     let url: URL
     let width: CGFloat
     let height: CGFloat
-    let style: ChatMediaBubbleStyle
     @Binding var activeMessageId: String?
     let onExpand: () -> Void
 
     @State private var player: AVPlayer?
+    @State private var thumbnail: UIImage?
+    @State private var durationText: String?
 
     private var isPlayingInline: Bool {
         activeMessageId == messageId
@@ -1691,28 +1355,34 @@ private struct ChatInlineVideoBubble: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [Color.indigo.opacity(0.45), Color.black.opacity(0.88)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
+            if let thumbnail {
+                Image(uiImage: thumbnail)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: width, height: height)
+                    .clipped()
+            } else {
+                LinearGradient(
+                    colors: [ChatPalette.brandDeep.opacity(0.75), Color.black.opacity(0.9)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
                 )
+            }
 
             if let player, isPlayingInline {
                 VideoPlayer(player: player)
                     .frame(width: width, height: height)
                     .disabled(true)
-                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             }
 
             if !isPlayingInline {
-                Image(systemName: "play.circle.fill")
-                    .font(.system(size: style == .standalone ? 58 : 48, weight: .semibold))
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white, .white.opacity(0.22))
-                    .shadow(color: .black.opacity(0.30), radius: 8, x: 0, y: 3)
+                Image(systemName: "play.fill")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .offset(x: 2)
+                    .frame(width: 52, height: 52)
+                    .background(Color.black.opacity(0.45), in: Circle())
+                    .overlay(Circle().stroke(Color.white.opacity(0.85), lineWidth: 1.5))
             }
 
             VStack {
@@ -1728,20 +1398,30 @@ private struct ChatInlineVideoBubble: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Open video in full screen")
                 }
-                .padding(10)
 
                 Spacer(minLength: 0)
+
+                HStack(spacing: 4) {
+                    Image(systemName: "video.fill")
+                        .font(.caption2.weight(.bold))
+                    if let durationText {
+                        Text(durationText)
+                            .font(.caption2.weight(.semibold))
+                    }
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.5), radius: 2)
             }
+            .padding(8)
         }
         .frame(width: width, height: height)
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .stroke(Color.white.opacity(0.08), lineWidth: 1)
-        )
+        .contentShape(Rectangle())
         .onTapGesture {
             togglePlayback()
+        }
+        .task(id: url) {
+            await loadThumbnail()
         }
         .onChange(of: isPlayingInline) { _, isPlaying in
             syncPlayback(isPlaying: isPlaying)
@@ -1761,8 +1441,19 @@ private struct ChatInlineVideoBubble: View {
         }
     }
 
-    private var cornerRadius: CGFloat {
-        style == .standalone ? 14 : 12
+    private func loadThumbnail() async {
+        guard thumbnail == nil else { return }
+        let asset = AVURLAsset(url: url)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 640, height: 640)
+        if let result = try? await generator.image(at: CMTime(seconds: 0.5, preferredTimescale: 600)) {
+            thumbnail = UIImage(cgImage: result.image)
+        }
+        if let duration = try? await asset.load(.duration), duration.isNumeric, duration.seconds > 0 {
+            let total = Int(duration.seconds.rounded())
+            durationText = String(format: "%d:%02d", total / 60, total % 60)
+        }
     }
 
     private func togglePlayback() {
@@ -1809,41 +1500,58 @@ private struct ChatInlineVoiceBubble: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Button(action: togglePlayback) {
                 Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                    .font(.headline.weight(.bold))
-                    .foregroundStyle(isMine ? .white : Color.blue)
-                    .frame(width: 42, height: 42)
-                    .background(
-                        Circle().fill(isMine ? Color.white.opacity(0.18) : Color.blue.opacity(0.14))
-                    )
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .frame(width: 34, height: 40)
+                    .contentTransition(.symbolEffect(.replace))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isPlaying ? "Pause voice message" : "Play voice message")
 
-            VStack(alignment: .leading, spacing: 6) {
-                ProgressView(value: progress)
-                    .tint(isMine ? Color.white : Color.blue)
-
-                HStack {
-                    Text(formatVoiceDuration(isPlaying || current > 0 ? current : displayedDuration))
-                        .font(.caption2.monospacedDigit().weight(.semibold))
-                    Spacer(minLength: 0)
-                    Image(systemName: "waveform")
-                        .font(.caption.weight(.bold))
-                        .opacity(0.72)
+            VStack(alignment: .leading, spacing: 3) {
+                ChatVoiceWaveform(
+                    seed: messageId,
+                    progress: progress,
+                    activeColor: accent,
+                    inactiveColor: accent.opacity(0.28)
+                )
+                .frame(height: 26)
+                .overlay {
+                    GeometryReader { proxy in
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture { location in
+                                seek(toFraction: location.x / max(1, proxy.size.width))
+                            }
+                    }
                 }
-                .foregroundStyle(isMine ? Color.white.opacity(0.86) : .secondary)
+
+                Text(formatVoiceDuration(isPlaying || current > 0 ? current : displayedDuration))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(isMine ? ChatPalette.outgoingMeta : ChatPalette.incomingMeta)
             }
+
+            Image(systemName: "mic.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 38, height: 38)
+                .background(
+                    Circle().fill(
+                        LinearGradient(
+                            colors: [ChatPalette.brand, ChatPalette.brandDeep],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                )
+                .accessibilityHidden(true)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(minWidth: 196)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(isMine ? Color.white.opacity(0.10) : Color.blue.opacity(0.08))
-        )
+        .frame(width: 236)
+        .padding(.top, 2)
         .onAppear {
             ensurePlayer()
         }
@@ -1867,6 +1575,10 @@ private struct ChatInlineVoiceBubble: View {
         }
     }
 
+    private var accent: Color {
+        isMine ? ChatPalette.voiceAccentOutgoing : ChatPalette.brand
+    }
+
     private var displayedDuration: TimeInterval {
         duration > 0 ? duration : (durationHint ?? 0)
     }
@@ -1875,6 +1587,15 @@ private struct ChatInlineVoiceBubble: View {
         let total = displayedDuration
         guard total > 0 else { return 0 }
         return min(max(current / total, 0), 1)
+    }
+
+    private func seek(toFraction fraction: CGFloat) {
+        ensurePlayer()
+        let total = displayedDuration
+        guard total > 0, let player else { return }
+        let target = Double(min(max(fraction, 0), 1)) * total
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+        current = target
     }
 
     private func togglePlayback() {
@@ -1935,6 +1656,9 @@ private struct ChatMediaPreview: Identifiable {
     let url: URL
     let mediaType: String
     let canDelete: Bool
+    var senderName: String = ""
+    var sentAt: Date?
+    var caption: String = ""
 
     var id: String { "\(messageId):\(url.absoluteString)" }
     var isVideo: Bool { mediaType.lowercased() == "video" }
@@ -1944,59 +1668,144 @@ private struct ChatMediaPreviewSheet: View {
     let preview: ChatMediaPreview
     let onDelete: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var isChromeVisible = true
+    @State private var isConfirmingDelete = false
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
+        ZStack {
+            Color.black.ignoresSafeArea()
 
-                if preview.isVideo {
+            if preview.isVideo {
+                VStack(spacing: 0) {
+                    topBar
                     ChatFullscreenVideoPlayer(url: preview.url)
-                        .ignoresSafeArea()
-                } else {
-                    ChatZoomableImageView(url: preview.url)
-                        .ignoresSafeArea()
+                    if !preview.caption.isEmpty {
+                        captionBar
+                    }
                 }
+            } else {
+                ChatZoomableImageView(
+                    url: preview.url,
+                    onSingleTap: {
+                        withAnimation(.easeInOut(duration: 0.2)) { isChromeVisible.toggle() }
+                    },
+                    onDismiss: { dismiss() }
+                )
+                .ignoresSafeArea()
 
-                VStack {
-                    HStack(spacing: 12) {
+                if isChromeVisible {
+                    VStack(spacing: 0) {
+                        topBar
+                            .background(
+                                LinearGradient(
+                                    colors: [Color.black.opacity(0.75), Color.black.opacity(0)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                                .ignoresSafeArea(edges: .top)
+                            )
                         Spacer(minLength: 0)
-                        if preview.canDelete {
-                            Button(role: .destructive) {
-                                onDelete()
-                                dismiss()
-                            } label: {
-                                Image(systemName: "trash")
-                                    .font(.headline.weight(.bold))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 44, height: 44)
-                                    .background(.red.opacity(0.82), in: Circle())
-                            }
-                            .accessibilityLabel(preview.isVideo ? "Delete video" : "Delete photo")
+                        if !preview.caption.isEmpty {
+                            captionBar
+                                .background(
+                                    LinearGradient(
+                                        colors: [Color.black.opacity(0), Color.black.opacity(0.75)],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                    .ignoresSafeArea(edges: .bottom)
+                                )
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    Spacer(minLength: 0)
-                }
-            }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(Color.black.opacity(0.35), for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Done") { dismiss() }
+                    .transition(.opacity)
                 }
             }
         }
+        .preferredColorScheme(.dark)
+        .statusBarHidden(!isChromeVisible)
+        .confirmationDialog(
+            preview.isVideo ? "Delete this video?" : "Delete this photo?",
+            isPresented: $isConfirmingDelete,
+            titleVisibility: .visible
+        ) {
+            Button("Delete", role: .destructive) {
+                onDelete()
+                dismiss()
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(width: 40, height: 40)
+                    .background(Color.white.opacity(0.14), in: Circle())
+            }
+            .accessibilityLabel("Close")
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(preview.senderName.isEmpty ? (preview.isVideo ? "Video" : "Photo") : preview.senderName)
+                    .font(.headline)
+                    .lineLimit(1)
+                if let sentAt = preview.sentAt {
+                    Text("\(ChatDateLabel.dayLabel(for: sentAt)), \(sentAt.formatted(date: .omitted, time: .shortened))")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.72))
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            ShareLink(item: preview.url) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 40, height: 40)
+                    .background(Color.white.opacity(0.14), in: Circle())
+            }
+            .accessibilityLabel(preview.isVideo ? "Share video" : "Share photo")
+
+            if preview.canDelete {
+                Button {
+                    isConfirmingDelete = true
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Color(red: 1.0, green: 0.45, blue: 0.45))
+                        .frame(width: 40, height: 40)
+                        .background(Color.white.opacity(0.14), in: Circle())
+                }
+                .accessibilityLabel(preview.isVideo ? "Delete video" : "Delete photo")
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+    }
+
+    private var captionBar: some View {
+        Text(preview.caption)
+            .font(.body)
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 14)
     }
 }
 
 private struct ChatZoomableImageView: View {
     let url: URL
+    var onSingleTap: () -> Void = {}
+    var onDismiss: () -> Void = {}
+
     @State private var scale: CGFloat = 1
     @State private var lastScale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
 
     var body: some View {
         GeometryReader { proxy in
@@ -2008,29 +1817,78 @@ private struct ChatZoomableImageView: View {
                         .scaledToFit()
                         .frame(width: proxy.size.width, height: proxy.size.height)
                         .scaleEffect(scale)
-                        .gesture(
-                            MagnificationGesture()
-                                .onChanged { value in
-                                    let updated = lastScale * value
-                                    scale = min(max(updated, 1), 4)
-                                }
-                                .onEnded { _ in
-                                    lastScale = scale
-                                    if scale <= 1.02 {
-                                        scale = 1
-                                        lastScale = 1
-                                    }
-                                }
-                        )
-                        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: scale)
+                        .offset(offset)
+                        .gesture(magnifyGesture)
+                        .simultaneousGesture(panGesture)
+                        .onTapGesture(count: 2) { toggleZoom() }
+                        .onTapGesture { onSingleTap() }
+                case .failure:
+                    Label("Couldn't load photo", systemImage: "photo")
+                        .foregroundStyle(.white.opacity(0.7))
+                        .frame(width: proxy.size.width, height: proxy.size.height)
                 default:
                     ProgressView()
                         .tint(.white)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(width: proxy.size.width, height: proxy.size.height)
                 }
             }
         }
         .background(Color.black)
+    }
+
+    private var magnifyGesture: some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                scale = min(max(lastScale * value.magnification, 1), 4)
+            }
+            .onEnded { _ in
+                if scale <= 1.02 {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        scale = 1
+                        offset = .zero
+                    }
+                    lastOffset = .zero
+                }
+                lastScale = scale
+            }
+    }
+
+    private var panGesture: some Gesture {
+        DragGesture()
+            .onChanged { value in
+                if scale > 1 {
+                    offset = CGSize(
+                        width: lastOffset.width + value.translation.width,
+                        height: lastOffset.height + value.translation.height
+                    )
+                } else {
+                    offset = CGSize(width: 0, height: max(0, value.translation.height))
+                }
+            }
+            .onEnded { value in
+                if scale > 1 {
+                    lastOffset = offset
+                } else if value.translation.height > 140 {
+                    onDismiss()
+                } else {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                        offset = .zero
+                    }
+                }
+            }
+    }
+
+    private func toggleZoom() {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
+            if scale > 1 {
+                scale = 1
+                offset = .zero
+                lastOffset = .zero
+            } else {
+                scale = 2.5
+            }
+        }
+        lastScale = scale
     }
 }
 

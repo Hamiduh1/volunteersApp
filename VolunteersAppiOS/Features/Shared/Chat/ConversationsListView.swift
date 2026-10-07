@@ -466,7 +466,7 @@ struct ConversationsListView: View {
                 subtitle: "Your direct lines and group circles stay organized here, with quick calls and live presence built in.",
                 iconName: "bubble.left.and.bubble.right.fill",
                 accent: .blue,
-                secondaryAccent: .teal
+                secondaryAccent: .indigo
             )
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
@@ -487,11 +487,18 @@ struct ConversationsListView: View {
                 )
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
-            } else {
+            }
+        }
+
+        if !viewModel.filteredConversations.isEmpty {
+            Section {
                 ForEach(viewModel.filteredConversations) { conversation in
                     chatRow(conversation)
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
+                        .listRowBackground(Color(.secondarySystemGroupedBackground))
+                        .listRowInsets(EdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14))
+                        .alignmentGuide(.listRowSeparatorLeading) { dimensions in
+                            dimensions[.leading] + 64
+                        }
                 }
             }
         }
@@ -707,7 +714,6 @@ struct ConversationsListView: View {
         let isAudioLoading = viewModel.isInitiatingCall(conversationId: conversation.id, isVideo: false)
         let isVideoLoading = viewModel.isInitiatingCall(conversationId: conversation.id, isVideo: true)
         let canStartGroupCallFromList = !isGroup || conversation.activeParticipantIds.count >= 2
-        let groupMemberCount = max(2, conversation.activeParticipantIds.count)
 
         let preview = viewModel.previewMessage(for: conversation)
         let isOtherOnline = (!isGroup) ? viewModel.isUserOnline(conversation.otherParticipantId) : false
@@ -718,127 +724,75 @@ struct ConversationsListView: View {
             if isAudioLoading || isVideoLoading { return "A call is already starting." }
             return nil
         }()
-        let collectionAccent = isGroup ? Color.blue : (isOtherOnline ? .green : .indigo)
+        let callsDisabled = callFromListDisabledReason != nil
 
-        let linkLabel = chatRowLinkLabel(
-            conversation: conversation,
-            name: name,
-            isGroup: isGroup,
-            groupMemberCount: groupMemberCount,
-            preview: preview,
-            isOtherOnline: isOtherOnline,
-            lastSeen: lastSeen
-        )
-
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                compactMetaChip(
-                    isGroup ? "Group circle" : "Direct line",
-                    tint: collectionAccent,
-                    background: collectionAccent.opacity(0.12),
-                    iconName: isGroup ? "person.3.fill" : "bubble.left.and.bubble.right.fill"
-                )
-
-                compactMetaChip(
-                    canStartGroupCallFromList ? "Call-ready" : "Message-only",
-                    tint: canStartGroupCallFromList ? .teal : .secondary,
-                    background: canStartGroupCallFromList ? Color.teal.opacity(0.12) : Color(.tertiarySystemFill),
-                    iconName: canStartGroupCallFromList ? "phone.connection.fill" : "message.fill"
-                )
-
-                Spacer(minLength: 0)
-
-                if let ts = conversation.lastMessageTimestamp?.dateValue() {
-                    Text(ts.formatted(date: .omitted, time: .shortened))
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            Capsule()
-                                .fill(Color(.tertiarySystemFill))
-                        )
-                }
-            }
-
-            NavigationLink {
-                ConversationDetailView(user: user, conversationId: conversationId)
-            } label: {
-                linkLabel
-            }
-            .disabled(conversationId.isEmpty)
-            .accessibilityLabel(
-                chatRowConversationLinkLabel(
-                    name: name,
-                    conversation: conversation,
-                    preview: preview,
-                    lastSeen: lastSeen
-                )
+        NavigationLink {
+            ConversationDetailView(user: user, conversationId: conversationId)
+        } label: {
+            chatRowLinkLabel(
+                conversation: conversation,
+                name: name,
+                isGroup: isGroup,
+                preview: preview,
+                isOtherOnline: isOtherOnline,
+                lastSeen: lastSeen,
+                isCallStarting: isAudioLoading || isVideoLoading
             )
-            .accessibilityHint("Opens this conversation.")
+        }
+        .disabled(conversationId.isEmpty)
+        .accessibilityLabel(
+            chatRowConversationLinkLabel(
+                name: name,
+                conversation: conversation,
+                preview: preview,
+                lastSeen: lastSeen
+            )
+        )
+        .accessibilityHint("Opens this conversation. Swipe left or touch and hold for call options.")
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button {
+                Task { await viewModel.startCall(conversation: conversation, user: user, isVideo: true) }
+            } label: {
+                Label("Video", systemImage: "video.fill")
+            }
+            .tint(.indigo)
+            .disabled(callsDisabled)
 
-            HStack(spacing: 10) {
-                compactCallButton(
-                    title: isAudioLoading ? "Calling..." : "Call",
-                    systemImage: "phone.fill",
-                    tint: .teal,
-                    prominence: .secondary,
-                    isDisabled: conversationId.isEmpty || !canStartGroupCallFromList || isAudioLoading || isVideoLoading
-                ) {
-                    Task {
-                        await viewModel.startCall(
-                            conversation: conversation,
-                            user: user,
-                            isVideo: false
-                        )
-                    }
-                }
-                .accessibilityLabel(isGroup ? "Voice call with \(name)" : "Call \(name)")
-                .accessibilityHint(callFromListDisabledReason ?? "Starts a voice call and opens the call screen directly.")
+            Button {
+                Task { await viewModel.startCall(conversation: conversation, user: user, isVideo: false) }
+            } label: {
+                Label("Call", systemImage: "phone.fill")
+            }
+            .tint(ChatPalette.brand)
+            .disabled(callsDisabled)
+        }
+        .contextMenu {
+            Button {
+                Task { await viewModel.startCall(conversation: conversation, user: user, isVideo: false) }
+            } label: {
+                Label(isGroup ? "Group voice call" : "Voice call", systemImage: "phone")
+            }
+            .disabled(callsDisabled)
 
-                compactCallButton(
-                    title: isVideoLoading ? "Starting..." : "Video",
-                    systemImage: "video.fill",
-                    tint: .indigo,
-                    prominence: .primary,
-                    isDisabled: conversationId.isEmpty || !canStartGroupCallFromList || isAudioLoading || isVideoLoading
-                ) {
-                    Task {
-                        await viewModel.startCall(
-                            conversation: conversation,
-                            user: user,
-                            isVideo: true
-                        )
-                    }
-                }
-                .accessibilityLabel("Video call with \(name)")
-                .accessibilityHint(callFromListDisabledReason ?? "Starts a video call and opens the call screen directly.")
+            Button {
+                Task { await viewModel.startCall(conversation: conversation, user: user, isVideo: true) }
+            } label: {
+                Label(isGroup ? "Group video call" : "Video call", systemImage: "video")
+            }
+            .disabled(callsDisabled)
 
-                Spacer(minLength: 0)
+            if let callFromListDisabledReason {
+                Text(callFromListDisabledReason)
             }
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [collectionAccent.opacity(0.07), Color(uiColor: .secondarySystemBackground)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .overlay(alignment: .topTrailing) {
-                    Circle()
-                        .fill(collectionAccent.opacity(0.08))
-                        .frame(width: 84, height: 84)
-                        .offset(x: 24, y: -34)
-                }
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(collectionAccent.opacity(0.14), lineWidth: 1)
-        )
-        .shadow(color: collectionAccent.opacity(0.08), radius: 12, x: 0, y: 6)
+        .accessibilityAction(named: isGroup ? "Voice call with \(name)" : "Call \(name)") {
+            guard !callsDisabled else { return }
+            Task { await viewModel.startCall(conversation: conversation, user: user, isVideo: false) }
+        }
+        .accessibilityAction(named: "Video call with \(name)") {
+            guard !callsDisabled else { return }
+            Task { await viewModel.startCall(conversation: conversation, user: user, isVideo: true) }
+        }
     }
 
     @ViewBuilder
@@ -846,95 +800,154 @@ struct ConversationsListView: View {
         conversation: ChatConversationRecord,
         name: String,
         isGroup: Bool,
-        groupMemberCount: Int,
         preview: ChatMessageRecord?,
         isOtherOnline: Bool,
-        lastSeen: String?
+        lastSeen: String?,
+        isCallStarting: Bool
     ) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            avatarBadge(
-                name: name,
-                urlString: isGroup ? conversation.groupPhotoUrl : conversation.otherParticipantProfilePicUrl,
-                fallbackSystemImage: isGroup ? "person.3.fill" : "person.circle.fill",
-                accent: isGroup ? .blue : (isOtherOnline ? .green : .indigo),
-                size: 54
-            )
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(name)
-                        .font(.headline)
-                        .lineLimit(1)
-                    if !isGroup {
-                        Circle()
-                            .fill(isOtherOnline ? Color.green : Color.gray.opacity(0.55))
-                            .frame(width: 7, height: 7)
-                            .accessibilityLabel(isOtherOnline ? "Online" : "Offline")
-                    }
-                }
-                HStack(spacing: 8) {
-                    if isGroup {
-                        compactMetaChip(
-                            "\(groupMemberCount) members",
-                            tint: .blue,
-                            background: Color.blue.opacity(0.10),
-                            iconName: "person.3.fill"
-                        )
-                    } else if isOtherOnline {
-                        compactMetaChip(
-                            "Online now",
-                            tint: .green,
-                            background: Color.green.opacity(0.12),
-                            iconName: "dot.radiowaves.left.and.right"
-                        )
-                    }
-                }
-                if let lastCall = formattedLastCall(conversation) {
-                    let callStyle = callStatusStyle(conversation.lastCallStatus)
-                    HStack(spacing: 5) {
-                        Image(systemName: callStyle.iconName)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(callStyle.tint)
-                        Text(lastCall)
-                            .font(.caption2)
-                            .foregroundStyle(callStyle.tint)
-                            .lineLimit(1)
-                    }
-                } else if let preview {
-                    HStack(spacing: 6) {
-                        if preview.senderId == user.uid {
-                            previewTicks(message: preview, conversation: conversation)
-                        }
-                        Text(preview.messageText ?? preview.text ?? conversation.lastMessageText ?? "Open conversation")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
-                } else {
-                    Text(lastSeen.map { "Last seen \($0)" } ?? "Open conversation")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+        let hasUnread = isUnread(preview)
+
+        HStack(spacing: 12) {
+            ZStack(alignment: .bottomTrailing) {
+                avatarBadge(
+                    name: name,
+                    urlString: isGroup ? conversation.groupPhotoUrl : conversation.otherParticipantProfilePicUrl,
+                    fallbackSystemImage: isGroup ? "person.3.fill" : "person.circle.fill",
+                    accent: isGroup ? .indigo : ChatPalette.brand,
+                    size: 52
+                )
+                if isOtherOnline {
+                    ChatOnlineDot(size: 14, ringColor: Color(.secondarySystemGroupedBackground))
+                        .offset(x: 1, y: 1)
                 }
             }
-            Spacer()
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(name)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if let timestamp = conversation.lastMessageTimestamp?.dateValue() {
+                        Text(ChatDateLabel.listTimestamp(for: timestamp))
+                            .font(.caption.weight(hasUnread ? .semibold : .regular))
+                            .foregroundStyle(hasUnread ? ChatPalette.brand : Color.secondary)
+                    }
+                }
+
+                HStack(alignment: .center, spacing: 6) {
+                    chatRowPreviewLine(
+                        conversation: conversation,
+                        isGroup: isGroup,
+                        preview: preview,
+                        lastSeen: lastSeen
+                    )
+                    Spacer(minLength: 4)
+                    if isCallStarting {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else if hasUnread {
+                        Circle()
+                            .fill(ChatPalette.brand)
+                            .frame(width: 10, height: 10)
+                            .accessibilityLabel("Unread")
+                    }
+                }
+            }
         }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
     }
 
     @ViewBuilder
-    private func previewTicks(message: ChatMessageRecord, conversation: ChatConversationRecord) -> some View {
+    private func chatRowPreviewLine(
+        conversation: ChatConversationRecord,
+        isGroup: Bool,
+        preview: ChatMessageRecord?,
+        lastSeen: String?
+    ) -> some View {
+        if let lastCall = formattedLastCall(conversation) {
+            let callStyle = callStatusStyle(conversation.lastCallStatus)
+            HStack(spacing: 5) {
+                Image(systemName: callStyle.iconName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(callStyle.tint)
+                Text(lastCall)
+                    .lineLimit(1)
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+        } else if let preview {
+            let isMine = preview.senderId == user.uid
+            let deleted = preview.isDeleted == true
+            let text = (preview.messageText ?? preview.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let media = listMediaKind(for: preview)
+            let senderFirstName = preview.senderDisplayName?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .split(separator: " ")
+                .first
+                .map(String.init) ?? ""
+            let prefix = (isGroup && !isMine && !senderFirstName.isEmpty) ? "\(senderFirstName): " : ""
+
+            HStack(spacing: 4) {
+                if isMine && !deleted {
+                    ChatTicksView(
+                        state: previewTickState(message: preview, conversation: conversation),
+                        tint: .secondary,
+                        height: 10
+                    )
+                }
+                if deleted {
+                    Image(systemName: "nosign")
+                    Text(isMine ? "You deleted this message" : "This message was deleted")
+                        .italic()
+                        .lineLimit(1)
+                } else {
+                    if !prefix.isEmpty {
+                        Text(prefix)
+                            .foregroundStyle(.primary.opacity(0.75))
+                    }
+                    if let media {
+                        Image(systemName: media.icon)
+                    }
+                    Text(text.isEmpty ? (media?.label ?? conversation.lastMessageText ?? "Open conversation") : text)
+                        .lineLimit(1)
+                }
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+        } else {
+            Text(lastSeen.map { "Last seen \($0)" } ?? (conversation.lastMessageText ?? "Open conversation"))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+    }
+
+    private func isUnread(_ preview: ChatMessageRecord?) -> Bool {
+        guard let preview, preview.senderId != user.uid, preview.isDeleted != true else { return false }
+        return preview.readBy?[user.uid] == nil
+    }
+
+    private func listMediaKind(for message: ChatMessageRecord) -> (icon: String, label: String)? {
+        let type = [message.mediaType, message.messageType]
+            .compactMap { $0 }
+            .joined(separator: " ")
+            .lowercased()
+        if type.contains("image") { return ("camera.fill", "Photo") }
+        if type.contains("video") { return ("video.fill", "Video") }
+        if type.contains("audio") { return ("mic.fill", "Voice message") }
+        return nil
+    }
+
+    private func previewTickState(message: ChatMessageRecord, conversation: ChatConversationRecord) -> ChatTickState {
         let otherUid = conversation.otherParticipantId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let hasOther = !otherUid.isEmpty
-        let read = hasOther && (message.readBy?[otherUid] != nil)
-        let delivered = hasOther && (message.deliveredTo?[otherUid] != nil)
-        let showTwo = read || delivered || viewModel.isUserOnline(conversation.otherParticipantId)
-        let tint: Color = read ? .blue : .secondary
-
-        HStack(spacing: -3) {
-            Image(systemName: "checkmark")
-            if showTwo { Image(systemName: "checkmark") }
-        }
-        .font(.caption2.weight(.semibold))
-        .foregroundStyle(tint)
-        .accessibilityLabel(read ? "Read" : (showTwo ? "Delivered" : "Sent"))
+        if hasOther && message.readBy?[otherUid] != nil { return .read }
+        let delivered = hasOther && message.deliveredTo?[otherUid] != nil
+        if delivered || viewModel.isUserOnline(conversation.otherParticipantId) { return .delivered }
+        return .sent
     }
 
     @ViewBuilder
@@ -1123,7 +1136,7 @@ struct ConversationsListView: View {
                                             name: member.name,
                                             urlString: member.profileImageUrl,
                                             fallbackSystemImage: "person.circle.fill",
-                                            accent: .green,
+                                            accent: ChatPalette.brand,
                                             size: 34
                                         )
                                         Text(member.name)
@@ -1134,7 +1147,7 @@ struct ConversationsListView: View {
                                     .padding(.vertical, 8)
                                     .background(
                                         Capsule(style: .continuous)
-                                            .fill(Color.green.opacity(0.12))
+                                            .fill(ChatPalette.brand.opacity(0.12))
                                     )
                                 }
                             }
@@ -1159,7 +1172,7 @@ struct ConversationsListView: View {
                                             name: member.name,
                                             urlString: member.profileImageUrl,
                                             fallbackSystemImage: "person.circle.fill",
-                                            accent: isSelected ? .green : .blue,
+                                            accent: isSelected ? ChatPalette.brand : .blue,
                                             size: 46
                                         )
 
@@ -1185,16 +1198,16 @@ struct ConversationsListView: View {
 
                                         Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                                             .font(.title3)
-                                            .foregroundStyle(isSelected ? .green : .secondary)
+                                            .foregroundStyle(isSelected ? ChatPalette.brand : .secondary)
                                     }
                                     .padding(12)
                                     .background(
                                         RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                            .fill(isSelected ? Color.green.opacity(0.10) : Color(.secondarySystemBackground))
+                                            .fill(isSelected ? ChatPalette.brand.opacity(0.10) : Color(.secondarySystemBackground))
                                     )
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                            .stroke((isSelected ? Color.green : Color.blue).opacity(0.16), lineWidth: 1)
+                                            .stroke((isSelected ? ChatPalette.brand : Color.blue).opacity(0.16), lineWidth: 1)
                                     )
                                 }
                                 .buttonStyle(.plain)
@@ -1363,7 +1376,7 @@ struct ConversationsListView: View {
                     title: "\(liveNow)",
                     subtitle: "Live now",
                     detail: "People currently online and easiest to reach in the moment.",
-                    accent: .green,
+                    accent: ChatPalette.brand,
                     secondaryAccent: .teal,
                     systemImage: "dot.radiowaves.left.and.right"
                 )
@@ -1384,7 +1397,7 @@ struct ConversationsListView: View {
                     title: "\(invitationCount(for: .accepted))",
                     subtitle: "Received",
                     detail: "Invites that already became active connections.",
-                    accent: .green,
+                    accent: ChatPalette.brand,
                     secondaryAccent: .teal,
                     systemImage: "checkmark.circle.fill"
                 ),
@@ -1585,11 +1598,6 @@ struct ConversationsListView: View {
         let iconName: String
     }
 
-    private enum CompactCallButtonProminence {
-        case primary
-        case secondary
-    }
-
     @ViewBuilder
     private func statusBadge(_ title: String, tint: Color, background: Color) -> some View {
         statusBadge(title, tint: tint, background: background, iconName: nil)
@@ -1624,31 +1632,6 @@ struct ConversationsListView: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .background(Capsule().fill(background))
-    }
-
-    @ViewBuilder
-    private func compactCallButton(
-        title: String,
-        systemImage: String,
-        tint: Color,
-        prominence: CompactCallButtonProminence,
-        isDisabled: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        let button = Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .font(.footnote.weight(.semibold))
-                .frame(minWidth: 88, minHeight: 34)
-        }
-        .controlSize(.small)
-        .tint(tint)
-        .disabled(isDisabled)
-
-        if prominence == .primary {
-            button.buttonStyle(BorderedProminentButtonStyle())
-        } else {
-            button.buttonStyle(BorderedButtonStyle())
-        }
     }
 
     @ViewBuilder
@@ -1700,7 +1683,7 @@ struct ConversationsListView: View {
             .lowercased()
         switch normalized {
         case "accepted", "received", "approved":
-            return StatusStyle(title: "Received", tint: .green, background: Color.green.opacity(0.14), iconName: "checkmark.circle.fill")
+            return StatusStyle(title: "Received", tint: ChatPalette.brand, background: ChatPalette.brand.opacity(0.14), iconName: "checkmark.circle.fill")
         case "declined", "rejected":
             return StatusStyle(title: "Declined", tint: .red, background: Color.red.opacity(0.14), iconName: "xmark.circle.fill")
         case "matched":
@@ -1716,7 +1699,7 @@ struct ConversationsListView: View {
             .lowercased()
         switch normalized {
         case "incoming":
-            return StatusStyle(title: "Received", tint: .green, background: Color.green.opacity(0.14), iconName: "arrow.down.left")
+            return StatusStyle(title: "Received", tint: ChatPalette.brand, background: ChatPalette.brand.opacity(0.14), iconName: "arrow.down.left")
         case "outgoing":
             return StatusStyle(title: "Dialed", tint: .blue, background: Color.blue.opacity(0.14), iconName: "arrow.up.right")
         case "missed":
@@ -1732,7 +1715,7 @@ struct ConversationsListView: View {
             .lowercased()
         switch normalized {
         case "received", "connected", "answered":
-            return StatusStyle(title: "Received", tint: .green, background: Color.green.opacity(0.14), iconName: "checkmark.circle.fill")
+            return StatusStyle(title: "Received", tint: ChatPalette.brand, background: ChatPalette.brand.opacity(0.14), iconName: "checkmark.circle.fill")
         case "missed":
             return StatusStyle(title: "Missed", tint: .red, background: Color.red.opacity(0.14), iconName: "phone.down.fill")
         case "dialed", "outgoing":
