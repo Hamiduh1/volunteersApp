@@ -47,29 +47,6 @@
     "rules": "firestore.rules",
     "indexes": "firestore.indexes.json"
   },
-  "functions": [
-    {
-      "source": "my-firebase-project/my-firebase-functions",
-      "codebase": "default",
-      "ignore": [
-        "venv",
-        ".git",
-        "firebase-debug.log",
-        "firebase-debug.*.log",
-        ".env",
-        ".env.*",
-        ".runtimeconfig.json",
-        ".firebase-config",
-        ".firebase-config/**",
-        "*.local",
-        "node_modules"
-      ],
-      "predeploy": [
-        "npm --prefix \"$RESOURCE_DIR\" run lint",
-        "npm --prefix \"$RESOURCE_DIR\" run build"
-      ]
-    }
-  ],
   "hosting": {
     "public": "public",
     "ignore": [
