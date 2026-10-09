@@ -163,6 +163,7 @@ final class IncomingCallPushRouter: ObservableObject {
                 ChatSoundEffects.shared.startCallRing(isOutgoing: false)
                 ActiveCallCoordinator.shared.setIncomingPromptActive(true)
                 self.activeSheet = .incomingCall(presented)
+                CallKitIncomingCallCoordinator.markRingingOnThisDevice(callId: callId)
             }
         }
     }
@@ -214,6 +215,7 @@ final class IncomingCallPushRouter: ObservableObject {
 
         ActiveCallCoordinator.shared.setIncomingPromptActive(true)
         activeSheet = .incomingCall(presented)
+        CallKitIncomingCallCoordinator.markRingingOnThisDevice(callId: callId)
     }
 
     private func shouldPreferInAppPrompt(flat: [String: String]) -> Bool {

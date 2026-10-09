@@ -108,6 +108,7 @@ final class CallKitIncomingCallCoordinator: NSObject, CXProviderDelegate {
                 self.removeMappings(for: uuid, callId: cleanCallId)
                 DispatchQueue.main.async { completion(false) }
             } else {
+                Self.markRingingOnThisDevice(callId: cleanCallId)
                 DispatchQueue.main.async {
                     ActiveCallCoordinator.shared.markCallKitRinging(callId: cleanCallId)
                     completion(true)
@@ -144,6 +145,41 @@ final class CallKitIncomingCallCoordinator: NSObject, CXProviderDelegate {
 
     static func declineIncomingCallIfRinging(callId: String) async {
         await markCallDeclinedIfRinging(callId: callId)
+    }
+
+    /// Tells the caller this device is ringing; Android callers stay on "Calling…" until a
+    /// participant appears in `ringingParticipantIds`.
+    static func markRingingOnThisDevice(callId: String) {
+        let clean = callId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        Task {
+            guard let uid = await signedInUidAfterColdStart() else { return }
+            do {
+                try await Firestore.firestore()
+                    .collection(FirestoreCollection.callSessions.rawValue)
+                    .document(clean)
+                    .updateData([
+                        "ringingParticipantIds": FieldValue.arrayUnion([uid]),
+                        "ringingAt": FieldValue.serverTimestamp(),
+                    ])
+            } catch {
+                #if DEBUG
+                print("Ringing receipt update skipped: \(error.localizedDescription)")
+                #endif
+            }
+        }
+    }
+
+    /// A VoIP push can wake the app before Firebase Auth restores the session.
+    private static func signedInUidAfterColdStart() async -> String? {
+        for _ in 0..<20 {
+            if let uid = Auth.auth().currentUser?.uid.trimmingCharacters(in: .whitespacesAndNewlines),
+               !uid.isEmpty {
+                return uid
+            }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        return nil
     }
 
     private func removeMappings(for uuid: UUID, callId: String) {
