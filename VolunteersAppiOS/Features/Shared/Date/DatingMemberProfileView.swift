@@ -9,8 +9,12 @@ struct DatingMemberProfileView: View {
     let onSendChatInvitation: () -> Void
     var onBlockUser: (() -> Void)?
     let onOpenGallery: (_ urls: [String], _ startIndex: Int) -> Void
+    var onOpenChat: (() -> Void)?
+    var viewerInterests: Set<String> = []
+    var superLikedYou = false
 
     @State private var showBlockConfirm = false
+    @State private var photoIndex = 0
 
     private var isMine: Bool { profile.uid == user.uid }
     private let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
@@ -18,11 +22,24 @@ struct DatingMemberProfileView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
-                profileHeader
-                gallerySection
-                detailsSection
+                photoHero
                 if !isMine {
                     inviteSection
+                }
+                if let goal = profile.goal {
+                    goalCard(goal)
+                }
+                detailsSection
+                ForEach(profile.answeredPrompts) { prompt in
+                    DatingPromptCard(prompt: prompt)
+                }
+                if !profile.interests.isEmpty {
+                    interestsSection
+                }
+                if profile.normalizedImageURLs.count > 1 {
+                    gallerySection
+                }
+                if !isMine {
                     safetySection
                 }
             }
@@ -76,11 +93,15 @@ struct DatingMemberProfileView: View {
     @ViewBuilder
     private var inviteSection: some View {
         VStack(spacing: 8) {
-            DatingLoopInviteActionButton(
-                inviteState: inviteState,
-                isSending: isSendingInvite,
-                action: onSendChatInvitation
-            )
+            if inviteState.isAccepted, let onOpenChat {
+                DatingSendMessageButton(action: onOpenChat)
+            } else {
+                DatingLoopInviteActionButton(
+                    inviteState: inviteState,
+                    isSending: isSendingInvite,
+                    action: onSendChatInvitation
+                )
+            }
 
             if inviteState.isPending {
                 Text("They'll see your invitation in Social Inbox.")
@@ -88,7 +109,7 @@ struct DatingMemberProfileView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if inviteState.isAccepted {
-                Text("You're connected. Open Social Inbox to continue the conversation.")
+                Text("You both liked each other. Say hi!")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -96,46 +117,123 @@ struct DatingMemberProfileView: View {
         }
     }
 
-    @ViewBuilder
-    private var profileHeader: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [Color.pink.opacity(0.88), Color.purple.opacity(0.78)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .frame(width: 84, height: 84)
-                Text(profile.profileInitials)
-                    .font(.title.weight(.bold))
-                    .foregroundStyle(.white)
-            }
+    private var photoHero: some View {
+        let urls = profile.normalizedImageURLs
 
-            VStack(spacing: 6) {
-                Text(profile.displayName)
-                    .font(.title2.weight(.bold))
-                Text(isMine ? "Your dating profile" : "Dating Loop member")
-                    .font(.subheadline)
+        return Color.clear
+            .aspectRatio(3.0 / 4.0, contentMode: .fit)
+            .overlay {
+                DatingPhotoCarousel(
+                    urls: urls,
+                    initials: profile.profileInitials,
+                    name: profile.displayName,
+                    index: $photoIndex
+                )
+            }
+            .overlay(alignment: .bottom) {
+                LinearGradient(
+                    colors: [.clear, .black.opacity(0.8)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 150)
+                .allowsHitTesting(false)
+            }
+            .overlay(alignment: .bottomLeading) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(profile.nameWithAge)
+                        .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                    if isMine {
+                        Text("This is how others see your profile")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                    } else if !profile.country.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Label(profile.country, systemImage: "mappin.and.ellipse")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.92))
+                    }
+                }
+                .padding(18)
+                .allowsHitTesting(false)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if !urls.isEmpty {
+                    Button {
+                        onOpenGallery(urls, min(photoIndex, urls.count - 1))
+                    } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.headline.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                    .padding(16)
+                    .accessibilityLabel("View photos full screen")
+                }
+            }
+            .overlay(alignment: .top) {
+                if superLikedYou {
+                    Label("Super Liked you", systemImage: "star.fill")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Color.blue))
+                        .padding(.top, 22)
+                        .allowsHitTesting(false)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .shadow(color: .black.opacity(0.15), radius: 14, x: 0, y: 8)
+    }
+
+    private func goalCard(_ goal: DatingRelationshipGoal) -> some View {
+        HStack(spacing: 14) {
+            Text(goal.emoji)
+                .font(.system(size: 34))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Looking for")
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
+                Text(goal.title)
+                    .font(.headline.weight(.bold))
             }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color.pink.opacity(0.08))
+        )
+    }
 
-            HStack(spacing: 10) {
-                statChip(value: "\(profile.normalizedImageURLs.count)", label: "Photos", tint: .pink)
-                statChip(value: profile.gender.capitalized, label: "Gender", tint: .purple)
+    private var interestsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Interests")
+                    .font(.headline.weight(.semibold))
+                Spacer(minLength: 0)
+                let sharedCount = profile.interests.filter { viewerInterests.contains($0) }.count
+                if !isMine, sharedCount > 0 {
+                    Text("\(sharedCount) in common")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.pink)
+                }
+            }
+            DatingChipFlowLayout {
+                ForEach(profile.interests, id: \.self) { interest in
+                    DatingInterestChip(title: interest, isShared: !isMine && viewerInterests.contains(interest))
+                }
             }
         }
-        .frame(maxWidth: .infinity)
-        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
         .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(.ultraThinMaterial)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(Color.white.opacity(0.16), lineWidth: 1)
         )
     }
 
@@ -143,17 +241,13 @@ struct DatingMemberProfileView: View {
     private var gallerySection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Photo Gallery")
+                Text("All photos")
                     .font(.headline.weight(.semibold))
                 Spacer(minLength: 0)
                 Text("\(profile.normalizedImageURLs.count)")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
-
-            Text("Tap any tile for full-screen photos.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
 
             let urls = profile.normalizedImageURLs
             if urls.isEmpty {
@@ -190,21 +284,33 @@ struct DatingMemberProfileView: View {
 
     @ViewBuilder
     private var detailsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("About")
+        VStack(alignment: .leading, spacing: 12) {
+            Text("About \(profile.displayName)")
                 .font(.headline.weight(.semibold))
             Text(profile.bio.isEmpty ? "No bio yet." : profile.bio)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .font(.body)
+                .foregroundStyle(profile.bio.isEmpty ? .secondary : .primary)
 
-            HStack(spacing: 8) {
-                Label("Looking for \(profile.lookingFor.capitalized)", systemImage: "heart.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.indigo)
-                if !profile.country.isEmpty {
-                    Label(profile.country, systemImage: "globe")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    if let lookingFor = profile.lookingForSummary {
+                        infoChip(lookingFor, systemImage: "heart.fill", tint: .pink)
+                    }
+                    if !profile.jobTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        infoChip(profile.jobTitle, systemImage: "briefcase.fill", tint: .teal)
+                    }
+                    if !profile.school.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        infoChip(profile.school, systemImage: "graduationcap.fill", tint: .blue)
+                    }
+                    if let gender = DatingGender(rawValue: profile.gender.uppercased()) {
+                        infoChip(gender.title, systemImage: "person.fill", tint: .purple)
+                    }
+                    if !profile.country.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        infoChip(profile.country, systemImage: "globe", tint: .indigo)
+                    }
+                    if let joined = profile.relativePostedLabel {
+                        infoChip("Joined \(joined)", systemImage: "clock", tint: .orange)
+                    }
                 }
             }
         }
@@ -220,22 +326,13 @@ struct DatingMemberProfileView: View {
         )
     }
 
-    @ViewBuilder
-    private func statChip(value: String, label: String, tint: Color) -> some View {
-        VStack(spacing: 4) {
-            Text(value)
-                .font(.headline.weight(.bold))
-                .foregroundStyle(tint)
-            Text(label)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(tint.opacity(0.10))
-        )
+    private func infoChip(_ title: String, systemImage: String, tint: Color) -> some View {
+        Label(title, systemImage: systemImage)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Capsule().fill(tint.opacity(0.12)))
     }
 }
 

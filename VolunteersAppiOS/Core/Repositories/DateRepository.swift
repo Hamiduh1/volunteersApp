@@ -60,6 +60,25 @@ struct DatingProfilesPayload {
     let myProfile: DatingProfileRecord?
 }
 
+struct DatingProfileExtras {
+    var birthDate: Date?
+    var relationshipGoal: String
+    var interests: [String]
+    var prompts: [DatingPrompt]
+    var jobTitle: String
+    var school: String
+}
+
+struct SentDatingLoopLikes {
+    var states: [String: DatingLoopInviteState]
+    var superLikeDates: [String: Date]
+}
+
+struct ReceivedDatingLoopLikes {
+    var states: [String: DatingLoopInviteState]
+    var superLikerIds: Set<String>
+}
+
 final class DateRepository {
     private static let blindDateMatchHoldInterval: TimeInterval = 3 * 24 * 60 * 60
 
@@ -133,8 +152,8 @@ final class DateRepository {
         let myProfile: DatingProfileRecord?
         if let uid = currentUid?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty,
            let base = profiles.first(where: { $0.uid == uid }) {
-            let privatePhone = try await fetchDatingPrivatePhone(uid: uid)
-            myProfile = base.withPrivatePhone(privatePhone)
+            let details = try await fetchDatingPrivateDetails(uid: uid)
+            myProfile = base.withPrivateDetails(phone: details.phone, birthDate: details.birthDate)
         } else {
             myProfile = currentUid.flatMap { uid in
                 profiles.first(where: { $0.uid == uid })
@@ -153,6 +172,7 @@ final class DateRepository {
         country: String,
         existingImageUrls: [String],
         newImageData: [Data],
+        extras: DatingProfileExtras? = nil,
         onUploadProgress: ((Int, Int) -> Void)? = nil
     ) async throws {
         try assertSessionUid(uid)
@@ -167,7 +187,8 @@ final class DateRepository {
             onUploadProgress?(index + 1, uploadTotal)
         }
 
-        let payload: [String: Any] = [
+        let profileRef = db.collection(FirestoreCollection.datingProfiles.rawValue).document(uid)
+        var payload: [String: Any] = [
             "uid": uid,
             "name": name.trimmingCharacters(in: .whitespacesAndNewlines),
             "bio": bio.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -175,15 +196,59 @@ final class DateRepository {
             "lookingFor": lookingFor.rawValue,
             "country": country.trimmingCharacters(in: .whitespacesAndNewlines),
             "imageUrls": uploadedUrls,
-            "createdAt": FieldValue.serverTimestamp(),
+            "updatedAt": FieldValue.serverTimestamp(),
             "phone": FieldValue.delete()
         ]
+        if let extras {
+            payload["relationshipGoal"] = extras.relationshipGoal
+            payload["interests"] = Array(extras.interests.prefix(DatingProfileCatalog.maxInterests))
+            payload["prompts"] = extras.prompts.prefix(DatingProfileCatalog.maxPrompts).map {
+                ["question": $0.question, "answer": $0.answer.trimmingCharacters(in: .whitespacesAndNewlines)]
+            }
+            payload["jobTitle"] = extras.jobTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            payload["school"] = extras.school.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let birthDate = extras.birthDate {
+                payload["age"] = DatingProfileCatalog.age(from: birthDate)
+            }
+        }
+        // Feeds sort by createdAt, so editing a profile must not move it back to the top.
+        let existing = try? await profileRef.getDocument()
+        if existing?.get("createdAt") as? Timestamp == nil {
+            payload["createdAt"] = FieldValue.serverTimestamp()
+        }
 
+        try await profileRef.setData(payload, merge: true)
+
+        try await saveDatingPrivateDetails(uid: uid, phone: phone, birthDate: extras?.birthDate)
+    }
+
+    /// Keeps the public age in step with the private birthdate (ages change on birthdays).
+    func updatePublicDatingAge(uid: String, age: Int) async throws {
+        try assertSessionUid(uid)
         try await db.collection(FirestoreCollection.datingProfiles.rawValue)
             .document(uid)
-            .setData(payload, merge: true)
+            .setData(["age": age, "updatedAt": FieldValue.serverTimestamp()], merge: true)
+    }
 
-        try await saveDatingPrivatePhone(uid: uid, phone: phone)
+    private func datingPrivateSwipesRef(uid: String) -> DocumentReference {
+        db.collection(FirestoreCollection.users.rawValue)
+            .document(uid)
+            .collection(FirestoreSubcollection.datingPrivate.rawValue)
+            .document("swipes")
+    }
+
+    func fetchDatingPasses(uid: String) async throws -> [String] {
+        try assertSessionUid(uid)
+        let snapshot = try await datingPrivateSwipesRef(uid: uid).getDocument()
+        return (snapshot.get("passedIds") as? [String]) ?? []
+    }
+
+    func saveDatingPasses(uid: String, passedIds: [String]) async throws {
+        try assertSessionUid(uid)
+        try await datingPrivateSwipesRef(uid: uid).setData(
+            ["passedIds": passedIds, "updatedAt": FieldValue.serverTimestamp()],
+            merge: true
+        )
     }
 
     func deleteDatingProfile(uid: String) async throws {
@@ -192,6 +257,7 @@ final class DateRepository {
             .document(uid)
             .delete()
         try await deleteDatingPrivatePhone(uid: uid)
+        try? await datingPrivateSwipesRef(uid: uid).delete()
     }
 
     private func datingPrivateContactRef(uid: String) -> DocumentReference {
@@ -201,41 +267,39 @@ final class DateRepository {
             .document(datingPrivateContactDocId)
     }
 
-    private func fetchDatingPrivatePhone(uid: String) async throws -> String {
+    private func fetchDatingPrivateDetails(uid: String) async throws -> (phone: String, birthDate: Date?) {
         let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanUid.isEmpty else { return "" }
+        guard !cleanUid.isEmpty else { return ("", nil) }
         try assertSessionUid(cleanUid)
         let snapshot = try await datingPrivateContactRef(uid: cleanUid).getDocument()
+        let birthDate = (snapshot.get("birthDate") as? Timestamp)?.dateValue()
         let privatePhone = (snapshot.get("phone") as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !privatePhone.isEmpty {
-            return privatePhone
+            return (privatePhone, birthDate)
         }
         // Legacy fallback until the user re-saves and phone is removed from the public profile doc.
         let publicDoc = try await db.collection(FirestoreCollection.datingProfiles.rawValue)
             .document(cleanUid)
             .getDocument()
-        return (publicDoc.get("phone") as? String)?
+        let legacyPhone = (publicDoc.get("phone") as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return (legacyPhone, birthDate)
     }
 
-    private func saveDatingPrivatePhone(uid: String, phone: String) async throws {
+    private func saveDatingPrivateDetails(uid: String, phone: String, birthDate: Date?) async throws {
         let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanUid.isEmpty else { return }
         try assertSessionUid(cleanUid)
         let trimmedPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
-        let privateRef = datingPrivateContactRef(uid: cleanUid)
-        if trimmedPhone.isEmpty {
-            try await privateRef.delete()
-            return
+        var payload: [String: Any] = [
+            "phone": trimmedPhone.isEmpty ? FieldValue.delete() as Any : trimmedPhone as Any,
+            "updatedAt": FieldValue.serverTimestamp()
+        ]
+        if let birthDate {
+            payload["birthDate"] = Timestamp(date: birthDate)
         }
-        try await privateRef.setData(
-            [
-                "phone": trimmedPhone,
-                "updatedAt": FieldValue.serverTimestamp()
-            ],
-            merge: true
-        )
+        try await datingPrivateContactRef(uid: cleanUid).setData(payload, merge: true)
     }
 
     private func deleteDatingPrivatePhone(uid: String) async throws {
@@ -666,7 +730,7 @@ final class DateRepository {
         }
     }
 
-    func sendDatingChatInvitation(currentUid: String, recipientId: String) async throws {
+    func sendDatingChatInvitation(currentUid: String, recipientId: String, superLike: Bool = false) async throws {
         guard !recipientId.isEmpty, recipientId != currentUid else {
             throw NSError(
                 domain: "DateRepository",
@@ -714,10 +778,16 @@ final class DateRepository {
                 "senderProfilePicUrl": senderPic,
                 "status": "pending",
                 "timestamp": FieldValue.serverTimestamp(),
-                "context": "Dating Loop Profile"
+                "context": superLike ? Self.datingLoopSuperLikeContext : "Dating Loop Profile"
             ],
             merge: true
         )
+    }
+
+    static let datingLoopSuperLikeContext = "Dating Loop Super Like"
+
+    private static func isSuperLikeContext(_ data: [String: Any]) -> Bool {
+        ((data["context"] as? String) ?? "").lowercased().contains("super like")
     }
 
     func fetchSentDatingLoopInvitations(senderUid: String) async throws -> [String: DatingLoopInviteState] {
@@ -737,13 +807,13 @@ final class DateRepository {
             throw error
         }
 
-        return parseSentDatingLoopInvitations(from: snapshot.documents, senderUid: cleanSenderUid)
+        return parseSentDatingLoopInvitations(from: snapshot.documents, senderUid: cleanSenderUid).states
     }
 
     func observeSentDatingLoopInvitations(
         senderUid: String,
         limit: Int = 200,
-        onChange: @escaping (Result<[String: DatingLoopInviteState], Error>) -> Void
+        onChange: @escaping (Result<SentDatingLoopLikes, Error>) -> Void
     ) -> ListenerRegistration {
         let cleanSenderUid = senderUid.trimmingCharacters(in: .whitespacesAndNewlines)
         return db.collectionGroup(FirestoreCollectionGroup.invitations.rawValue)
@@ -755,19 +825,82 @@ final class DateRepository {
                     return
                 }
                 guard let snapshot else { return }
-                let states = self.parseSentDatingLoopInvitations(
+                let likes = self.parseSentDatingLoopInvitations(
                     from: snapshot.documents,
                     senderUid: cleanSenderUid
                 )
-                onChange(.success(states))
+                onChange(.success(likes))
             }
+    }
+
+    /// Dating Loop likes other members sent to `uid`, keyed by sender uid.
+    func observeReceivedDatingLoopInvitations(
+        uid: String,
+        limit: Int = 200,
+        onChange: @escaping (Result<ReceivedDatingLoopLikes, Error>) -> Void
+    ) -> ListenerRegistration {
+        let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        return db.collection(FirestoreCollection.users.rawValue)
+            .document(cleanUid)
+            .collection(FirestoreSubcollection.invitations.rawValue)
+            .limit(to: limit)
+            .addSnapshotListener { snapshot, error in
+                if let error {
+                    onChange(.failure(error))
+                    return
+                }
+                guard let snapshot else { return }
+                var states: [String: DatingLoopInviteState] = [:]
+                var superLikerIds: Set<String> = []
+                for doc in snapshot.documents {
+                    let senderId = ((doc.get("senderId") as? String) ?? doc.documentID)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !senderId.isEmpty, senderId != cleanUid,
+                          let state = self.datingLoopInviteState(from: doc.data()) else { continue }
+                    states[senderId] = state
+                    if Self.isSuperLikeContext(doc.data()) {
+                        superLikerIds.insert(senderId)
+                    }
+                }
+                onChange(.success(ReceivedDatingLoopLikes(states: states, superLikerIds: superLikerIds)))
+            }
+    }
+
+    /// Fresh read of the Dating Loop like `senderId` sent to `recipientUid`, if any.
+    func fetchReceivedDatingLoopInvitation(recipientUid: String, senderId: String) async throws -> DatingLoopInviteState? {
+        let snapshot = try await db.collection(FirestoreCollection.users.rawValue)
+            .document(recipientUid)
+            .collection(FirestoreSubcollection.invitations.rawValue)
+            .document(senderId)
+            .getDocument()
+        guard snapshot.exists, let data = snapshot.data() else { return nil }
+        return datingLoopInviteState(from: data)
+    }
+
+    private func datingLoopInviteState(from data: [String: Any]) -> DatingLoopInviteState? {
+        let context = ((data["context"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard context.contains("dating loop") else { return nil }
+        let chatId = (data["matchedChatId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .nonEmpty
+        switch normalizeStatus(data["status"] as? String) {
+        case "accepted", "matched":
+            return .accepted(chatId: chatId)
+        case "pending":
+            return .pending
+        default:
+            return nil
+        }
     }
 
     private func parseSentDatingLoopInvitations(
         from documents: [QueryDocumentSnapshot],
         senderUid: String
-    ) -> [String: DatingLoopInviteState] {
+    ) -> SentDatingLoopLikes {
         var states: [String: DatingLoopInviteState] = [:]
+        var superLikeDates: [String: Date] = [:]
         for doc in documents {
             let context = ((doc.get("context") as? String) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -776,6 +909,10 @@ final class DateRepository {
 
             let recipientId = doc.reference.parent.parent?.documentID ?? ""
             guard !recipientId.isEmpty, recipientId != senderUid else { continue }
+            if Self.isSuperLikeContext(doc.data()) {
+                superLikeDates[recipientId] =
+                    (doc.get("timestamp", serverTimestampBehavior: .estimate) as? Timestamp)?.dateValue() ?? Date()
+            }
 
             let status = normalizeStatus(doc.get("status") as? String)
             let chatId = (doc.get("matchedChatId") as? String)?
@@ -791,7 +928,7 @@ final class DateRepository {
                 continue
             }
         }
-        return states
+        return SentDatingLoopLikes(states: states, superLikeDates: superLikeDates)
     }
 
     private func fetchActiveBlindDateProfiles(currentUid: String) async throws -> [BlindDateProfileRecord] {
@@ -884,7 +1021,18 @@ final class DateRepository {
             phone: "",
             country: (data["country"] as? String) ?? "",
             imageUrls: imageUrls,
-            createdAt: (data["createdAt"] as? Timestamp)?.dateValue()
+            createdAt: (data["createdAt"] as? Timestamp)?.dateValue(),
+            age: numberValue(from: data["age"]).map { Int($0) },
+            relationshipGoal: (data["relationshipGoal"] as? String) ?? "",
+            interests: ((data["interests"] as? [Any]) ?? []).compactMap { ($0 as? String)?.nonEmpty },
+            prompts: ((data["prompts"] as? [Any]) ?? []).compactMap { raw in
+                guard let item = raw as? [String: Any],
+                      let question = (item["question"] as? String)?.nonEmpty,
+                      let answer = (item["answer"] as? String)?.nonEmpty else { return nil }
+                return DatingPrompt(question: question, answer: answer)
+            },
+            jobTitle: (data["jobTitle"] as? String) ?? "",
+            school: (data["school"] as? String) ?? ""
         )
     }
 

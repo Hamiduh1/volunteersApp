@@ -59,8 +59,8 @@ struct DatingCompactProfileCard: View {
     var body: some View {
         HStack(spacing: 12) {
             avatar
-                .frame(width: 76, height: 76)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .frame(width: 84, height: 108)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
@@ -79,9 +79,16 @@ struct DatingCompactProfileCard: View {
                     }
                 }
 
-                Text(profile.displayName)
-                    .font(.subheadline.weight(.semibold))
+                Text(profile.nameWithAge)
+                    .font(.headline.weight(.semibold))
                     .lineLimit(1)
+
+                if !profile.country.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Label(profile.country, systemImage: "mappin.and.ellipse")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
 
                 Text(profile.bio.isEmpty ? "No bio yet" : profile.bio)
                     .font(.caption)
@@ -148,12 +155,17 @@ struct DatingLoopInviteActionButton: View {
                 if isSending {
                     ProgressView()
                         .controlSize(.small)
+                } else {
+                    Image(systemName: inviteState.actionIconName)
                 }
                 Text(isSending ? "Sending..." : inviteState.actionTitle)
+                    .fontWeight(.semibold)
             }
             .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
         }
         .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
         .tint(inviteState.isAccepted ? .green : .pink)
         .disabled(!inviteState.isActionEnabled || isSending)
     }

@@ -93,7 +93,7 @@ struct DatingHubDashboardView: View {
                     )
                     DateHubSharedViews.heroSnapshotTile(
                         value: "\(viewModel.filteredDatingProfiles.count)",
-                        label: "Matches for you"
+                        label: "People for you"
                     )
                     DateHubSharedViews.heroSnapshotTile(
                         value: "\(viewModel.receivedInvitations.count)",
@@ -128,7 +128,7 @@ struct DatingHubDashboardView: View {
             VStack(spacing: 12) {
                 DateHubSharedViews.routeCard(
                     title: "Dating Loop",
-                    subtitle: "Browse profiles, share your vibe, and send a chat invitation when it feels right.",
+                    subtitle: "Swipe through people one at a time. Like someone to send them a chat invitation.",
                     note: "Age check required",
                     icon: "heart.circle.fill",
                     accentLabel: viewModel.hasDatingProfile ? "Profile live" : "Create profile",
@@ -174,7 +174,7 @@ struct DatingHubDashboardView: View {
                 ],
                 spacing: 10
             ) {
-                DateHubSharedViews.metricTile(value: "\(viewModel.filteredDatingProfiles.count)", label: "Dating matches", tint: .pink)
+                DateHubSharedViews.metricTile(value: "\(viewModel.filteredDatingProfiles.count)", label: "People for you", tint: .pink)
                 DateHubSharedViews.metricTile(value: "\(viewModel.blindProfiles.count)", label: "Blind collections", tint: .purple)
                 DateHubSharedViews.metricTile(value: "\(viewModel.receivedInvitations.count)", label: "Pending invites", tint: .indigo)
                 DateHubSharedViews.metricTile(value: "\(viewModel.invitationTimeline.count)", label: "Timeline events", tint: .orange)

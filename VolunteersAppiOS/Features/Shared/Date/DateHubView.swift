@@ -38,15 +38,15 @@ struct DateHubView: View {
     @State private var showDatingProfileEditor = false
     @State private var showBlindProfileEditor = false
     @State private var blindPagerTab: BlindPagerTab = .browse
-    @AppStorage("dating.feedLayout") private var datingFeedLayoutRaw = DateFeedLayout.browse.rawValue
+    @AppStorage("dating.loopMode") private var datingLoopModeRaw = DatingLoopMode.swipe.rawValue
     @AppStorage("blind.feedLayout") private var blindFeedLayoutRaw = DateFeedLayout.browse.rawValue
     @State private var selectedDatingMember: DatingProfileRecord?
     @State private var selectedBlindMember: BlindDateProfileRecord?
     @State private var datingPhotoGallery: DatePhotoGalleryContext?
-
-    private var datingFeedLayout: DateFeedLayout {
-        DateFeedLayout(rawValue: datingFeedLayoutRaw) ?? .browse
-    }
+    @State private var presentedDatingMatch: DatingMatchCelebration?
+    @State private var datingMatchChatToOpen: DatingMatchCelebration?
+    @State private var datingChatRoute: DatingChatRoute?
+    @State private var showDatingLikesYou = false
 
     private var blindFeedLayout: DateFeedLayout {
         DateFeedLayout(rawValue: blindFeedLayoutRaw) ?? .browse
@@ -93,7 +93,7 @@ struct DateHubView: View {
     }
 
     var body: some View {
-        withSharedAlerts(
+        withDatingMatchFlow(withSharedAlerts(
             ScrollView {
                 DatingHubDashboardView(
                     viewModel: viewModel,
@@ -169,7 +169,13 @@ struct DateHubView: View {
                                 startIndex: index,
                                 title: profile.displayName
                             )
-                        }
+                        },
+                        onOpenChat: {
+                            selectedDatingMember = nil
+                            openDatingMatchChat(profile)
+                        },
+                        viewerInterests: Set(viewModel.myDatingProfile?.interests ?? []),
+                        superLikedYou: viewModel.superLikedMe(profile.uid)
                     )
                     .toolbar {
                         ToolbarItem(placement: .topBarTrailing) {
@@ -318,7 +324,62 @@ struct DateHubView: View {
             
                 }
             
-        )
+        ))
+    }
+
+    private func withDatingMatchFlow<Content: View>(_ content: Content) -> some View {
+        content
+            .fullScreenCover(item: $presentedDatingMatch, onDismiss: handleDatingMatchDismissed) { match in
+                DatingMatchView(
+                    match: match,
+                    myProfile: viewModel.myDatingProfile,
+                    onSendMessage: {
+                        datingMatchChatToOpen = match
+                        presentedDatingMatch = nil
+                    },
+                    onKeepSwiping: { presentedDatingMatch = nil }
+                )
+            }
+            .onChange(of: viewModel.datingMatchCelebration?.id) { _, newId in
+                guard newId != nil, let match = viewModel.datingMatchCelebration else { return }
+                if selectedDatingMember != nil || showDatingLikesYou {
+                    selectedDatingMember = nil
+                    showDatingLikesYou = false
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(500))
+                        presentedDatingMatch = match
+                    }
+                } else {
+                    presentedDatingMatch = match
+                }
+            }
+            .navigationDestination(item: $datingChatRoute) { route in
+                ConversationDetailView(user: user, conversationId: route.id)
+            }
+            .sheet(isPresented: $showDatingLikesYou) {
+                DatingLikesYouSheet(user: user, viewModel: viewModel)
+            }
+    }
+
+    private func handleDatingMatchDismissed() {
+        viewModel.datingMatchCelebration = nil
+        guard let match = datingMatchChatToOpen else { return }
+        datingMatchChatToOpen = nil
+        openDatingMatchChat(match.profile, knownChatId: match.chatId)
+    }
+
+    private func openDatingMatchChat(_ profile: DatingProfileRecord, knownChatId: String? = nil) {
+        Task {
+            var chatId = knownChatId
+            if chatId == nil {
+                chatId = await viewModel.resolveDatingMatchChatId(for: profile.uid)
+            }
+            if let chatId {
+                datingChatRoute = DatingChatRoute(id: chatId)
+            } else {
+                viewModel.showDatingLoopToast("Your chat with \(profile.displayName) is in Social Inbox.")
+            }
+        }
     }
 
     private func withSharedAlerts<Content: View>(_ content: Content) -> some View {
@@ -534,17 +595,16 @@ struct DateHubView: View {
         )
     }
 
-    private var datingLoopScreen: some View {
-        withSharedAlerts(
+    @ViewBuilder
+    private var datingLoopScreenContent: some View {
+        if DatingLoopMode(rawValue: datingLoopModeRaw) ?? .swipe == .swipe {
+            datingLoopBrowseFeed
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 12)
+        } else {
             ScrollView {
                 VStack(spacing: 16) {
-                    destinationHeroCard(
-                        title: "Dating Loop",
-                        subtitle: "Discover people in your community. Tap a profile for photos, bio, and chat.",
-                        icon: "heart.circle.fill",
-                        tint: .pink
-                    )
-
                     if let status = viewModel.statusMessage, !status.isEmpty {
                         Text(status)
                             .font(.footnote)
@@ -555,13 +615,19 @@ struct DateHubView: View {
                     datingLoopBrowseFeed
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 12)
+                .padding(.top, 8)
                 .padding(.bottom, 28)
             }
+        }
+    }
+
+    private var datingLoopScreen: some View {
+        withSharedAlerts(
+            datingLoopScreenContent
             .overlay(alignment: .bottom) {
                 if let toast = viewModel.datingLoopToastMessage {
                     DateHubSharedViews.datingLoopToast(toast)
-                        .padding(.bottom, 12)
+                        .padding(.bottom, datingLoopModeRaw == DatingLoopMode.swipe.rawValue ? 96 : 12)
                 }
             }
             .animation(.easeInOut(duration: 0.2), value: viewModel.datingLoopToastMessage)
@@ -779,10 +845,11 @@ struct DateHubView: View {
         DatingLoopBrowseView(
             user: user,
             viewModel: viewModel,
-            feedLayoutRaw: $datingFeedLayoutRaw,
+            modeRaw: $datingLoopModeRaw,
             selectedMember: $selectedDatingMember,
-            photoGallery: $datingPhotoGallery,
-            onOpenProfileEditor: { showDatingProfileEditor = true }
+            onOpenProfileEditor: { showDatingProfileEditor = true },
+            onOpenMatch: { openDatingMatchChat($0) },
+            onOpenLikesYou: { showDatingLikesYou = true }
         )
     }
 

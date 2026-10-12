@@ -1718,9 +1718,17 @@ struct DatingProfileRecord: Identifiable {
     let country: String
     let imageUrls: [String]
     let createdAt: Date?
+    var age: Int? = nil
+    var relationshipGoal: String = ""
+    var interests: [String] = []
+    var prompts: [DatingPrompt] = []
+    var jobTitle: String = ""
+    var school: String = ""
+    /// Only populated for the signed-in user's own profile (stored in dating_private).
+    var privateBirthDate: Date? = nil
 
-    func withPrivatePhone(_ privatePhone: String) -> DatingProfileRecord {
-        DatingProfileRecord(
+    func withPrivateDetails(phone privatePhone: String, birthDate: Date?) -> DatingProfileRecord {
+        var copy = DatingProfileRecord(
             id: id,
             uid: uid,
             name: name,
@@ -1730,9 +1738,24 @@ struct DatingProfileRecord: Identifiable {
             phone: privatePhone,
             country: country,
             imageUrls: imageUrls,
-            createdAt: createdAt
+            createdAt: createdAt,
+            age: age,
+            relationshipGoal: relationshipGoal,
+            interests: interests,
+            prompts: prompts,
+            jobTitle: jobTitle,
+            school: school
         )
+        copy.privateBirthDate = birthDate
+        return copy
     }
+}
+
+struct DatingPrompt: Hashable, Identifiable {
+    var question: String
+    var answer: String
+
+    var id: String { question }
 }
 
 struct BlindDateProfileRecord: Identifiable {

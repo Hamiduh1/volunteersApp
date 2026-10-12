@@ -18,11 +18,22 @@ enum DatingLoopInviteState: Equatable {
     var actionTitle: String {
         switch self {
         case .none:
-            return "Send Chat Invitation"
+            return "Like & invite to chat"
         case .pending:
-            return "Already sent"
+            return "Liked · waiting for reply"
         case .accepted:
             return "Connected"
+        }
+    }
+
+    var actionIconName: String {
+        switch self {
+        case .none:
+            return "heart.fill"
+        case .pending:
+            return "hourglass"
+        case .accepted:
+            return "checkmark.circle.fill"
         }
     }
 
@@ -74,18 +85,26 @@ enum DatingProfileCompletenessCalculator {
         bio: String,
         country: String,
         existingPhotoCount: Int,
-        pendingPhotoCount: Int
+        pendingPhotoCount: Int,
+        hasBirthDate: Bool = false,
+        hasRelationshipGoal: Bool = false,
+        interestCount: Int = 0,
+        answeredPromptCount: Int = 0
     ) -> DatingProfileCompleteness {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedBio = bio.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedCountry = country.trimmingCharacters(in: .whitespacesAndNewlines)
         let photoCount = existingPhotoCount + pendingPhotoCount
 
-        var steps: [(Bool, String)] = [
+        let steps: [(Bool, String)] = [
             (!trimmedName.isEmpty, "Add your name"),
+            (hasBirthDate, "Add your birthday"),
+            (photoCount >= 2, "Add at least 2 photos"),
             (trimmedBio.count >= 20, "Write a bio (20+ characters)"),
             (!trimmedCountry.isEmpty, "Choose your country"),
-            (photoCount >= 2, "Add at least 2 photos"),
+            (hasRelationshipGoal, "Say what you're looking for"),
+            (interestCount >= 3, "Pick at least 3 interests"),
+            (answeredPromptCount >= 1, "Answer a prompt"),
         ]
 
         let completed = steps.filter(\.0).count
