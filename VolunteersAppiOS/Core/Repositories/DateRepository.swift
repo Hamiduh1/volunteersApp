@@ -58,6 +58,8 @@ struct DateMediaUpload {
 struct DatingProfilesPayload {
     let profiles: [DatingProfileRecord]
     let myProfile: DatingProfileRecord?
+    /// The query hit its limit, so older profiles exist beyond this page.
+    let hasMore: Bool
 }
 
 struct DatingProfileExtras {
@@ -87,12 +89,15 @@ final class DateRepository {
     private let safetyRepository = UserSafetyRepository()
     private let datingPrivateContactDocId = "contact"
 
-    func fetchDatingProfiles(currentUid: String?) async throws -> ([DatingProfileRecord], DatingProfileRecord?) {
+    func fetchDatingProfiles(
+        currentUid: String?,
+        limit: Int = 200
+    ) async throws -> ([DatingProfileRecord], DatingProfileRecord?) {
         let snapshot: QuerySnapshot
         do {
             snapshot = try await db.collection(FirestoreCollection.datingProfiles.rawValue)
                 .order(by: "createdAt", descending: true)
-                .limit(to: 200)
+                .limit(to: limit)
                 .getDocuments()
         } catch {
             if isPermissionDenied(error) {
@@ -101,7 +106,7 @@ final class DateRepository {
             throw error
         }
 
-        let payload = try await resolveDatingProfiles(from: snapshot.documents, currentUid: currentUid)
+        let payload = try await resolveDatingProfiles(from: snapshot.documents, currentUid: currentUid, limit: limit)
         return (payload.profiles, payload.myProfile)
     }
 
@@ -123,7 +128,8 @@ final class DateRepository {
                     do {
                         let payload = try await self.resolveDatingProfiles(
                             from: snapshot.documents,
-                            currentUid: currentUid
+                            currentUid: currentUid,
+                            limit: limit
                         )
                         onChange(.success(payload))
                     } catch {
@@ -135,7 +141,8 @@ final class DateRepository {
 
     private func resolveDatingProfiles(
         from documents: [QueryDocumentSnapshot],
-        currentUid: String?
+        currentUid: String?,
+        limit: Int
     ) async throws -> DatingProfilesPayload {
         let rawProfiles = documents.compactMap(parseDatingProfile)
         let activeIds: Set<String>
@@ -149,17 +156,25 @@ final class DateRepository {
             }
         }
         let profiles = rawProfiles.filter { activeIds.contains($0.uid) }
-        let myProfile: DatingProfileRecord?
-        if let uid = currentUid?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty,
-           let base = profiles.first(where: { $0.uid == uid }) {
-            let details = try await fetchDatingPrivateDetails(uid: uid)
-            myProfile = base.withPrivateDetails(phone: details.phone, birthDate: details.birthDate)
-        } else {
-            myProfile = currentUid.flatMap { uid in
-                profiles.first(where: { $0.uid == uid })
+        var myProfile: DatingProfileRecord?
+        if let uid = currentUid?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
+            var base = profiles.first(where: { $0.uid == uid })
+            if base == nil,
+               let doc = try? await db.collection(FirestoreCollection.datingProfiles.rawValue)
+                .document(uid)
+                .getDocument() {
+                base = parseDatingProfile(doc)
+            }
+            if let base {
+                let details = try await fetchDatingPrivateDetails(uid: uid)
+                myProfile = base.withPrivateDetails(phone: details.phone, birthDate: details.birthDate)
             }
         }
-        return DatingProfilesPayload(profiles: profiles, myProfile: myProfile)
+        return DatingProfilesPayload(
+            profiles: profiles,
+            myProfile: myProfile,
+            hasMore: documents.count >= limit
+        )
     }
 
     func saveDatingProfile(
@@ -1003,8 +1018,8 @@ final class DateRepository {
             }
     }
 
-    private func parseDatingProfile(_ doc: QueryDocumentSnapshot) -> DatingProfileRecord? {
-        let data = doc.data()
+    private func parseDatingProfile(_ doc: DocumentSnapshot) -> DatingProfileRecord? {
+        guard let data = doc.data() else { return nil }
         let uid = (data["uid"] as? String)?.nonEmpty ?? doc.documentID
         guard !uid.isEmpty else { return nil }
         let imageUrls = extractUrlArray(

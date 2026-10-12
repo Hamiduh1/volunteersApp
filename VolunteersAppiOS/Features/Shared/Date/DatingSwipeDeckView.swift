@@ -321,6 +321,9 @@ struct DatingSwipeDeckView: View {
                 emptyState
             }
         }
+        .onChange(of: viewModel.datingDeckProfiles.count) {
+            viewModel.loadMoreDatingProfilesIfNeeded()
+        }
         .alert("Create your profile first", isPresented: $showProfileRequired) {
             Button("Create profile", action: onOpenProfileEditor)
             Button("Not now", role: .cancel) {}

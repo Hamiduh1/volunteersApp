@@ -108,6 +108,10 @@ final class DateHubViewModel {
     private let repository = DateRepository()
     private let safetyRepository = UserSafetyRepository()
     private var datingProfilesListener: ListenerRegistration?
+    private static let datingProfilesPageSize = 200
+    private static let datingProfilesMaxLimit = 1000
+    private var datingProfilesLimit = DateHubViewModel.datingProfilesPageSize
+    private var datingProfilesHasMore = false
     private var sentInvitationsListener: ListenerRegistration?
     private var receivedInvitationsListener: ListenerRegistration?
     private let chatRepository = ChatRepository()
@@ -518,30 +522,7 @@ final class DateHubViewModel {
         stopRealtimeObservers()
         Task { await syncDatingPassesFromServer() }
 
-        datingProfilesListener = repository.observeDatingProfiles(currentUid: user.uid) { [weak self] result in
-            Task { @MainActor in
-                guard let self else { return }
-                switch result {
-                case .success(let payload):
-                    self.datingProfiles = payload.profiles
-                    self.myDatingProfile = payload.myProfile
-                    if let mine = payload.myProfile {
-                        self.applyMyProfileToForm(mine)
-                        self.existingBlindMediaUrls = self.mergedBlindGalleryMedia(
-                            dating: mine,
-                            blind: self.myBlindProfile
-                        )
-                    }
-                case .failure(let error):
-                    if self.isPermissionDenied(error) {
-                        self.datingProfiles = []
-                        self.myDatingProfile = nil
-                    } else {
-                        self.errorMessage = AppErrorMapper.message(from: error)
-                    }
-                }
-            }
-        }
+        observeDatingProfiles()
 
         sentInvitationsListener = repository.observeSentDatingLoopInvitations(senderUid: user.uid) { [weak self] result in
             Task { @MainActor in
@@ -574,6 +555,49 @@ final class DateHubViewModel {
                 }
             }
         }
+    }
+
+    private func observeDatingProfiles() {
+        datingProfilesListener?.remove()
+        datingProfilesListener = repository.observeDatingProfiles(
+            currentUid: user.uid,
+            limit: datingProfilesLimit
+        ) { [weak self] result in
+            Task { @MainActor in
+                guard let self else { return }
+                switch result {
+                case .success(let payload):
+                    self.datingProfiles = payload.profiles
+                    self.myDatingProfile = payload.myProfile
+                    self.datingProfilesHasMore = payload.hasMore
+                    if let mine = payload.myProfile {
+                        self.applyMyProfileToForm(mine)
+                        self.existingBlindMediaUrls = self.mergedBlindGalleryMedia(
+                            dating: mine,
+                            blind: self.myBlindProfile
+                        )
+                    }
+                    self.loadMoreDatingProfilesIfNeeded()
+                case .failure(let error):
+                    if self.isPermissionDenied(error) {
+                        self.datingProfiles = []
+                        self.myDatingProfile = nil
+                    } else {
+                        self.errorMessage = AppErrorMapper.message(from: error)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Widens the live profile window when the swipe deck is nearly empty and older profiles exist.
+    func loadMoreDatingProfilesIfNeeded() {
+        guard datingProfilesHasMore,
+              datingProfilesLimit < Self.datingProfilesMaxLimit,
+              datingDeckProfiles.count <= 5 else { return }
+        datingProfilesHasMore = false
+        datingProfilesLimit = min(datingProfilesLimit + Self.datingProfilesPageSize, Self.datingProfilesMaxLimit)
+        observeDatingProfiles()
     }
 
     func stopRealtimeObservers() {
@@ -747,7 +771,7 @@ final class DateHubViewModel {
             }
 
             statusMessage = "Dating and Blind Date profiles updated."
-            let (profiles, mine) = try await repository.fetchDatingProfiles(currentUid: user.uid)
+            let (profiles, mine) = try await repository.fetchDatingProfiles(currentUid: user.uid, limit: datingProfilesLimit)
             datingProfiles = profiles
             myDatingProfile = mine
             if let mine {
@@ -871,7 +895,7 @@ final class DateHubViewModel {
             statusMessage = "Dating profile saved."
             verifyAge(age)
             pendingDatingPhotoCount = 0
-            let (profiles, mine) = try await repository.fetchDatingProfiles(currentUid: user.uid)
+            let (profiles, mine) = try await repository.fetchDatingProfiles(currentUid: user.uid, limit: datingProfilesLimit)
             datingProfiles = profiles
             myDatingProfile = mine
             applyMyProfileToForm(mine)
@@ -929,7 +953,7 @@ final class DateHubViewModel {
             profileJobTitle = ""
             profileSchool = ""
             statusMessage = "Dating profile deleted."
-            let (profiles, _) = try await repository.fetchDatingProfiles(currentUid: user.uid)
+            let (profiles, _) = try await repository.fetchDatingProfiles(currentUid: user.uid, limit: datingProfilesLimit)
             datingProfiles = profiles
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
