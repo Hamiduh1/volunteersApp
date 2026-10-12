@@ -4540,7 +4540,7 @@ final class WalletTransactViewModel: ObservableObject {
                 fromCurrency: from,
                 toCurrency: to,
                 destinationCountry: destinationCountry,
-                destinationRoute: quoteRoute,
+                destinationRoute: quoteRequestRoute(forDisplayRoute: quoteRoute),
                 providerChannel: providerChannel,
                 fundingSourceType: fundingSourceType,
                 fundingPaymentMethodId: resolvedFundingMethodIdForTransfer(),
@@ -4618,20 +4618,30 @@ final class WalletTransactViewModel: ObservableObject {
         var context: [String: Any] = [
             "transferLane": lane.rawValue
         ]
+        // getWalletTransferQuote loads the saved recipient or member route from `recipientId`
+        // and stores it on the quote; initiateTransfer rejects a quote whose recipient differs.
         switch destinationType {
         case .beneficiary:
             if let beneficiaryId = selectedBeneficiaryId.trimmedNonEmpty {
                 context["beneficiaryId"] = beneficiaryId
+                context["recipientId"] = beneficiaryId
             }
         case .wallet, .bank, .card:
             if let recipientId = recipientUserId.trimmedNonEmpty {
                 context["recipientUserId"] = recipientId
+                context["recipientId"] = recipientId
             }
             if let methodId = selectedRecipientMethodId.trimmedNonEmpty {
                 context["recipientPaymentMethodId"] = methodId
             }
         }
         return context
+    }
+
+    /// Member sends are submitted as APP_USER (the server resolves the receive rail from
+    /// `recipientPaymentMethodId`), so their quote must be priced on the same route.
+    private func quoteRequestRoute(forDisplayRoute route: String) -> String {
+        destinationType == .beneficiary ? route : "APP_USER"
     }
 
     private var quoteRecipientSelectionKey: String {

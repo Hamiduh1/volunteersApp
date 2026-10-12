@@ -1692,7 +1692,7 @@ struct GlobalWalletHomeView: View {
                     }
                     if let status = beneficiary.verificationStatus?.trimmingCharacters(in: .whitespacesAndNewlines),
                        !status.isEmpty {
-                        Text(status.replacingOccurrences(of: "_", with: " ").capitalized)
+                        Text(BeneficiaryRecord.isServerVerifiedStatus(status) ? "Verified" : "Needs verification")
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)

@@ -362,12 +362,13 @@ struct MobileMoneyRecipientCard: View {
             .joined(separator: " · ")
     }
 
+    private var isVerified: Bool {
+        BeneficiaryRecord.isServerVerifiedStatus(verificationStatus)
+    }
+
     private var verificationLabel: String {
-        let normalized = verificationStatus?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "_", with: " ")
-            .lowercased() ?? ""
-        return normalized.isEmpty ? "" : normalized.capitalized
+        guard verificationStatus?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else { return "" }
+        return isVerified ? "Verified" : "Needs verification"
     }
 
     private func performDeferredAction(_ action: @escaping () -> Void) {
@@ -394,9 +395,9 @@ struct MobileMoneyRecipientCard: View {
                 }
 
                 if !verificationLabel.isEmpty {
-                    Label(verificationLabel, systemImage: "checkmark.shield.fill")
+                    Label(verificationLabel, systemImage: isVerified ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
                         .font(.caption2.weight(.medium))
-                        .foregroundStyle(.teal)
+                        .foregroundStyle(isVerified ? Color.teal : Color.orange)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

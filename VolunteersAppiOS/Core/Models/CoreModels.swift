@@ -2681,6 +2681,20 @@ struct BeneficiaryRecord: Codable, Identifiable {
     var institutionAddress: String? = nil
     var transactionInvoice: String? = nil
     var swiftBic: String? = nil
+
+    /// Server-saved recipients carry provider-specific statuses such as
+    /// `VERIFIED_AFRIEX_NAME_CONFIRMED`; only `UNVERIFIED` or empty means unconfirmed.
+    var hasServerVerifiedStatus: Bool {
+        Self.isServerVerifiedStatus(verificationStatus)
+    }
+
+    static func isServerVerifiedStatus(_ rawStatus: String?) -> Bool {
+        let status = (rawStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return status == "VERIFIED"
+            || status == "APPROVED"
+            || status.hasPrefix("VERIFIED_")
+            || status == "CUSTOMER_CONFIRMED_AFRIEX_BANK_INSTITUTION"
+    }
 }
 
 struct WalletQuoteRecord {

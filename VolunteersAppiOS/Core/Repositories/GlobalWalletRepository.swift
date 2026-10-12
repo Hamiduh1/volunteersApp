@@ -568,21 +568,25 @@ final class GlobalWalletRepository {
             .collection(FirestoreSubcollection.beneficiaries.rawValue)
             .document()
         let currency = resolvedBeneficiaryCurrencyCode(forCountry: cleanCountry)
-        let verificationStatus = try await applyApprovedMobileMoneyVerification(
+        let applied = try await applyApprovedMobileMoneyVerification(
             uid: cleanUid,
             beneficiaryId: ref.documentID,
             verificationId: approvedVerificationId
         )
-        try await ref.setData(
-            [
-                "currency": currency,
-                "updatedAt": FieldValue.serverTimestamp()
-            ],
-            merge: true
-        )
+        try await db.collection(FirestoreCollection.users.rawValue)
+            .document(cleanUid)
+            .collection(FirestoreSubcollection.beneficiaries.rawValue)
+            .document(applied.beneficiaryId)
+            .setData(
+                [
+                    "currency": currency,
+                    "updatedAt": FieldValue.serverTimestamp()
+                ],
+                merge: true
+            )
 
         return BeneficiaryRecord(
-            id: ref.documentID,
+            id: applied.beneficiaryId,
             name: cleanName,
             country: cleanCountry,
             network: cleanNetwork,
@@ -590,7 +594,7 @@ final class GlobalWalletRepository {
             currency: currency,
             accountLast4: String(cleanPhone.suffix(4)),
             type: "MOBILE_MONEY",
-            verificationStatus: verificationStatus
+            verificationStatus: applied.status
         )
     }
 
@@ -800,9 +804,9 @@ final class GlobalWalletRepository {
         }
         try await ref.setData(payload, merge: true)
 
-        let verificationStatus: String
+        let applied: AppliedRecipientVerification
         do {
-            verificationStatus = try await applyApprovedMobileMoneyVerification(
+            applied = try await applyApprovedMobileMoneyVerification(
                 uid: cleanUid,
                 beneficiaryId: cleanBeneficiaryId,
                 verificationId: approvedVerificationId
@@ -811,9 +815,13 @@ final class GlobalWalletRepository {
             await restoreBeneficiaryIfStillUnverified(ref, originalData: originalData)
             throw error
         }
+        if applied.beneficiaryId != cleanBeneficiaryId {
+            // The edited details match another saved recipient, which the server kept instead.
+            await restoreBeneficiaryIfStillUnverified(ref, originalData: originalData)
+        }
 
         return BeneficiaryRecord(
-            id: cleanBeneficiaryId,
+            id: applied.beneficiaryId,
             name: cleanName,
             country: cleanCountry,
             network: cleanNetwork,
@@ -821,8 +829,15 @@ final class GlobalWalletRepository {
             currency: currency,
             accountLast4: String(cleanPhone.suffix(4)),
             type: "MOBILE_MONEY",
-            verificationStatus: verificationStatus
+            verificationStatus: applied.status
         )
+    }
+
+    /// The server returns the id of an existing verified recipient when the same
+    /// route is saved again, so callers must use `beneficiaryId` from here.
+    private struct AppliedRecipientVerification {
+        let status: String
+        let beneficiaryId: String
     }
 
     /// The device may clear verification while recipient details change, but only
@@ -831,7 +846,7 @@ final class GlobalWalletRepository {
         uid: String,
         beneficiaryId: String,
         verificationId: String?
-    ) async throws -> String {
+    ) async throws -> AppliedRecipientVerification {
         try assertCurrentUser(uid: uid)
         guard let verificationId = verificationId?.trimmingCharacters(in: .whitespacesAndNewlines),
               !verificationId.isEmpty else {
@@ -857,7 +872,10 @@ final class GlobalWalletRepository {
                 reason: "The mobile money number could not be verified. Check the number and network, then try again."
             )
         }
-        return status
+        return AppliedRecipientVerification(
+            status: status,
+            beneficiaryId: (data["beneficiaryId"] as? String)?.trimmedNonEmpty ?? beneficiaryId
+        )
     }
 
     /// The backend owns the verified status so a client cannot mark a bank
@@ -866,7 +884,7 @@ final class GlobalWalletRepository {
         uid: String,
         beneficiaryId: String,
         verificationId: String?
-    ) async throws -> String {
+    ) async throws -> AppliedRecipientVerification {
         try assertCurrentUser(uid: uid)
         guard let verificationId = verificationId?.trimmingCharacters(in: .whitespacesAndNewlines),
               !verificationId.isEmpty else {
@@ -893,7 +911,10 @@ final class GlobalWalletRepository {
                 reason: "The bank account could not be verified. Check the account details and try again."
             )
         }
-        return status
+        return AppliedRecipientVerification(
+            status: status,
+            beneficiaryId: (data["beneficiaryId"] as? String)?.trimmedNonEmpty ?? beneficiaryId
+        )
     }
 
     func addBankBeneficiary(
@@ -1013,9 +1034,9 @@ final class GlobalWalletRepository {
         }
         try await ref.setData(payload)
 
-        let verificationStatus: String
+        let applied: AppliedRecipientVerification
         do {
-            verificationStatus = try await applyApprovedBankRecipientVerification(
+            applied = try await applyApprovedBankRecipientVerification(
                 uid: cleanUid,
                 beneficiaryId: ref.documentID,
                 verificationId: approvedVerificationId
@@ -1025,9 +1046,13 @@ final class GlobalWalletRepository {
             try? await ref.delete()
             throw error
         }
+        if applied.beneficiaryId != ref.documentID {
+            // Already saved: the server kept the existing verified recipient, so drop the draft.
+            try? await ref.delete()
+        }
 
         return BeneficiaryRecord(
-            id: ref.documentID,
+            id: applied.beneficiaryId,
             name: cleanName,
             country: cleanCountry,
             network: cleanBankName.isEmpty ? "Bank account" : cleanBankName,
@@ -1038,7 +1063,7 @@ final class GlobalWalletRepository {
             currency: currency,
             accountLast4: String(cleanAccountNumber.suffix(4)),
             type: "BANK_ACCOUNT", 
-            verificationStatus: verificationStatus,
+            verificationStatus: applied.status,
             providerChannel: cleanProviderChannel,
             afriexProviderChannel: cleanProviderChannel,
             institutionCode: cleanInstitutionCode,
@@ -1192,9 +1217,9 @@ final class GlobalWalletRepository {
         let originalData = existing.data() ?? [:]
         try await ref.setData(payload, merge: true)
 
-        let verificationStatus: String
+        let applied: AppliedRecipientVerification
         do {
-            verificationStatus = try await applyApprovedBankRecipientVerification(
+            applied = try await applyApprovedBankRecipientVerification(
                 uid: cleanUid,
                 beneficiaryId: cleanBeneficiaryId,
                 verificationId: approvedVerificationId
@@ -1203,9 +1228,13 @@ final class GlobalWalletRepository {
             await restoreBeneficiaryIfStillUnverified(ref, originalData: originalData)
             throw error
         }
+        if applied.beneficiaryId != cleanBeneficiaryId {
+            // The edited details match another saved recipient, which the server kept instead.
+            await restoreBeneficiaryIfStillUnverified(ref, originalData: originalData)
+        }
 
         return BeneficiaryRecord(
-            id: cleanBeneficiaryId,
+            id: applied.beneficiaryId,
             name: cleanName,
             country: cleanCountry,
             network: cleanBankName.isEmpty ? "Bank account" : cleanBankName,
@@ -1216,7 +1245,7 @@ final class GlobalWalletRepository {
             currency: currency,
             accountLast4: String(cleanAccountNumber.suffix(4)),
             type: "BANK_ACCOUNT",
-            verificationStatus: verificationStatus,
+            verificationStatus: applied.status,
             providerChannel: cleanProviderChannel,
             afriexProviderChannel: cleanProviderChannel,
             institutionCode: cleanInstitutionCode,
@@ -2395,9 +2424,7 @@ final class GlobalWalletRepository {
             "fundingSourceType": fundingSourceType
         ]
         if !isBankBeneficiary(beneficiary) {
-            let reuseSavedRecipientVerification = (beneficiary.verificationStatus ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .uppercased() == "VERIFIED"
+            let reuseSavedRecipientVerification = beneficiary.hasServerVerifiedStatus
             let verificationMap = try await FunctionsService.shared.callMap(
                 function: .createBeneficiaryVerification,
                 data: [
