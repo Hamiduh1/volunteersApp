@@ -1804,6 +1804,10 @@ final class ChatRepository {
         }
     }
 
+    static func isDatingLoopInvitation(_ invitation: UserInvitationRecord) -> Bool {
+        (invitation.context ?? "").lowercased().contains("dating loop")
+    }
+
     func acceptInvitation(uid: String, invitation: UserInvitationRecord) async throws -> String {
         let cleanAcceptor = uid.trimmingCharacters(in: .whitespacesAndNewlines)
         let senderId = invitation.senderId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1841,6 +1845,17 @@ final class ChatRepository {
                 await touchConversationActivity(conversationId: resolvedChatId)
             }
             return resolvedChatId
+        }
+
+        if Self.isDatingLoopInvitation(invitation) {
+            // A Dating Loop like-back is a match only; the paid chat opens on Blind Date.
+            try await markInvitationAccepted(
+                uid: cleanAcceptor,
+                invitation: invitation,
+                invitationId: invitationId,
+                matchedChatId: ""
+            )
+            return ""
         }
 
         if let existingConversationId = try await findExistingConversation(currentUid: cleanAcceptor, otherUid: senderId) {

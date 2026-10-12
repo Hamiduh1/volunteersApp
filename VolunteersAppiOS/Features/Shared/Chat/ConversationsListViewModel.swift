@@ -306,7 +306,9 @@ final class ConversationsListViewModel: ObservableObject {
                 routeToConversation = ConversationRoute(id: routeId)
             }
             await refresh(user: user)
-            if routeId.isEmpty {
+            if routeId.isEmpty, ChatRepository.isDatingLoopInvitation(invitation) {
+                statusMessage = "It's a match! Open Date Hub > Blind Date to chat."
+            } else if routeId.isEmpty {
                 statusMessage =
                     "Invitation accepted. Check the Chats tab if the conversation does not open automatically—it may take a moment to appear."
             } else {

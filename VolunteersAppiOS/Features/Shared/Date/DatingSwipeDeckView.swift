@@ -283,6 +283,7 @@ struct DatingSwipeDeckView: View {
     @State private var pastThreshold = false
     @State private var showProfileRequired = false
     @State private var showSuperLikeLimit = false
+    @State private var commentTarget: DatingProfileRecord?
 
     private let swipeThreshold: CGFloat = 110
     private let flyOutDistance: CGFloat = 640
@@ -328,12 +329,17 @@ struct DatingSwipeDeckView: View {
             Button("Create profile", action: onOpenProfileEditor)
             Button("Not now", role: .cancel) {}
         } message: {
-            Text("A like sends a chat invitation with your dating profile. Add photos and a short bio so they can see who you are.")
+            Text("A like shares your dating profile. Add photos and a short bio so they can see who you are.")
         }
         .alert("No Super Likes left today", isPresented: $showSuperLikeLimit) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("You get \(DatingProfileCatalog.superLikesPerDay) free Super Like every day. Come back tomorrow, or send a regular like now.")
+        }
+        .sheet(item: $commentTarget) { profile in
+            DatingCommentComposerSheet(profile: profile) { text in
+                await viewModel.sendDatingComment(to: profile.uid, text: text)
+            }
         }
     }
 
@@ -368,6 +374,7 @@ struct DatingSwipeDeckView: View {
         .accessibilityAction(named: "Super Like") { decide(.superLike, on: profile) }
         .accessibilityAction(named: "Pass") { decide(.pass, on: profile) }
         .accessibilityAction(named: "Open profile") { onOpenProfile(profile) }
+        .accessibilityAction(named: "Comment") { commentTarget = profile }
     }
 
     private func dragGesture(for profile: DatingProfileRecord) -> some Gesture {
@@ -515,9 +522,14 @@ struct DatingSwipeDeckView: View {
             }
             .disabled(viewModel.isSendingDatingInvitation(to: top.uid))
 
-            roundButton(systemImage: "person.text.rectangle", tint: .purple, diameter: 44, label: "Open profile") {
-                onOpenProfile(top)
+            roundButton(systemImage: "text.bubble.fill", tint: .purple, diameter: 44, label: "Comment with a like") {
+                guard viewModel.hasDatingProfile else {
+                    showProfileRequired = true
+                    return
+                }
+                commentTarget = top
             }
+            .disabled(viewModel.isSendingDatingInvitation(to: top.uid))
         }
         .frame(maxWidth: .infinity)
         .padding(.bottom, 4)

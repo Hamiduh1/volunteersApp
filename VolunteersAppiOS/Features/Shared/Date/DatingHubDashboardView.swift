@@ -122,14 +122,14 @@ struct DatingHubDashboardView: View {
             DateHubSharedViews.sectionHeader(
                 eyebrow: "Choose your experience",
                 title: "Start with the route that fits your pace",
-                subtitle: "Dating Loop is open discovery. Blind Date is more curated and unlocks after your profile is ready."
+                subtitle: "Dating Loop is free: browse, like, and comment. Blind Date is where matches chat privately."
             )
 
             VStack(spacing: 12) {
                 DateHubSharedViews.routeCard(
                     title: "Dating Loop",
-                    subtitle: "Swipe through people one at a time. Like someone to send them a chat invitation.",
-                    note: "Age check required",
+                    subtitle: "Swipe through people, like them, and leave a comment. Like each other and it's a match.",
+                    note: "Free",
                     icon: "heart.circle.fill",
                     accentLabel: viewModel.hasDatingProfile ? "Profile live" : "Create profile",
                     tint: .pink,
@@ -138,8 +138,8 @@ struct DatingHubDashboardView: View {
 
                 DateHubSharedViews.routeCard(
                     title: "Blind Date",
-                    subtitle: "Move through a more intentional flow with invites, matches, and a private chat outcome.",
-                    note: "Age + profile required",
+                    subtitle: "Private one-on-one chats for serious members. Unlock your matches and reply to comments.",
+                    note: viewModel.blindDateRequiresPayment ? "\(viewModel.blindDatePriceLabel) per match" : "Profile required",
                     icon: "person.2.circle.fill",
                     accentLabel: DateHubPresentationSupport.blindStatusTitle(viewModel.blindStatus),
                     tint: .purple,
@@ -175,9 +175,9 @@ struct DatingHubDashboardView: View {
                 spacing: 10
             ) {
                 DateHubSharedViews.metricTile(value: "\(viewModel.filteredDatingProfiles.count)", label: "People for you", tint: .pink)
-                DateHubSharedViews.metricTile(value: "\(viewModel.blindProfiles.count)", label: "Blind collections", tint: .purple)
-                DateHubSharedViews.metricTile(value: "\(viewModel.receivedInvitations.count)", label: "Pending invites", tint: .indigo)
-                DateHubSharedViews.metricTile(value: "\(viewModel.invitationTimeline.count)", label: "Timeline events", tint: .orange)
+                DateHubSharedViews.metricTile(value: "\(viewModel.datingMatches.count)", label: "Matches", tint: .purple)
+                DateHubSharedViews.metricTile(value: "\(viewModel.visibleDatingComments.count)", label: "Comments for you", tint: .indigo)
+                DateHubSharedViews.metricTile(value: "\(viewModel.receivedInvitations.count)", label: "Blind Date invites", tint: .orange)
             }
         }
         .padding(14)

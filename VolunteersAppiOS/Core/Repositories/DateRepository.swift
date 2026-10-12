@@ -15,6 +15,21 @@ struct BlindDateOverviewRecord {
     let receivedInvitations: [BlindDateInvitationRecord]
     let sentInvitations: [BlindDateInvitationRecord]
     let invitationTimeline: [BlindDateTimelineItemRecord]
+    /// Partner uid -> chat id for every accepted Blind Date invitation, sent or received.
+    let chatIdsByPartner: [String: String]
+    let matchedPartnerId: String?
+    let paymentDetail: String?
+    let isMobileMoneyPaymentPending: Bool
+}
+
+struct DatingCommentRecord: Identifiable, Equatable {
+    let senderId: String
+    let senderName: String
+    let senderPhotoUrl: String
+    let text: String
+    let createdAt: Date?
+
+    var id: String { senderId }
 }
 
 struct BlindDatePaymentPreviewRecord {
@@ -23,6 +38,9 @@ struct BlindDatePaymentPreviewRecord {
     let cardFundingMethodLabel: String
     let hasReadyMobileMoneyFundingMethod: Bool
     let mobileMoneyFundingMethodLabel: String
+    var mobileMoneyPaymentMethodId: String? = nil
+    /// e.g. "≈ GHS 152.40", from live provider pricing.
+    var mobileMoneyLocalEstimate: String? = nil
 
     var hasReadyFundingMethod: Bool {
         hasReadyCardFundingMethod || hasReadyMobileMoneyFundingMethod
@@ -41,12 +59,23 @@ enum BlindDateFundingPreference: String {
             return "Pay by mobile money"
         }
     }
+
+    var paymentRail: String {
+        switch self {
+        case .stripeCard:
+            return "STRIPE"
+        case .afriexMobileMoney:
+            return "MOBILE_MONEY"
+        }
+    }
 }
 
 struct BlindDateCheckoutResult {
     let charged: Bool
     let awaitingPayment: Bool
     let message: String
+    var checkoutUrl: URL? = nil
+    var mobileMoneyOrderId: String? = nil
 }
 
 struct DateMediaUpload {
@@ -343,6 +372,8 @@ final class DateRepository {
         var formerMatchedPartnerId: String?
         var matchReleasedAt: Date?
         var myProfile: BlindDateProfileRecord?
+        var paymentDetail: String?
+        var isMobileMoneyPaymentPending = false
         do {
             let blindProfileDoc = try await db.collection(FirestoreCollection.blindDateProfiles.rawValue)
                 .document(uid)
@@ -356,6 +387,11 @@ final class DateRepository {
                 .nonEmpty
             matchReleasedAt = (blindProfileDoc.get("matchReleasedAt") as? Timestamp)?.dateValue()
             myProfile = parseBlindDateProfile(blindProfileDoc)
+            paymentDetail = (blindProfileDoc.get("paymentDetail") as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .nonEmpty
+            isMobileMoneyPaymentPending = status == .awaitingPayment
+                && (blindProfileDoc.get("mobileMoneyFeeCollectionOrderId") as? String)?.nonEmpty != nil
         } catch {
             if !isPermissionDenied(error) {
                 throw error
@@ -387,7 +423,18 @@ final class DateRepository {
             }
         }
         let timeline = buildTimeline(received: received, sent: sent)
-        let resolvedMatchedChatId = matchedChatId ?? resolveMatchedChatId(from: received)
+        let resolvedMatchedChatId = matchedChatId ?? resolveMatchedChatId(from: (received + sent).sorted(by: inviteSort))
+        var chatIdsByPartner: [String: String] = [:]
+        for invite in (received + sent).sorted(by: inviteSort).reversed() {
+            let inviteStatus = normalizeStatus(invite.status)
+            guard inviteStatus == "accepted" || inviteStatus == "matched",
+                  let chatId = invite.matchedChatId else { continue }
+            let partnerId = invite.senderId == uid ? invite.recipientId : invite.senderId
+            if !partnerId.isEmpty { chatIdsByPartner[partnerId] = chatId }
+        }
+        let matchedPartnerId = resolvedMatchedChatId.flatMap { chatId in
+            chatIdsByPartner.first { $0.value == chatId }?.key
+        }
 
         return BlindDateOverviewRecord(
             status: status,
@@ -399,8 +446,128 @@ final class DateRepository {
             profiles: activeProfiles,
             receivedInvitations: received.filter { normalizeStatus($0.status) == "pending" },
             sentInvitations: sent,
-            invitationTimeline: timeline
+            invitationTimeline: timeline,
+            chatIdsByPartner: chatIdsByPartner,
+            matchedPartnerId: matchedPartnerId,
+            paymentDetail: paymentDetail,
+            isMobileMoneyPaymentPending: isMobileMoneyPaymentPending
         )
+    }
+
+    /// Fires whenever my Blind Date profile or either invitation inbox changes,
+    /// so payment webhooks and partner actions show up without a manual refresh.
+    func observeBlindDateChanges(uid: String, onChange: @escaping () -> Void) -> [ListenerRegistration] {
+        let userRef = db.collection(FirestoreCollection.users.rawValue).document(uid)
+        return [
+            db.collection(FirestoreCollection.blindDateProfiles.rawValue)
+                .document(uid)
+                .addSnapshotListener { snapshot, _ in
+                    if snapshot != nil { onChange() }
+                },
+            userRef.collection(FirestoreSubcollection.blindDateInvitations.rawValue)
+                .limit(to: 200)
+                .addSnapshotListener { snapshot, _ in
+                    if snapshot != nil { onChange() }
+                },
+            userRef.collection(FirestoreSubcollection.blindDateSentInvitations.rawValue)
+                .limit(to: 200)
+                .addSnapshotListener { snapshot, _ in
+                    if snapshot != nil { onChange() }
+                },
+        ]
+    }
+
+    func fetchBlindDateStatuses(uids: [String]) async -> [String: BlindDateUserStatusRecord] {
+        let unique = Array(Set(uids.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }))
+        var statuses: [String: BlindDateUserStatusRecord] = [:]
+        for start in stride(from: 0, to: unique.count, by: 10) {
+            let ids = Array(unique[start..<min(start + 10, unique.count)])
+            guard let snapshot = try? await db.collection(FirestoreCollection.blindDateProfiles.rawValue)
+                .whereField(FieldPath.documentID(), in: ids)
+                .getDocuments() else { continue }
+            for doc in snapshot.documents {
+                statuses[doc.documentID] = blindDateStatus(from: doc.get("status") as? String)
+            }
+        }
+        return statuses
+    }
+
+    func sendDatingComment(
+        currentUid: String,
+        recipientId: String,
+        text: String,
+        senderName: String,
+        senderPhotoUrl: String
+    ) async throws {
+        try assertSessionUid(currentUid)
+        let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanText.isEmpty, recipientId != currentUid else {
+            throw NSError(
+                domain: "DateRepository",
+                code: 5010,
+                userInfo: [NSLocalizedDescriptionKey: "Write a comment first."]
+            )
+        }
+        try await db.collection(FirestoreCollection.users.rawValue)
+            .document(recipientId)
+            .collection(FirestoreSubcollection.datingComments.rawValue)
+            .document(currentUid)
+            .setData([
+                "senderId": currentUid,
+                "senderName": String(senderName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80)),
+                "senderPhotoUrl": senderPhotoUrl,
+                "text": String(cleanText.prefix(DatingProfileCatalog.maxCommentLength)),
+                "createdAt": FieldValue.serverTimestamp(),
+                "updatedAt": FieldValue.serverTimestamp(),
+            ])
+    }
+
+    func observeReceivedDatingComments(
+        uid: String,
+        onChange: @escaping ([DatingCommentRecord]) -> Void
+    ) -> ListenerRegistration {
+        db.collection(FirestoreCollection.users.rawValue)
+            .document(uid)
+            .collection(FirestoreSubcollection.datingComments.rawValue)
+            .limit(to: 200)
+            .addSnapshotListener { snapshot, _ in
+                guard let snapshot else { return }
+                let comments = snapshot.documents.compactMap { doc -> DatingCommentRecord? in
+                    let data = doc.data()
+                    let text = ((data["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty else { return nil }
+                    return DatingCommentRecord(
+                        senderId: (data["senderId"] as? String)?.nonEmpty ?? doc.documentID,
+                        senderName: (data["senderName"] as? String) ?? "",
+                        senderPhotoUrl: (data["senderPhotoUrl"] as? String) ?? "",
+                        text: text,
+                        createdAt: ((data["updatedAt"] as? Timestamp) ?? (data["createdAt"] as? Timestamp))?.dateValue()
+                    )
+                }
+                onChange(comments.sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) })
+            }
+    }
+
+    func deleteDatingComment(ownerUid: String, senderId: String) async throws {
+        try assertSessionUid(ownerUid)
+        try await db.collection(FirestoreCollection.users.rawValue)
+            .document(ownerUid)
+            .collection(FirestoreSubcollection.datingComments.rawValue)
+            .document(senderId)
+            .delete()
+    }
+
+    /// Liking back makes a match but no chat; chatting happens on Blind Date.
+    func acceptDatingLoopLike(currentUid: String, senderId: String) async throws {
+        try assertSessionUid(currentUid)
+        try await db.collection(FirestoreCollection.users.rawValue)
+            .document(currentUid)
+            .collection(FirestoreSubcollection.invitations.rawValue)
+            .document(senderId)
+            .setData([
+                "status": "accepted",
+                "lastUpdatedAt": FieldValue.serverTimestamp(),
+            ], merge: true)
     }
 
     func updateBlindDateProfile(
@@ -471,150 +638,131 @@ final class DateRepository {
             ?? numberValue(from: feeData["blindDateFee"])
             ?? 0.0
 
-        let paymentMethods = paymentMethodsSnapshot.documents
-            .map { document -> [String: Any] in
-                let data = document.data()
-                var merged = data
-                merged["_id"] = document.documentID
-                return merged
-            }
-
-        let eligibleCardMethods = paymentMethods
-            .filter { data in
-                let type = ((data["type"] as? String) ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .uppercased()
-                let chargeMethodId = ((data["chargePaymentMethodId"] as? String) ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let stripeMethodId = ((data["stripePaymentMethodId"] as? String) ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                return type == "CARD"
-                    && (!chargeMethodId.isEmpty || !stripeMethodId.isEmpty)
-                    && (data["requiresRelinkForCharges"] as? Bool) != true
-            }
-            .sorted { left, right in
-                let leftDefault = (left["isDefault"] as? Bool) == true
-                let rightDefault = (right["isDefault"] as? Bool) == true
-                return leftDefault == rightDefault ? false : leftDefault && !rightDefault
-            }
-
-        let eligibleMobileMoneyMethods = paymentMethods
-            .filter { data in
-                let type = ((data["type"] as? String) ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .uppercased()
-                let verificationStatus = ((data["verificationStatus"] as? String) ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .uppercased()
-                let phone = ((data["phoneNumber"] as? String) ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let network = ((data["network"] as? String) ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let rawCountry = ((data["country"] as? String) ?? (data["countryCode"] as? String) ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let country = CountryDirectory.canonicalGlobalCountry(from: rawCountry)
-                    ?? CountryDirectory.localizedCountryName(forRegionCode: rawCountry)
-                return type == "MOBILE_MONEY"
-                    && (data["phoneOwnershipVerified"] as? Bool) == true
-                    && verificationStatus == "VERIFIED"
-                    && !phone.isEmpty
-                    && !network.isEmpty
-                    && country.map { MobileMoneyCountryProfile.mobileMoneyDepositCountries.contains($0) } == true
-            }
-            .sorted { left, right in
-                let leftDefault = (left["isDefault"] as? Bool) == true
-                let rightDefault = (right["isDefault"] as? Bool) == true
-                return leftDefault == rightDefault ? false : leftDefault && !rightDefault
-            }
-
-        let selectedCard = eligibleCardMethods.first
-        let cardBrand = ((selectedCard?["brand"] as? String) ?? "Card")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let cardLast4 = ((selectedCard?["last4"] as? String) ?? "")
-            .filter(\.isNumber)
-        let cardFundingLabel = cardLast4.isEmpty
-            ? "Saved card ready"
-            : "\(cardBrand.isEmpty ? "Card" : cardBrand) ending in \(cardLast4)"
-
-        let selectedMobileMoneyMethod = eligibleMobileMoneyMethods.first
-        let network = ((selectedMobileMoneyMethod?["network"] as? String) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawPhone = ((selectedMobileMoneyMethod?["phoneNumber"] as? String) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let digits = rawPhone.filter(\.isNumber)
-        let last4 = String(digits.suffix(4))
-        let mobileMoneyFundingLabel: String
-        if let selectedMobileMoneyMethod {
-            if !network.isEmpty, !last4.isEmpty {
-                mobileMoneyFundingLabel = "\(network) mobile money ending in \(last4)"
-            } else if !last4.isEmpty {
-                mobileMoneyFundingLabel = "Mobile money ending in \(last4)"
-            } else if let documentId = selectedMobileMoneyMethod["_id"] as? String, !documentId.isEmpty {
-                mobileMoneyFundingLabel = "Verified mobile money ready"
-            } else {
-                mobileMoneyFundingLabel = "Verified mobile money ready"
-            }
-        } else {
-            mobileMoneyFundingLabel = "Add verified mobile money in Wallet > Payment Methods"
+        let hasVerifiedMobileMoney = paymentMethodsSnapshot.documents.contains { document in
+            let data = document.data()
+            let type = ((data["type"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            return type == "MOBILE_MONEY" && (data["phoneOwnershipVerified"] as? Bool) == true
         }
+        let mobileMoney = await fetchBlindDateMobileMoneyOption(
+            kind: "BLIND_DATE_JOIN",
+            fallbackHasVerifiedMethod: hasVerifiedMobileMoney
+        )
 
         return BlindDatePaymentPreviewRecord(
             feeUsd: max(0, fee),
-            hasReadyCardFundingMethod: selectedCard != nil,
-            cardFundingMethodLabel: cardFundingLabel,
-            hasReadyMobileMoneyFundingMethod: selectedMobileMoneyMethod != nil,
-            mobileMoneyFundingMethodLabel: mobileMoneyFundingLabel
+            hasReadyCardFundingMethod: true,
+            cardFundingMethodLabel: "Card · secure Stripe checkout",
+            hasReadyMobileMoneyFundingMethod: mobileMoney.methodId != nil,
+            mobileMoneyFundingMethodLabel: mobileMoney.label,
+            mobileMoneyPaymentMethodId: mobileMoney.methodId,
+            mobileMoneyLocalEstimate: mobileMoney.estimate
         )
+    }
+
+    private func fetchBlindDateMobileMoneyOption(
+        kind: String,
+        fallbackHasVerifiedMethod: Bool
+    ) async -> (methodId: String?, label: String, estimate: String?) {
+        let unavailable = fallbackHasVerifiedMethod
+            ? "Mobile money is not available for this payment yet"
+            : "Add verified mobile money in Wallet > Payment Methods"
+        guard let response = try? await FunctionsService.shared.callMap(
+            function: .getPlatformFeeMobileMoneyOptions,
+            data: ["kind": kind],
+            requiresAppCheck: true
+        ), (response["enabled"] as? Bool) == true else {
+            return (nil, unavailable, nil)
+        }
+        let methods = (response["methods"] as? [[String: Any]]) ?? []
+        guard let method = methods.first(where: { ($0["eligible"] as? Bool) == true }),
+              let methodId = (method["id"] as? String)?.nonEmpty else {
+            let reason = methods.compactMap { ($0["reason"] as? String)?.nonEmpty }.first
+            return (nil, reason ?? unavailable, nil)
+        }
+        let network = ((method["network"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let last4 = ((method["last4"] as? String) ?? "").filter(\.isNumber)
+        let label = [network.isEmpty ? "Mobile money" : network, last4.isEmpty ? nil : "•••\(last4)"]
+            .compactMap { $0 }
+            .joined(separator: " ")
+        var estimate: String?
+        if let amount = numberValue(from: method["estimatedLocalAmount"]),
+           let currency = (method["currency"] as? String)?.nonEmpty {
+            estimate = "≈ " + amount.formatted(.currency(code: currency).precision(.fractionLength(0...2)))
+        }
+        return (methodId, label, estimate)
     }
 
     func joinBlindDate(
         uid: String,
+        existingMediaUrls: [String],
         mediaData: [DateMediaUpload],
         bio: String,
         gender: DatingGender,
-        fundingPreference: BlindDateFundingPreference
+        lookingFor: DatingLookingFor,
+        fundingPreference: BlindDateFundingPreference,
+        mobileMoneyPaymentMethodId: String?
     ) async throws -> BlindDateCheckoutResult {
         try assertSessionUid(uid)
         try await ensureAppCheckTokenReady()
 
-        var mediaUrls: [String] = []
+        var mediaUrls = existingMediaUrls
         for media in mediaData {
             let path = "\(StorageFolder.blindDateMedia.rawValue)/\(uid)/\(UUID().uuidString).\(media.fileExtension)"
             let url = try await uploadBinary(data: media.data, path: path, contentType: media.contentType)
             mediaUrls.append(url)
         }
 
+        var payload: [String: Any] = [
+            "mediaUrls": Array(mediaUrls.prefix(12)),
+            "bio": bio.trimmingCharacters(in: .whitespacesAndNewlines),
+            "gender": gender.rawValue,
+            "lookingFor": lookingFor.rawValue,
+            "paymentRail": fundingPreference.paymentRail,
+        ]
+        if fundingPreference == .afriexMobileMoney, let mobileMoneyPaymentMethodId {
+            payload["paymentMethodId"] = mobileMoneyPaymentMethodId
+        }
         let response = try await FunctionsService.shared.callMap(
             function: .joinBlindDate,
-            data: [
-                "mediaUrls": mediaUrls,
-                "bio": bio.trimmingCharacters(in: .whitespacesAndNewlines),
-                "gender": gender.rawValue,
-                "fundingPreference": fundingPreference.rawValue
-            ],
+            data: payload,
             requiresAppCheck: true
         )
-        return BlindDateCheckoutResult(
-            charged: (response["charged"] as? NSNumber)?.boolValue ?? false,
-            awaitingPayment: (response["awaitingPayment"] as? NSNumber)?.boolValue ?? false,
-            message: (response["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-                ? ((response["message"] as? String) ?? "")
-                : "Blind Date request submitted."
-        )
+        return blindDateCheckoutResult(from: response, rail: fundingPreference)
     }
 
-    func rejoinBlindDate(fundingPreference: BlindDateFundingPreference) async throws -> BlindDateCheckoutResult {
+    func rejoinBlindDate(
+        fundingPreference: BlindDateFundingPreference,
+        mobileMoneyPaymentMethodId: String?
+    ) async throws -> BlindDateCheckoutResult {
+        var payload: [String: Any] = ["paymentRail": fundingPreference.paymentRail]
+        if fundingPreference == .afriexMobileMoney, let mobileMoneyPaymentMethodId {
+            payload["paymentMethodId"] = mobileMoneyPaymentMethodId
+        }
         let response = try await FunctionsService.shared.callMap(
             function: .rejoinBlindDate,
-            data: ["fundingPreference": fundingPreference.rawValue],
+            data: payload,
             requiresAppCheck: true
         )
+        return blindDateCheckoutResult(from: response, rail: fundingPreference)
+    }
+
+    private func blindDateCheckoutResult(
+        from response: [String: Any],
+        rail: BlindDateFundingPreference
+    ) -> BlindDateCheckoutResult {
+        let message = (response["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+            ?? "Blind Date request submitted."
+        let pending = (response["pending"] as? NSNumber)?.boolValue
+            ?? (response["awaitingPayment"] as? NSNumber)?.boolValue
+            ?? false
+        let checkoutUrl = (response["checkoutUrl"] as? String)
+            .flatMap { URL(string: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
         return BlindDateCheckoutResult(
             charged: (response["charged"] as? NSNumber)?.boolValue ?? false,
-            awaitingPayment: (response["awaitingPayment"] as? NSNumber)?.boolValue ?? false,
-            message: (response["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-                ? ((response["message"] as? String) ?? "")
-                : "Blind Date request submitted."
+            awaitingPayment: pending || checkoutUrl != nil,
+            message: message,
+            checkoutUrl: checkoutUrl,
+            mobileMoneyOrderId: rail == .afriexMobileMoney ? (response["orderId"] as? String)?.nonEmpty : nil
         )
     }
 

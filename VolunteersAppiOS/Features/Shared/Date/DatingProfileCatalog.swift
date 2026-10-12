@@ -42,6 +42,8 @@ enum DatingProfileCatalog {
     static let maxPrompts = 3
     static let maxPromptAnswerLength = 150
     static let maxShortFieldLength = 60
+    /// Mirrors the `dating_comments` rule.
+    static let maxCommentLength = 300
     static let minimumAge = 18
     static let maximumAge = 99
     static let superLikesPerDay = 1

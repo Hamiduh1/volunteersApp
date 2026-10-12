@@ -97,6 +97,19 @@ final class DateHubViewModel {
     var hasBlindMobileMoneyFundingSource = false
     var blindDateMobileMoneyFundingSourceLabel = "Add verified mobile money in Wallet > Payment Methods"
     var hasBlindPaymentPreview = false
+    var blindMobileMoneyPaymentMethodId: String?
+    var blindMobileMoneyLocalEstimate: String?
+    var blindChatIdsByPartner: [String: String] = [:]
+    var blindMatchedPartnerId: String?
+    var blindPaymentDetail: String?
+    var isBlindMobileMoneyPaymentPending = false
+    var isProcessingBlindPayment = false
+    /// Set after a Stripe checkout session starts; the view opens it and clears it.
+    var blindCheckoutURL: URL?
+    var partnerBlindStatuses: [String: BlindDateUserStatusRecord] = [:]
+    var startingBlindChatIds: Set<String> = []
+    var receivedDatingComments: [DatingCommentRecord] = []
+    var sendingDatingCommentIds: Set<String> = []
     var blockedUserIds: Set<String> = []
     var datingLoopToastMessage: String?
     var passedDatingProfileIds: Set<String> = []
@@ -116,6 +129,10 @@ final class DateHubViewModel {
     private var receivedInvitationsListener: ListenerRegistration?
     private let chatRepository = ChatRepository()
     private var datingLoopToastDismissToken = UUID()
+    private var blindDateListeners: [ListenerRegistration] = []
+    private var receivedCommentsListener: ListenerRegistration?
+    private var blindOverviewRefreshTask: Task<Void, Never>?
+    private var hasLoadedBlindOverview = false
 
     private var ageVerificationStorageKey: String {
         "dating.ageVerified.\(user.uid)"
@@ -131,87 +148,71 @@ final class DateHubViewModel {
         passedDatingProfileIds = Set(storedPasses)
     }
 
-    var canJoinBlindDate: Bool {
-        blindStatus == .notJoined || blindStatus == .expired
-    }
-
     var blindDateRequiresPayment: Bool {
         !isStaffExempt && blindDateFeeUsd > 0
     }
 
-    var canAffordBlindDateFee: Bool {
-        if isStaffExempt || blindDateFeeUsd <= 0 { return true }
-        guard hasBlindPaymentPreview else { return false }
-        return hasBlindCardFundingSource || hasBlindMobileMoneyFundingSource
+    var blindDatePriceLabel: String {
+        if isStaffExempt || blindDateFeeUsd <= 0 { return "Free" }
+        return blindDateFeeUsd.formatted(.currency(code: "USD").precision(.fractionLength(0...2)))
     }
 
-    var blindDateFeeLabel: String {
-        currencyLabel(amount: blindDateFeeUsd, currency: "USD")
+    var hasActiveBlindPass: Bool {
+        blindStatus == .active
     }
 
-    var blindDateFundingLabel: String {
-        guard blindDateRequiresPayment else { return "No payment required" }
-        guard hasBlindPaymentPreview else { return "Checking Payment Methods..." }
-        if hasBlindCardFundingSource && hasBlindMobileMoneyFundingSource {
-            return "Saved card or verified mobile money"
+    var blindDatePairings: [BlindDatePairing] {
+        datingMatches
+            .map { BlindDatePairing(profile: $0, stage: blindPairStage(for: $0.uid)) }
+            .sorted { $0.stage.sortRank < $1.stage.sortRank }
+    }
+
+    func blindPairStage(for uid: String) -> BlindDatePairStage {
+        if let chatId = blindChatIdsByPartner[uid] {
+            return .chatReady(chatId: chatId)
         }
-        if hasBlindCardFundingSource { return blindDateCardFundingSourceLabel }
-        return blindDateMobileMoneyFundingSourceLabel
-    }
-
-    var blindDatePaymentReadyLabel: String {
-        if !blindDateRequiresPayment { return "Ready to continue" }
-        return (canAffordBlindDateFee || isStaffExempt) ? "Choose a payment method to continue" : "Add a saved card or verified mobile money first"
-    }
-
-    var blindJoinButtonTitle: String {
-        if isStaffExempt || blindDateFeeUsd <= 0 {
-            return "Join Blind Date"
+        if case .accepted(let chatId?) = datingInviteState(for: uid) {
+            return .chatReady(chatId: chatId)
         }
-        return "Continue to payment"
+        switch blindStatus {
+        case .active:
+            break
+        case .awaitingPayment:
+            return .myPaymentProcessing
+        case .notJoined, .matched, .expired:
+            return .needsMyPass
+        }
+        if receivedInvitations.contains(where: { $0.senderId == uid }) {
+            return .partnerInvitedYou
+        }
+        if blindInviteState(for: uid) == .pending {
+            return .invitedPartner
+        }
+        let partnerActive = partnerBlindStatuses[uid] == .active || blindProfiles.contains { $0.userId == uid }
+        return partnerActive ? .readyToStart : .waitingForPartnerPass
     }
 
-    var blindRejoinButtonTitle: String {
-        if isLoading {
-            return "Rejoining..."
-        }
-        if isStaffExempt || blindDateFeeUsd <= 0 {
-            return "Rejoin Loop"
-        }
-        return "Continue to payment"
+    var blindMatchedPartnerProfile: DatingProfileRecord? {
+        guard let partnerId = blindMatchedPartnerId else { return nil }
+        return datingProfiles.first { $0.uid == partnerId }
     }
 
-    var blindDateEntryFeeDisplay: String {
-        if isStaffExempt { return "Staff Exempt" }
-        return blindDateFeeUsd <= 0 ? "Free" : blindDateFeeLabel
+    var blindMatchedPartnerName: String? {
+        if let profile = blindMatchedPartnerProfile { return profile.displayName }
+        guard let partnerId = blindMatchedPartnerId else { return nil }
+        let invites = receivedInvitations + sentInvitations
+        if let invite = invites.first(where: { $0.senderId == partnerId }), !invite.senderName.isEmpty {
+            return invite.senderName
+        }
+        return invites.first(where: { $0.recipientId == partnerId })?.recipientName
     }
 
-    var blindJoinConfirmButtonTitle: String {
-        (isStaffExempt || blindDateFeeUsd <= 0) ? "Confirm & Join" : "Choose payment method"
+    func datingComment(from uid: String) -> DatingCommentRecord? {
+        receivedDatingComments.first { $0.senderId == uid }
     }
 
-    var blindRejoinConfirmButtonTitle: String {
-        (isStaffExempt || blindDateFeeUsd <= 0) ? "Confirm Rejoin" : "Choose payment method"
-    }
-
-    var blindJoinConfirmMessage: String {
-        if isStaffExempt {
-            return "Confirm to activate your Blind Date profile with no fee."
-        }
-        if blindDateFeeUsd <= 0 {
-            return "Confirm to activate your Blind Date profile. No payment is required right now."
-        }
-        return "Choose a saved card or verified mobile money method. Card payment activates your profile once approved; mobile money activates it after you approve the prompt on your phone."
-    }
-
-    var blindRejoinConfirmMessage: String {
-        if isStaffExempt {
-            return "Confirm to return to the browse pool with no fee. If your match partner does not rejoin within 3 days, you can send new Blind Date invitations again."
-        }
-        if blindDateFeeUsd <= 0 {
-            return "Confirm to return to the browse pool. No payment is required right now. If your match partner does not rejoin within 3 days, you can send new Blind Date invitations again."
-        }
-        return "Choose a saved card or verified mobile money method. Card payment reactivates your profile once approved; mobile money reactivates it after you approve the prompt on your phone. If your match partner does not rejoin within 3 days, you can send new Blind Date invitations again."
+    var visibleDatingComments: [DatingCommentRecord] {
+        receivedDatingComments.filter { !blockedUserIds.contains($0.senderId) }
     }
 
     var canSendBlindDateInvitations: Bool {
@@ -467,23 +468,15 @@ final class DateHubViewModel {
         }
     }
 
-    /// They already liked us, so accepting their invitation creates the chat: a mutual match.
+    /// They already liked us, so accepting makes a mutual match. Chatting happens on Blind Date.
     private func acceptMutualDatingLike(from senderId: String) async throws {
-        let invitation = UserInvitationRecord(
-            id: senderId,
-            senderId: senderId,
-            status: "pending",
-            source: "chat",
-            context: "Dating Loop Profile"
-        )
-        let acceptedChatId = try await chatRepository.acceptInvitation(uid: user.uid, invitation: invitation)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let chatId: String? = acceptedChatId.isEmpty ? nil : acceptedChatId
-        receivedDatingLikes[senderId] = .accepted(chatId: chatId)
+        try await repository.acceptDatingLoopLike(currentUid: user.uid, senderId: senderId)
+        receivedDatingLikes[senderId] = .accepted(chatId: nil)
+        Task { await refreshPartnerBlindStatuses() }
         if let profile = datingProfiles.first(where: { $0.uid == senderId }) {
-            datingMatchCelebration = DatingMatchCelebration(profile: profile, chatId: chatId)
+            datingMatchCelebration = DatingMatchCelebration(profile: profile, chatId: nil)
         } else {
-            showDatingLoopToast("It's a match! Open Social Inbox to say hi.")
+            showDatingLoopToast("It's a match! Continue on Blind Date to chat.")
         }
         statusMessage = "It's a match."
         UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -555,6 +548,48 @@ final class DateHubViewModel {
                 }
             }
         }
+
+        receivedCommentsListener = repository.observeReceivedDatingComments(uid: user.uid) { [weak self] comments in
+            Task { @MainActor in
+                self?.receivedDatingComments = comments
+            }
+        }
+
+        blindDateListeners = repository.observeBlindDateChanges(uid: user.uid) { [weak self] in
+            Task { @MainActor in
+                self?.scheduleBlindOverviewRefresh()
+            }
+        }
+    }
+
+    private func scheduleBlindOverviewRefresh() {
+        blindOverviewRefreshTask?.cancel()
+        blindOverviewRefreshTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, let self else { return }
+            await self.reloadBlindDateState()
+        }
+    }
+
+    func reloadBlindDateState() async {
+        guard let overview = try? await repository.fetchBlindDateOverview(uid: user.uid) else { return }
+        let previousStatus = blindStatus
+        let wasLoaded = hasLoadedBlindOverview
+        applyBlindOverview(overview)
+        await refreshPartnerBlindStatuses()
+        if wasLoaded, blindStatus == .active, previousStatus == .awaitingPayment || previousStatus == .matched {
+            showDatingLoopToast("Payment confirmed. Your Blind Date pass is active.")
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
+    }
+
+    func refreshPartnerBlindStatuses() async {
+        let ids = datingMatches.map(\.uid)
+        guard !ids.isEmpty else {
+            partnerBlindStatuses = [:]
+            return
+        }
+        partnerBlindStatuses = await repository.fetchBlindDateStatuses(uids: ids)
     }
 
     private func observeDatingProfiles() {
@@ -607,6 +642,11 @@ final class DateHubViewModel {
         sentInvitationsListener = nil
         receivedInvitationsListener?.remove()
         receivedInvitationsListener = nil
+        receivedCommentsListener?.remove()
+        receivedCommentsListener = nil
+        blindDateListeners.forEach { $0.remove() }
+        blindDateListeners = []
+        blindOverviewRefreshTask?.cancel()
     }
 
     func blockDatingProfile(_ profile: DatingProfileRecord) async {
@@ -809,6 +849,7 @@ final class DateHubViewModel {
 
             let overview = try await repository.fetchBlindDateOverview(uid: user.uid)
             applyBlindOverview(overview)
+            await refreshPartnerBlindStatuses()
 
             do {
                 let preview = try await repository.fetchBlindDatePaymentPreview(uid: user.uid)
@@ -922,13 +963,28 @@ final class DateHubViewModel {
         blindDateCardFundingSourceLabel = preview.cardFundingMethodLabel
         hasBlindMobileMoneyFundingSource = preview.hasReadyMobileMoneyFundingMethod
         blindDateMobileMoneyFundingSourceLabel = preview.mobileMoneyFundingMethodLabel
+        blindMobileMoneyPaymentMethodId = preview.mobileMoneyPaymentMethodId
+        blindMobileMoneyLocalEstimate = preview.mobileMoneyLocalEstimate
     }
 
     private func clearBlindDatePaymentPreview() {
         hasBlindCardFundingSource = false
-        blindDateCardFundingSourceLabel = "Add a saved card in Wallet > Payment Methods"
+        blindDateCardFundingSourceLabel = "Card · secure Stripe checkout"
         hasBlindMobileMoneyFundingSource = false
         blindDateMobileMoneyFundingSourceLabel = "Add verified mobile money in Wallet > Payment Methods"
+        blindMobileMoneyPaymentMethodId = nil
+        blindMobileMoneyLocalEstimate = nil
+    }
+
+    func refreshBlindDatePaymentPreview() async {
+        if let preview = try? await repository.fetchBlindDatePaymentPreview(uid: user.uid) {
+            blindDateFeeUsd = preview.feeUsd
+            applyBlindDatePaymentPreview(preview)
+            hasBlindPaymentPreview = true
+        } else {
+            hasBlindPaymentPreview = false
+            clearBlindDatePaymentPreview()
+        }
     }
 
     func deleteDatingProfile() async {
@@ -960,6 +1016,15 @@ final class DateHubViewModel {
         }
     }
 
+    /// One pass covers one match: first-timers join, matched members rejoin.
+    func payForBlindDate(using fundingPreference: BlindDateFundingPreference) async {
+        if blindStatus == .matched {
+            await rejoinBlindDate(fundingPreference: fundingPreference)
+        } else {
+            await joinBlindDate(newMediaData: [], fundingPreference: fundingPreference)
+        }
+    }
+
     func joinBlindDate(
         newMediaData: [DateMediaUpload],
         fundingPreference: BlindDateFundingPreference = .stripeCard
@@ -972,32 +1037,36 @@ final class DateHubViewModel {
             errorMessage = "Blind Date is temporarily unavailable."
             return
         }
-        isLoading = true
+        let mediaUrls = existingBlindMediaUrls.isEmpty
+            ? mergedBlindGalleryMedia(dating: myDatingProfile, blind: myBlindProfile)
+            : existingBlindMediaUrls
+        guard !mediaUrls.isEmpty || !newMediaData.isEmpty else {
+            errorMessage = "Add at least one photo to your dating profile first."
+            return
+        }
+        guard !profileBio.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            errorMessage = "Add a short bio to your dating profile first."
+            return
+        }
+        guard !isProcessingBlindPayment else { return }
+        isProcessingBlindPayment = true
         errorMessage = nil
         statusMessage = nil
-        defer { isLoading = false }
+        defer { isProcessingBlindPayment = false }
 
         do {
             let result = try await repository.joinBlindDate(
                 uid: user.uid,
+                existingMediaUrls: mediaUrls,
                 mediaData: newMediaData,
                 bio: profileBio,
                 gender: profileGender,
-                fundingPreference: fundingPreference
+                lookingFor: profileLookingFor,
+                fundingPreference: fundingPreference,
+                mobileMoneyPaymentMethodId: blindMobileMoneyPaymentMethodId
             )
-            statusMessage = result.message
-            applyBlindOverview(try await repository.fetchBlindDateOverview(uid: user.uid))
-
-            do {
-                let preview = try await repository.fetchBlindDatePaymentPreview(uid: user.uid)
-                blindDateFeeUsd = preview.feeUsd
-                applyBlindDatePaymentPreview(preview)
-                hasBlindPaymentPreview = true
-            } catch {
-                // Keep defaults when payment preview docs are restricted.
-                hasBlindPaymentPreview = false
-                clearBlindDatePaymentPreview()
-            }
+            handleBlindCheckoutResult(result)
+            await reloadBlindDateState()
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }
@@ -1012,23 +1081,113 @@ final class DateHubViewModel {
             errorMessage = "Blind Date is temporarily unavailable."
             return
         }
-        isLoading = true
+        guard !isProcessingBlindPayment else { return }
+        isProcessingBlindPayment = true
         errorMessage = nil
         statusMessage = nil
-        defer { isLoading = false }
+        defer { isProcessingBlindPayment = false }
 
         do {
-            let result = try await repository.rejoinBlindDate(fundingPreference: fundingPreference)
-            statusMessage = result.message
-            applyBlindOverview(try await repository.fetchBlindDateOverview(uid: user.uid))
-            if let preview = try? await repository.fetchBlindDatePaymentPreview(uid: user.uid) {
-                blindDateFeeUsd = preview.feeUsd
-                applyBlindDatePaymentPreview(preview)
-                hasBlindPaymentPreview = true
-            } else {
-                hasBlindPaymentPreview = false
-                clearBlindDatePaymentPreview()
+            let result = try await repository.rejoinBlindDate(
+                fundingPreference: fundingPreference,
+                mobileMoneyPaymentMethodId: blindMobileMoneyPaymentMethodId
+            )
+            handleBlindCheckoutResult(result)
+            await reloadBlindDateState()
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    private func handleBlindCheckoutResult(_ result: BlindDateCheckoutResult) {
+        if let url = result.checkoutUrl {
+            blindCheckoutURL = url
+        } else if result.mobileMoneyOrderId != nil {
+            showDatingLoopToast("Approve the payment prompt on your phone to unlock Blind Date.")
+        } else if !result.awaitingPayment {
+            showDatingLoopToast("Your Blind Date pass is active.")
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
+        statusMessage = result.message
+    }
+
+    /// Opens the chat if it exists, accepts their Blind Date invite, or invites them.
+    /// Returns a chat id when one is ready.
+    func startBlindDateChat(with uid: String) async -> String? {
+        guard !startingBlindChatIds.contains(uid) else { return nil }
+        startingBlindChatIds.insert(uid)
+        defer { startingBlindChatIds.remove(uid) }
+
+        switch blindPairStage(for: uid) {
+        case .chatReady(let chatId):
+            return chatId
+        case .partnerInvitedYou:
+            do {
+                let chatId = try await repository.acceptBlindDateInvitation(senderId: uid)
+                matchedChatId = chatId
+                blindChatIdsByPartner[uid] = chatId
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                await reloadBlindDateState()
+                return chatId
+            } catch {
+                errorMessage = AppErrorMapper.message(from: error)
             }
+        case .readyToStart:
+            await sendBlindInvitation(to: uid)
+            if blindInviteState(for: uid) == .pending {
+                let name = datingProfiles.first(where: { $0.uid == uid })?.displayName ?? "your match"
+                showDatingLoopToast("Chat request sent. \(name) opens it from Blind Date.")
+            }
+        case .invitedPartner, .waitingForPartnerPass, .myPaymentProcessing, .needsMyPass:
+            break
+        }
+        return nil
+    }
+
+    @discardableResult
+    func sendDatingComment(to recipientId: String, text: String) async -> Bool {
+        let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanText.isEmpty else { return false }
+        guard let mine = myDatingProfile else {
+            errorMessage = "Create your dating profile before commenting."
+            return false
+        }
+        guard !sendingDatingCommentIds.contains(recipientId) else { return false }
+        sendingDatingCommentIds.insert(recipientId)
+        defer { sendingDatingCommentIds.remove(recipientId) }
+
+        do {
+            try await repository.sendDatingComment(
+                currentUid: user.uid,
+                recipientId: recipientId,
+                text: cleanText,
+                senderName: mine.displayName,
+                senderPhotoUrl: mine.normalizedImageURLs.first ?? ""
+            )
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+            return false
+        }
+        if datingInviteState(for: recipientId).isActionEnabled {
+            await sendDatingChatInvitation(to: recipientId)
+        }
+        let name = datingProfiles.first(where: { $0.uid == recipientId })?.displayName ?? "They"
+        if !datingInviteState(for: recipientId).isAccepted {
+            showDatingLoopToast("Comment sent with your like. \(name) can reply on Blind Date.")
+        }
+        return true
+    }
+
+    /// Replying to a comment means liking them back; the conversation itself happens on Blind Date.
+    func replyToDatingComment(_ comment: DatingCommentRecord) async {
+        guard !datingInviteState(for: comment.senderId).isAccepted else { return }
+        await sendDatingChatInvitation(to: comment.senderId)
+    }
+
+    func dismissDatingComment(_ comment: DatingCommentRecord) async {
+        do {
+            try await repository.deleteDatingComment(ownerUid: user.uid, senderId: comment.senderId)
+            receivedDatingComments.removeAll { $0.senderId == comment.senderId }
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }
@@ -1092,29 +1251,18 @@ final class DateHubViewModel {
             if superLike {
                 sentSuperLikeDates[recipientId] = Date()
             }
-            statusMessage = "Chat invitation sent."
+            statusMessage = nil
             let likedName = datingProfiles.first(where: { $0.uid == recipientId })?.displayName ?? "this member"
             showDatingLoopToast(
                 superLike
                     ? "You Super Liked \(likedName). They'll see you stood out."
-                    : "You liked \(likedName). They'll get your chat invitation."
+                    : "You liked \(likedName). If they like you back, it's a match."
             )
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             return true
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
             return false
-        }
-    }
-
-    func acceptBlindInvitation(_ invitation: BlindDateInvitationRecord) async {
-        do {
-            let chatId = try await repository.acceptBlindDateInvitation(senderId: invitation.senderId)
-            matchedChatId = chatId
-            statusMessage = "Invitation accepted. Chat is ready."
-            applyBlindOverview(try await repository.fetchBlindDateOverview(uid: user.uid))
-        } catch {
-            errorMessage = AppErrorMapper.message(from: error)
         }
     }
 
@@ -1222,9 +1370,14 @@ final class DateHubViewModel {
     }
 
     private func applyBlindOverview(_ overview: BlindDateOverviewRecord) {
+        hasLoadedBlindOverview = true
         blindStatus = overview.status
         isStaffExempt = overview.isStaffExempt
         matchedChatId = overview.matchedChatId
+        blindChatIdsByPartner = overview.chatIdsByPartner
+        blindMatchedPartnerId = overview.matchedPartnerId
+        blindPaymentDetail = overview.paymentDetail
+        isBlindMobileMoneyPaymentPending = overview.isMobileMoneyPaymentPending
         blindFormerPartnerId = overview.formerMatchedPartnerId
         blindMatchReleasedAt = overview.matchReleasedAt
         applyMyBlindProfileToForm(overview.myProfile)
@@ -1270,16 +1423,6 @@ final class DateHubViewModel {
         return message.contains("permission_denied")
             || message.contains("insufficient permissions")
             || message.contains("missing or insufficient permissions")
-    }
-
-    private func currencyLabel(amount: Double, currency: String) -> String {
-        let code = currency.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "USD" : currency
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .currency
-        formatter.currencyCode = code
-        formatter.maximumFractionDigits = 2
-        formatter.minimumFractionDigits = 2
-        return formatter.string(from: NSNumber(value: amount)) ?? "\(code) \(String(format: "%.2f", amount))"
     }
 }
 

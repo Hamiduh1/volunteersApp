@@ -12,8 +12,11 @@ struct DatingMemberProfileView: View {
     var onOpenChat: (() -> Void)?
     var viewerInterests: Set<String> = []
     var superLikedYou = false
+    var receivedComment: DatingCommentRecord?
+    var onSendComment: ((String) async -> Bool)?
 
     @State private var showBlockConfirm = false
+    @State private var showCommentComposer = false
     @State private var photoIndex = 0
 
     private var isMine: Bool { profile.uid == user.uid }
@@ -24,6 +27,9 @@ struct DatingMemberProfileView: View {
             VStack(spacing: 18) {
                 photoHero
                 if !isMine {
+                    if let receivedComment {
+                        DatingReceivedCommentCard(comment: receivedComment)
+                    }
                     inviteSection
                 }
                 if let goal = profile.goal {
@@ -72,6 +78,11 @@ struct DatingMemberProfileView: View {
         )
         .navigationTitle(profile.displayName)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showCommentComposer) {
+            if let onSendComment {
+                DatingCommentComposerSheet(profile: profile, onSend: onSendComment)
+            }
+        }
     }
 
     @ViewBuilder
@@ -96,20 +107,34 @@ struct DatingMemberProfileView: View {
             if inviteState.isAccepted, let onOpenChat {
                 DatingSendMessageButton(action: onOpenChat)
             } else {
-                DatingLoopInviteActionButton(
-                    inviteState: inviteState,
-                    isSending: isSendingInvite,
-                    action: onSendChatInvitation
-                )
+                HStack(spacing: 10) {
+                    DatingLoopInviteActionButton(
+                        inviteState: inviteState,
+                        isSending: isSendingInvite,
+                        action: onSendChatInvitation
+                    )
+                    if onSendComment != nil {
+                        Button {
+                            showCommentComposer = true
+                        } label: {
+                            Label("Comment", systemImage: "text.bubble.fill")
+                                .fontWeight(.semibold)
+                                .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .tint(.pink)
+                    }
+                }
             }
 
             if inviteState.isPending {
-                Text("They'll see your invitation in Social Inbox.")
+                Text("They'll see your like. If they like you back, you can chat on Blind Date.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if inviteState.isAccepted {
-                Text("You both liked each other. Say hi!")
+                Text("You both liked each other. Chat privately on Blind Date.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)

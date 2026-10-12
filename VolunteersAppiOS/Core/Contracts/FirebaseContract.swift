@@ -62,6 +62,8 @@ enum FirestoreSubcollection: String {
     /// Tombstones for call rows the user removed from their Social Inbox feed.
     case callHistoryHidden = "call_history_hidden"
     case comments
+    /// Private notes sent with a Dating Loop like; only the owner reads them.
+    case datingComments = "dating_comments"
     case datingPrivate = "dating_private"
     case notifications
 }
@@ -85,6 +87,7 @@ enum CallableFunction: String, CaseIterable {
     case acceptBlindDateInvitation
     case declineBlindDateInvitation
     case rejoinBlindDate
+    case getPlatformFeeMobileMoneyOptions
     case getSecureExchangeRate
     case getWalletTransferQuote
     case createBeneficiaryVerification

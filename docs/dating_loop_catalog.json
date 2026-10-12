@@ -5,6 +5,7 @@
     "maxPrompts": 3,
     "maxPromptAnswerLength": 150,
     "maxShortFieldLength": 60,
+    "maxCommentLength": 300,
     "minimumAge": 18,
     "maximumAge": 99,
     "superLikesPerDay": 1

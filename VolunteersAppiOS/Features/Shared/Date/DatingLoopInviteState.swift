@@ -18,11 +18,11 @@ enum DatingLoopInviteState: Equatable {
     var actionTitle: String {
         switch self {
         case .none:
-            return "Like & invite to chat"
+            return "Like"
         case .pending:
-            return "Liked · waiting for reply"
+            return "Liked"
         case .accepted:
-            return "Connected"
+            return "Matched"
         }
     }
 
@@ -118,4 +118,34 @@ enum DatingProfileCompletenessCalculator {
             missingSteps: missing
         )
     }
+}
+
+/// Where a Dating Loop match stands on Blind Date. Both people need an active pass before chatting.
+enum BlindDatePairStage: Equatable {
+    case chatReady(chatId: String)
+    case partnerInvitedYou
+    case readyToStart
+    case invitedPartner
+    case waitingForPartnerPass
+    case myPaymentProcessing
+    case needsMyPass
+
+    var sortRank: Int {
+        switch self {
+        case .partnerInvitedYou: return 0
+        case .readyToStart: return 1
+        case .needsMyPass: return 2
+        case .myPaymentProcessing: return 3
+        case .invitedPartner: return 4
+        case .waitingForPartnerPass: return 5
+        case .chatReady: return 6
+        }
+    }
+}
+
+struct BlindDatePairing: Identifiable {
+    let profile: DatingProfileRecord
+    let stage: BlindDatePairStage
+
+    var id: String { profile.uid }
 }

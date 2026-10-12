@@ -12,6 +12,7 @@ Android must use these strings **exactly** (same spelling, capitalization, `&`, 
 | Prompts per profile | 3 |
 | Prompt answer length | 150 characters |
 | Job title / school length | 60 characters |
+| Comment length (`dating_comments`) | 300 characters |
 | Age range (birthday picker and filter) | 18–99 |
 | Super Likes per day | 1 |
 

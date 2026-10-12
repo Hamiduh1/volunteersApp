@@ -37,7 +37,9 @@ struct DatingMatchView: View {
                         .italic()
                         .foregroundStyle(.white)
                         .shadow(color: .black.opacity(0.2), radius: 6, y: 3)
-                    Text("You and \(match.profile.displayName) liked each other.")
+                    Text(match.chatId == nil
+                         ? "You and \(match.profile.displayName) liked each other. Continue on Blind Date to chat."
+                         : "You and \(match.profile.displayName) liked each other.")
                         .font(.headline)
                         .foregroundStyle(.white.opacity(0.92))
                         .multilineTextAlignment(.center)
@@ -70,7 +72,10 @@ struct DatingMatchView: View {
 
                 VStack(spacing: 12) {
                     Button(action: onSendMessage) {
-                        Label("Send a message", systemImage: "bubble.left.and.bubble.right.fill")
+                        Label(
+                            match.chatId == nil ? "Chat on Blind Date" : "Send a message",
+                            systemImage: match.chatId == nil ? "sparkles" : "bubble.left.and.bubble.right.fill"
+                        )
                             .font(.headline)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 16)
@@ -188,7 +193,7 @@ struct DatingMatchesStrip: View {
                             }
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Message \(profile.displayName)")
+                        .accessibilityLabel("Chat with \(profile.displayName)")
                     }
                 }
                 .padding(.vertical, 2)
@@ -256,7 +261,7 @@ struct DatingSendMessageButton: View {
 
     var body: some View {
         Button(action: action) {
-            Label("Send a message", systemImage: "bubble.left.and.bubble.right.fill")
+            Label("Chat on Blind Date", systemImage: "sparkles")
                 .fontWeight(.semibold)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 4)
@@ -294,7 +299,7 @@ struct DatingLikesYouSheet: View {
                     .padding(32)
                 } else {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("Like someone back and it's an instant match.")
+                        Text("Like someone back and it's an instant match. Reply to comments on Blind Date.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         LazyVGrid(columns: columns, spacing: 12) {
@@ -343,7 +348,9 @@ struct DatingLikesYouSheet: View {
                         gallery = DatePhotoGalleryContext(urls: urls, startIndex: index, title: profile.displayName)
                     },
                     viewerInterests: Set(viewModel.myDatingProfile?.interests ?? []),
-                    superLikedYou: viewModel.superLikedMe(profile.uid)
+                    superLikedYou: viewModel.superLikedMe(profile.uid),
+                    receivedComment: viewModel.datingComment(from: profile.uid),
+                    onSendComment: { await viewModel.sendDatingComment(to: profile.uid, text: $0) }
                 )
             } label: {
                 Color.clear
@@ -385,6 +392,10 @@ struct DatingLikesYouSheet: View {
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
             .buttonStyle(.plain)
+
+            if let comment = viewModel.datingComment(from: profile.uid) {
+                DatingReceivedCommentCard(comment: comment, compact: true)
+            }
 
             HStack(spacing: 10) {
                 Button {
