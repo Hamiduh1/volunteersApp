@@ -2179,14 +2179,15 @@ final class GlobalWalletRepository {
         fallbackToCurrency: String
     ) -> WalletQuoteRecord {
         let data = (rawMap["data"] as? [String: Any]) ?? rawMap
-        let rate = data.double(keys: ["rate", "exchangeRate"]) ?? 1.0
+        // getWalletTransferQuote returns fxRate, totalFee/corridorFee, totalDebit and quotedAtMs.
+        let rate = data.double(keys: ["rate", "exchangeRate", "fxRate"]) ?? 1.0
         let recipientAmount = data.double(keys: ["recipientAmount", "convertedAmount", "targetAmount"]) ?? (fallbackAmount * rate)
         let sourceAmount = data.double(keys: ["sourceAmount", "amount"]) ?? fallbackAmount
         let sourceCurrency = data.string(keys: ["sourceCurrency", "fromCurrency"]) ?? fallbackFromCurrency
         let targetCurrency = data.string(keys: ["targetCurrency", "toCurrency"]) ?? fallbackToCurrency
         let pricing = data.dictionary(keys: ["pricing"]) ?? data.dictionary(keys: ["quotePricing"])
         let capturedAtMs: Int64? = {
-            for key in ["fetchedAtMs", "capturedAtMs"] {
+            for key in ["fetchedAtMs", "capturedAtMs", "quotedAtMs"] {
                 if let number = data[key] as? NSNumber {
                     return number.int64Value
                 }
@@ -2198,10 +2199,10 @@ final class GlobalWalletRepository {
         }() ?? Int64(Date().timeIntervalSince1970 * 1000)
         let corridorFeeAmount =
             pricing?.double(keys: ["corridorFeeAmount", "transferFeeAmount", "feeAmount"]) ??
-            data.double(keys: ["corridorFeeAmount", "transferFeeAmount", "feeAmount"])
+            data.double(keys: ["corridorFeeAmount", "transferFeeAmount", "feeAmount", "totalFee", "corridorFee"])
         let totalDebitAmount =
             pricing?.double(keys: ["totalDebitAmount", "collectionAmount"]) ??
-            data.double(keys: ["totalDebitAmount", "collectionAmount"])
+            data.double(keys: ["totalDebitAmount", "collectionAmount", "totalDebit", "totalDeduction"])
         let derivedFeeAmount: Double? = {
             guard corridorFeeAmount == nil,
                   let totalDebitAmount,
@@ -2251,14 +2252,14 @@ final class GlobalWalletRepository {
             corridorFeeAmount: resolvedFeeAmount,
             corridorFeeCurrency:
                 pricing?.string(keys: ["corridorFeeCurrency", "transferFeeCurrency", "feeCurrency"]) ??
-                data.string(keys: ["corridorFeeCurrency", "transferFeeCurrency", "feeCurrency", "totalDebitCurrency"]),
+                data.string(keys: ["corridorFeeCurrency", "transferFeeCurrency", "feeCurrency", "totalDebitCurrency", "debitCurrency"]),
             corridorFeeLabel:
                 pricing?.string(keys: ["corridorFeeLabel", "transferFeeLabel", "feeLabel"]) ??
                 data.string(keys: ["corridorFeeLabel", "transferFeeLabel", "feeLabel"]),
             totalDebitAmount: totalDebitAmount,
             totalDebitCurrency:
                 pricing?.string(keys: ["totalDebitCurrency"]) ??
-                data.string(keys: ["totalDebitCurrency", "currency"]),
+                data.string(keys: ["totalDebitCurrency", "currency", "debitCurrency"]),
             pricingDisclosure:
                 pricing?.string(keys: ["note", "pricingDisclosure"]) ??
                 data.string(keys: ["note", "pricingDisclosure"]),
