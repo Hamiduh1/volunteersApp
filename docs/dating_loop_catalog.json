@@ -1,0 +1,98 @@
+{
+  "source": "VolunteersAppiOS/Features/Shared/Date/DatingProfileCatalog.swift",
+  "limits": {
+    "maxInterests": 5,
+    "maxPrompts": 3,
+    "maxPromptAnswerLength": 150,
+    "maxShortFieldLength": 60,
+    "minimumAge": 18,
+    "maximumAge": 99,
+    "superLikesPerDay": 1
+  },
+  "relationshipGoals": [
+    {
+      "value": "LONG_TERM",
+      "title": "Long-term partner",
+      "emoji": "💘"
+    },
+    {
+      "value": "LONG_TERM_OPEN_TO_SHORT",
+      "title": "Long-term, open to short",
+      "emoji": "😍"
+    },
+    {
+      "value": "SHORT_TERM_OPEN_TO_LONG",
+      "title": "Short-term, open to long",
+      "emoji": "🥂"
+    },
+    {
+      "value": "SHORT_TERM",
+      "title": "Short-term fun",
+      "emoji": "🎉"
+    },
+    {
+      "value": "NEW_FRIENDS",
+      "title": "New friends",
+      "emoji": "👋"
+    },
+    {
+      "value": "FIGURING_OUT",
+      "title": "Still figuring it out",
+      "emoji": "🤔"
+    }
+  ],
+  "interests": [
+    "Volunteering",
+    "Community service",
+    "Mentoring",
+    "Environment",
+    "Education",
+    "Faith",
+    "Church",
+    "Health & wellness",
+    "Fitness",
+    "Running",
+    "Yoga",
+    "Hiking",
+    "Football",
+    "Basketball",
+    "Dancing",
+    "Music",
+    "Afrobeats",
+    "Karaoke",
+    "Movies",
+    "Comedy",
+    "Reading",
+    "Writing",
+    "Podcasts",
+    "Photography",
+    "Art",
+    "Fashion",
+    "Cooking",
+    "Foodie",
+    "Coffee",
+    "Travel",
+    "Road trips",
+    "Beach",
+    "Nature",
+    "Gardening",
+    "Pets",
+    "Gaming",
+    "Board games",
+    "Tech",
+    "Entrepreneurship",
+    "Languages"
+  ],
+  "promptQuestions": [
+    "A cause I care about…",
+    "My favorite way to volunteer…",
+    "My ideal Sunday…",
+    "I'm happiest when…",
+    "The way to win me over…",
+    "Green flags I look for…",
+    "My simple pleasures…",
+    "Two truths and a lie…",
+    "I'm looking for someone who…",
+    "Together, we could…"
+  ]
+}
