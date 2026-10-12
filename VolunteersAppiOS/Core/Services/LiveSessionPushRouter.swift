@@ -6,7 +6,7 @@ extension Notification.Name {
     static let liveSessionOpenRequested = Notification.Name("LiveSessionOpenRequested")
 }
 
-/// Routes live-stream push taps into `DeepLinkManager` so home tabs can open the room directly.
+/// Routes live-stream and dating activity push taps into `DeepLinkManager` so home tabs can open them directly.
 @MainActor
 final class LiveSessionPushRouter: ObservableObject {
     private var deepLinkManager: DeepLinkManager?
@@ -26,6 +26,24 @@ final class LiveSessionPushRouter: ObservableObject {
                 }
             }
         )
+        observers.append(
+            NotificationCenter.default.addObserver(
+                forName: .datingHubOpenRequested,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                guard let self else { return }
+                Task { @MainActor in
+                    self.handleDatingHubOpen(userInfo: note.userInfo)
+                }
+            }
+        )
+    }
+
+    func handleDatingHubOpen(userInfo: [AnyHashable: Any]?) {
+        let type = Self.flattenStringFields(userInfo ?? [:])["type"] ?? ""
+        guard let deepLinkManager, let url = DatingPushRoute.deepLinkURL(forType: type) else { return }
+        deepLinkManager.handle(url: url)
     }
 
     deinit {

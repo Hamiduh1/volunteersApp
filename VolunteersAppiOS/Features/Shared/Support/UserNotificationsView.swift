@@ -106,15 +106,15 @@ struct UserNotificationsView: View {
 
     @ViewBuilder
     private func notificationCard(_ notification: UserNotificationRecord) -> some View {
-        supportCard(tint: notification.routesToLiveSession ? .pink : .teal) {
+        supportCard(tint: accentColor(for: notification)) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: iconName(for: notification))
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(notification.routesToLiveSession ? .pink : .teal)
+                    .foregroundStyle(accentColor(for: notification))
                     .frame(width: 30, height: 30)
                     .background(
                         Circle().fill(
-                            (notification.routesToLiveSession ? Color.pink : Color.teal).opacity(0.14)
+                            accentColor(for: notification).opacity(0.14)
                         )
                     )
 
@@ -153,6 +153,10 @@ struct UserNotificationsView: View {
                             Label("Watch", systemImage: "play.circle.fill")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.pink)
+                        } else if notification.routesToDatingHub {
+                            Label("Open", systemImage: "heart.circle.fill")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.red)
                         }
 
                         Spacer()
@@ -176,9 +180,25 @@ struct UserNotificationsView: View {
             return "dot.radiowaves.left.and.right"
         case "jokespost":
             return "sparkles.tv"
+        case "dating_like":
+            return "heart.fill"
+        case "dating_super_like":
+            return "star.fill"
+        case "dating_match", "blind_date_match":
+            return "heart.circle.fill"
+        case "dating_comment":
+            return "text.bubble.fill"
+        case "blind_date_invite":
+            return "envelope.badge.fill"
         default:
             return "bell.fill"
         }
+    }
+
+    private func accentColor(for notification: UserNotificationRecord) -> Color {
+        if notification.routesToLiveSession { return .pink }
+        if notification.routesToDatingHub { return .red }
+        return .teal
     }
 
     @ViewBuilder

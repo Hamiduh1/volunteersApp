@@ -50,6 +50,15 @@ final class UserNotificationsViewModel: ObservableObject {
             }
         }
 
+        if notification.routesToDatingHub {
+            NotificationCenter.default.post(
+                name: .datingHubOpenRequested,
+                object: nil,
+                userInfo: ["type": notification.type]
+            )
+            return
+        }
+
         guard notification.routesToLiveSession else { return }
         var userInfo: [AnyHashable: Any] = [
             "type": notification.type,

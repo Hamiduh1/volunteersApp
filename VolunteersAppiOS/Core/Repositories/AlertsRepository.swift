@@ -48,6 +48,7 @@ final class AlertsRepository {
             newFollowers: data.bool("newFollowers", fallback: true),
             jokesPosts: data.bool("jokesPosts", fallback: true),
             liveStreams: data.bool("liveStreams", fallback: true),
+            datingActivity: data.bool("datingActivity", fallback: true),
             eventReminders: data.bool("eventReminders", fallback: true),
             appUpdates: data.bool("appUpdates", fallback: false)
         )

@@ -127,6 +127,12 @@ final class VolunteersAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifi
                 object: nil,
                 userInfo: merged
             )
+        case _ where DatingPushRoute.isDatingType(type):
+            NotificationCenter.default.post(
+                name: .datingHubOpenRequested,
+                object: nil,
+                userInfo: merged
+            )
         default:
             break
         }

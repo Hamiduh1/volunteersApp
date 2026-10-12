@@ -1527,6 +1527,7 @@ enum NotificationSettingField: String, CaseIterable, Identifiable {
     case newFollowers
     case jokesPosts
     case liveStreams
+    case datingActivity
     case eventReminders
     case appUpdates
 
@@ -1540,6 +1541,8 @@ enum NotificationSettingField: String, CaseIterable, Identifiable {
             return "New MindLoom Posts"
         case .liveStreams:
             return "Live Streams"
+        case .datingActivity:
+            return "Dating Activity"
         case .eventReminders:
             return "Event Reminders"
         case .appUpdates:
@@ -1555,6 +1558,8 @@ enum NotificationSettingField: String, CaseIterable, Identifiable {
             return "Get alerts when creators you follow post new MindLoom content."
         case .liveStreams:
             return "Get notified when users you follow go live."
+        case .datingActivity:
+            return "Likes, matches and comments on Dating Loop, plus Blind Date invites."
         case .eventReminders:
             return "Stay updated on upcoming events you joined."
         case .appUpdates:
@@ -1567,6 +1572,7 @@ struct NotificationSettingsRecord {
     var newFollowers: Bool = true
     var jokesPosts: Bool = true
     var liveStreams: Bool = true
+    var datingActivity: Bool = true
     var eventReminders: Bool = true
     var appUpdates: Bool = false
 
@@ -1578,6 +1584,8 @@ struct NotificationSettingsRecord {
             return jokesPosts
         case .liveStreams:
             return liveStreams
+        case .datingActivity:
+            return datingActivity
         case .eventReminders:
             return eventReminders
         case .appUpdates:
@@ -1593,6 +1601,8 @@ struct NotificationSettingsRecord {
             jokesPosts = enabled
         case .liveStreams:
             liveStreams = enabled
+        case .datingActivity:
+            datingActivity = enabled
         case .eventReminders:
             eventReminders = enabled
         case .appUpdates:
@@ -1658,6 +1668,10 @@ struct UserNotificationRecord: Identifiable {
     var routesToLiveSession: Bool {
         let normalized = type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return normalized == "livestream"
+    }
+
+    var routesToDatingHub: Bool {
+        DatingPushRoute.isDatingType(type)
     }
 }
 
