@@ -2342,25 +2342,23 @@ final class GlobalWalletRepository {
         let providerChannel: String?
     }
 
-    /// Loads the recipient method and maps it to an Afriex delivery rail (never wallet balance / card).
+    /// Maps the recipient's receive method to an Afriex delivery rail (never wallet balance / card).
+    /// Another member's payment_methods are owner-read-only in Firestore, so this uses the
+    /// payout-ready summaries from `listRecipientPayoutMethods`; the server re-resolves the
+    /// verified route when the transfer is submitted.
     private func resolveAppUserReceiveRoute(
         recipientUserId: String,
         paymentMethodId: String
     ) async throws -> AppUserReceiveRoute {
-        let snap = try await db.collection(FirestoreCollection.users.rawValue)
-            .document(recipientUserId)
-            .collection(FirestoreSubcollection.paymentMethods.rawValue)
-            .document(paymentMethodId)
-            .getDocument()
-        guard snap.exists, let data = snap.data() else {
-            throw WalletTransferError.transferFailed(reason: "Recipient receive method was not found.")
+        let methods = try await fetchRecipientPaymentMethods(recipientUserId: recipientUserId, limit: 60)
+        guard let method = methods.first(where: { $0.id == paymentMethodId }) else {
+            throw WalletTransferError.transferFailed(
+                reason: "Recipient receive method is no longer available. Reselect how they receive the money."
+            )
         }
 
-        let type = (data.string(keys: ["type", "methodType"]) ?? "").uppercased()
-        let brand = (data.string(keys: ["brand"]) ?? "").uppercased()
-        let channel = (data.string(keys: ["providerChannel", "afriexProviderChannel"]) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .uppercased()
+        let type = (method.type ?? "").uppercased()
+        let brand = (method.brand ?? "").uppercased()
 
         if type.contains("CARD") || brand.contains("VISA") || brand.contains("MASTERCARD") || brand.contains("AMEX") {
             throw WalletTransferError.transferFailed(
@@ -2369,38 +2367,11 @@ final class GlobalWalletRepository {
         }
 
         if type.contains("MOBILE") {
-            let verification = (data.string(keys: ["verificationStatus"]) ?? "").uppercased()
-            let ownershipVerified = data.bool(keys: ["phoneOwnershipVerified"], fallback: false)
-            guard ownershipVerified, verification == "VERIFIED" else {
-                throw WalletTransferError.transferFailed(
-                    reason: "Recipient mobile money is not verified for receive."
-                )
-            }
             return AppUserReceiveRoute(destinationType: "MOBILE_MONEY", providerChannel: "MOBILE_MONEY")
         }
 
         if type.contains("BANK") || type.contains("ACCOUNT") {
-            let hasDestination =
-                data.string(keys: [
-                    "providerDestinationPaymentMethodId",
-                    "afriexDestinationPaymentMethodId",
-                    "destinationId"
-                ])?.trimmedNonEmpty != nil
-            guard hasDestination else {
-                throw WalletTransferError.transferFailed(
-                    reason: "Recipient bank route is not activated for receive."
-                )
-            }
-            if data["providerDestinationVerified"] as? Bool == false {
-                throw WalletTransferError.transferFailed(
-                    reason: "Recipient bank route is not verified for receive."
-                )
-            }
-            let resolvedChannel = (channel == "SWIFT" || channel == "WIRE") ? "SWIFT" : "BANK_ACCOUNT"
-            return AppUserReceiveRoute(
-                destinationType: resolvedChannel == "SWIFT" ? "SWIFT" : "BANK",
-                providerChannel: resolvedChannel
-            )
+            return AppUserReceiveRoute(destinationType: "BANK", providerChannel: nil)
         }
 
         throw WalletTransferError.transferFailed(
