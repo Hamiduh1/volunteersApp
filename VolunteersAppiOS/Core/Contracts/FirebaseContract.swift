@@ -75,6 +75,7 @@ enum FirestoreCollectionGroup: String {
 }
 
 enum CallableFunction: String, CaseIterable {
+    case createCallSession
     case getAgoraRtcToken
     case applyForEvent
     case postSponsoredAd
@@ -117,6 +118,9 @@ enum CallableFunction: String, CaseIterable {
     case enforceProviderSettlementReportingOnly
     case addPaymentMethod
     case attachExternalAccount
+    case createCardFundingSetupIntent
+    case saveCardFundingMethod
+    case updateBankPaymentMethod
     case initializeProviderHostedWallet
     case createUsBankAccountSetupIntent
     case addUsBankAccountFromFinancialConnections
@@ -150,6 +154,8 @@ enum CallableFunction: String, CaseIterable {
     case adminReversePayoutRequestsCallable
     case adminBackfillMindLoomCommentsCount
     case createOrganizerWalletTransfer
+    case claimActiveDeviceSession
+    case releaseActiveDeviceSession
     case registerUserPushTokens
     case getSocialInboxPushDiagnostics
     case syncAfriexBusinessWalletMirror

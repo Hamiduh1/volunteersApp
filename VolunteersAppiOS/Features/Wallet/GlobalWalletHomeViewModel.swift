@@ -234,10 +234,7 @@ final class GlobalWalletHomeViewModel: ObservableObject {
     }
 
     var parsedFundingAmount: Double {
-        let cleaned = fundingAmountText
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: ",", with: "")
-        return Double(cleaned) ?? 0
+        WalletAmountParser.parse(fundingAmountText)
     }
 
     var selectedFundingMethod: PaymentMethodRecord? {
@@ -1122,11 +1119,7 @@ final class GlobalWalletHomeViewModel: ObservableObject {
     }
 
     private func computeCalculatorQuote() async {
-        let amount = Double(
-            calculatorAmount
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: ",", with: "")
-        ) ?? 0
+        let amount = WalletAmountParser.parse(calculatorAmount)
 
         guard amount > 0 else {
             calculatorResult = 0

@@ -279,6 +279,7 @@ struct DatingSwipeDeckView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dragOffset: CGSize = .zero
     @State private var leavingIds: Set<String> = []
+    @State private var decisionInFlightIds: Set<String> = []
     @State private var photoIndexByProfile: [String: Int] = [:]
     @State private var pastThreshold = false
     @State private var showProfileRequired = false
@@ -334,7 +335,7 @@ struct DatingSwipeDeckView: View {
         .alert("No Super Likes left today", isPresented: $showSuperLikeLimit) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("You get \(DatingProfileCatalog.superLikesPerDay) free Super Like every day. Come back tomorrow, or send a regular like now.")
+            Text("You get ^[\(DatingProfileCatalog.superLikesPerDay) free Super Like](inflect: true) every day. Come back tomorrow, or send a regular like now.")
         }
         .sheet(item: $commentTarget) { profile in
             DatingCommentComposerSheet(profile: profile) { text in
@@ -397,7 +398,7 @@ struct DatingSwipeDeckView: View {
                 let flick = value.predictedEndTranslation.width
                 let rise = -value.translation.height
                 if abs(width) < swipeThreshold,
-                   rise > swipeThreshold * 1.2 || -value.predictedEndTranslation.height > swipeThreshold * 3 {
+                   (rise > swipeThreshold * 1.2 || -value.predictedEndTranslation.height > swipeThreshold * 3) {
                     decide(.superLike, on: profile)
                 } else if width > swipeThreshold || flick > swipeThreshold * 2.4 {
                     decide(.like, on: profile)
@@ -412,6 +413,9 @@ struct DatingSwipeDeckView: View {
     }
 
     private func decide(_ decision: Decision, on profile: DatingProfileRecord) {
+        guard !decisionInFlightIds.contains(profile.uid), !leavingIds.contains(profile.uid) else {
+            return
+        }
         let isLike = decision != .pass
         if isLike && !viewModel.hasDatingProfile {
             withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
@@ -427,10 +431,11 @@ struct DatingSwipeDeckView: View {
             showSuperLikeLimit = true
             return
         }
-        if isLike && viewModel.isSendingDatingInvitation(to: profile.uid) {
+        if isLike && viewModel.isSendingDatingLike(to: profile.uid) {
             return
         }
 
+        decisionInFlightIds.insert(profile.uid)
         if decision == .pass {
             UIImpactFeedbackGenerator(style: .soft).impactOccurred()
         }
@@ -460,12 +465,13 @@ struct DatingSwipeDeckView: View {
                 leavingIds.remove(profile.uid)
             case .like, .superLike:
                 // On failure the profile is still in the deck, so it slides back in.
-                await viewModel.sendDatingChatInvitation(to: profile.uid, superLike: decision == .superLike)
+                await viewModel.sendDatingLike(to: profile.uid, superLike: decision == .superLike)
                 withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
                     _ = leavingIds.remove(profile.uid)
                 }
             }
             photoIndexByProfile[profile.uid] = nil
+            decisionInFlightIds.remove(profile.uid)
         }
     }
 
@@ -497,6 +503,7 @@ struct DatingSwipeDeckView: View {
             roundButton(systemImage: "xmark", tint: .red, diameter: 62, label: "Pass") {
                 decide(.pass, on: top)
             }
+            .disabled(decisionInFlightIds.contains(top.uid))
 
             roundButton(
                 systemImage: "star.fill",
@@ -515,21 +522,21 @@ struct DatingSwipeDeckView: View {
                     .offset(x: 4, y: -4)
                     .accessibilityHidden(true)
             }
-            .disabled(viewModel.isSendingDatingInvitation(to: top.uid))
+            .disabled(decisionInFlightIds.contains(top.uid) || viewModel.isSendingDatingLike(to: top.uid))
 
             roundButton(systemImage: "heart.fill", tint: .pink, diameter: 62, label: "Like") {
                 decide(.like, on: top)
             }
-            .disabled(viewModel.isSendingDatingInvitation(to: top.uid))
+            .disabled(decisionInFlightIds.contains(top.uid) || viewModel.isSendingDatingLike(to: top.uid))
 
-            roundButton(systemImage: "text.bubble.fill", tint: .purple, diameter: 44, label: "Comment with a like") {
+            roundButton(systemImage: "text.bubble.fill", tint: .purple, diameter: 44, label: "Comment") {
                 guard viewModel.hasDatingProfile else {
                     showProfileRequired = true
                     return
                 }
                 commentTarget = top
             }
-            .disabled(viewModel.isSendingDatingInvitation(to: top.uid))
+            .disabled(decisionInFlightIds.contains(top.uid) || viewModel.sendingDatingCommentIds.contains(top.uid))
         }
         .frame(maxWidth: .infinity)
         .padding(.bottom, 4)

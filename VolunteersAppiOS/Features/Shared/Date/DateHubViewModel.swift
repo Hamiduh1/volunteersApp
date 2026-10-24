@@ -58,8 +58,8 @@ final class DateHubViewModel {
     var datingGenderFilter: BlindGenderFilter = .all
     var datingCountryFilter = ""
     var datingRequiresPhotos = false
-    var sentDatingInvitations: [String: DatingLoopInviteState] = [:]
-    var sendingDatingInvitationIds: Set<String> = []
+    var sentDatingLikes: [String: DatingLoopInviteState] = [:]
+    var sendingDatingLikeIds: Set<String> = []
     var sentBlindInvitations: [String: BlindDateInviteState] = [:]
     var sendingBlindInvitationIds: Set<String> = []
     var profileSaveUploadProgress: (completed: Int, total: Int)?
@@ -116,6 +116,7 @@ final class DateHubViewModel {
     private var datingPassHistory: [String] = []
     var receivedDatingLikes: [String: DatingLoopInviteState] = [:]
     var datingMatchCelebration: DatingMatchCelebration?
+    private var resolvingMutualDatingLikeIds: Set<String> = []
 
     private let user: AppSessionUser
     private let repository = DateRepository()
@@ -132,7 +133,19 @@ final class DateHubViewModel {
     private var blindDateListeners: [ListenerRegistration] = []
     private var receivedCommentsListener: ListenerRegistration?
     private var blindOverviewRefreshTask: Task<Void, Never>?
-    private var hasLoadedBlindOverview = false
+    private(set) var hasLoadedBlindOverview = false
+    var blindOverviewLoadError: String?
+    private(set) var hasLoadedDatingProfiles = false
+    /// While an editor is open, live profile snapshots must not overwrite unsaved form edits.
+    var isProfileEditorOpen = false {
+        didSet {
+            guard oldValue, !isProfileEditorOpen, let mine = myDatingProfile else { return }
+            applyMyProfileToForm(mine)
+            existingBlindMediaUrls = mergedBlindGalleryMedia(dating: mine, blind: myBlindProfile)
+        }
+    }
+    private var datingProfilesGeneration = 0
+    private var celebratedMatchIds: Set<String> = []
 
     private var ageVerificationStorageKey: String {
         "dating.ageVerified.\(user.uid)"
@@ -148,13 +161,26 @@ final class DateHubViewModel {
         passedDatingProfileIds = Set(storedPasses)
     }
 
+    var isBlindDatePriceKnown: Bool {
+        isStaffExempt || hasBlindPaymentPreview
+    }
+
+    /// An unknown price is treated as paid so the app never advertises a free pass it can't confirm.
     var blindDateRequiresPayment: Bool {
-        !isStaffExempt && blindDateFeeUsd > 0
+        !isStaffExempt && (!hasBlindPaymentPreview || blindDateFeeUsd > 0)
     }
 
     var blindDatePriceLabel: String {
-        if isStaffExempt || blindDateFeeUsd <= 0 { return "Free" }
+        if isStaffExempt { return "Free" }
+        guard hasBlindPaymentPreview else { return "—" }
+        if blindDateFeeUsd <= 0 { return "Free" }
         return blindDateFeeUsd.formatted(.currency(code: "USD").precision(.fractionLength(0...2)))
+    }
+
+    /// "Unlock chat · $4.99", or just the action while the price is still loading.
+    func blindDatePricedTitle(_ action: String) -> String {
+        guard blindDateRequiresPayment, hasBlindPaymentPreview else { return action }
+        return "\(action) · \(blindDatePriceLabel)"
     }
 
     var hasActiveBlindPass: Bool {
@@ -167,11 +193,9 @@ final class DateHubViewModel {
             .sorted { $0.stage.sortRank < $1.stage.sortRank }
     }
 
+    /// Only a paid Blind Date chat counts as open; a Dating Loop match never unlocks chat by itself.
     func blindPairStage(for uid: String) -> BlindDatePairStage {
         if let chatId = blindChatIdsByPartner[uid] {
-            return .chatReady(chatId: chatId)
-        }
-        if case .accepted(let chatId?) = datingInviteState(for: uid) {
             return .chatReady(chatId: chatId)
         }
         switch blindStatus {
@@ -429,7 +453,7 @@ final class DateHubViewModel {
     }
 
     func datingInviteState(for recipientId: String) -> DatingLoopInviteState {
-        let sent = sentDatingInvitations[recipientId] ?? .none
+        let sent = sentDatingLikes[recipientId] ?? .none
         if !sent.isAccepted, let received = receivedDatingLikes[recipientId], received.isAccepted {
             return received
         }
@@ -446,10 +470,7 @@ final class DateHubViewModel {
     }
 
     func resolveDatingMatchChatId(for uid: String) async -> String? {
-        if case .accepted(let chatId?) = datingInviteState(for: uid) {
-            return chatId
-        }
-        return try? await chatRepository.findExistingDirectConversationId(currentUid: user.uid, otherUid: uid)
+        blindChatIdsByPartner[uid]
     }
 
     private func celebrateNewDatingMatches(
@@ -458,11 +479,13 @@ final class DateHubViewModel {
     ) {
         guard datingMatchCelebration == nil else { return }
         for (uid, state) in current {
-            guard case .accepted(let chatId) = state,
+            guard state.isAccepted,
                   previous[uid]?.isPending == true,
                   !blockedUserIds.contains(uid),
+                  !celebratedMatchIds.contains(uid),
                   let profile = datingProfiles.first(where: { $0.uid == uid }) else { continue }
-            datingMatchCelebration = DatingMatchCelebration(profile: profile, chatId: chatId)
+            celebratedMatchIds.insert(uid)
+            datingMatchCelebration = DatingMatchCelebration(profile: profile, chatId: blindChatIdsByPartner[uid])
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             return
         }
@@ -473,8 +496,9 @@ final class DateHubViewModel {
         try await repository.acceptDatingLoopLike(currentUid: user.uid, senderId: senderId)
         receivedDatingLikes[senderId] = .accepted(chatId: nil)
         Task { await refreshPartnerBlindStatuses() }
+        guard celebratedMatchIds.insert(senderId).inserted else { return }
         if let profile = datingProfiles.first(where: { $0.uid == senderId }) {
-            datingMatchCelebration = DatingMatchCelebration(profile: profile, chatId: nil)
+            datingMatchCelebration = DatingMatchCelebration(profile: profile, chatId: blindChatIdsByPartner[senderId])
         } else {
             showDatingLoopToast("It's a match! Continue on Blind Date to chat.")
         }
@@ -482,12 +506,44 @@ final class DateHubViewModel {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
 
+    /// A simultaneous swipe can leave each user with a pending outgoing and incoming like.
+    /// The recipient of each record owns its acceptance, so resolve that pair once the listeners
+    /// observe both sides instead of waiting for either person to tap again.
+    private func resolvePendingMutualDatingLikes() {
+        let candidateIds = sentDatingLikes.compactMap { recipientId, sentState in
+            sentState.isPending && receivedDatingLikes[recipientId]?.isPending == true
+                ? recipientId
+                : nil
+        }
+
+        for recipientId in candidateIds
+        where !resolvingMutualDatingLikeIds.contains(recipientId)
+            && !blockedUserIds.contains(recipientId) {
+            resolvingMutualDatingLikeIds.insert(recipientId)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { self.resolvingMutualDatingLikeIds.remove(recipientId) }
+                guard self.sentDatingLikes[recipientId]?.isPending == true,
+                      self.receivedDatingLikes[recipientId]?.isPending == true else {
+                    return
+                }
+                do {
+                    try await self.acceptMutualDatingLike(from: recipientId)
+                } catch {
+                    if !self.isPermissionDenied(error) {
+                        self.errorMessage = AppErrorMapper.message(from: error)
+                    }
+                }
+            }
+        }
+    }
+
     func blindInviteState(for recipientId: String) -> BlindDateInviteState {
         sentBlindInvitations[recipientId] ?? .none
     }
 
-    func isSendingDatingInvitation(to recipientId: String) -> Bool {
-        sendingDatingInvitationIds.contains(recipientId)
+    func isSendingDatingLike(to recipientId: String) -> Bool {
+        sendingDatingLikeIds.contains(recipientId)
     }
 
     func isSendingBlindInvitation(to recipientId: String) -> Bool {
@@ -511,6 +567,17 @@ final class DateHubViewModel {
         }
     }
 
+    var isObservingRealtime: Bool {
+        datingProfilesListener != nil
+    }
+
+    /// The hub owns the listeners for the whole Dating Loop / Blind Date flow, so returning from
+    /// a pushed screen must not tear them down and re-read every profile.
+    func startRealtimeObserversIfNeeded() {
+        guard !isObservingRealtime else { return }
+        startRealtimeObservers()
+    }
+
     func startRealtimeObservers() {
         stopRealtimeObservers()
         Task { await syncDatingPassesFromServer() }
@@ -522,10 +589,11 @@ final class DateHubViewModel {
                 guard let self else { return }
                 switch result {
                 case .success(let likes):
-                    let previous = self.sentDatingInvitations
-                    self.sentDatingInvitations = likes.states
+                    let previous = self.sentDatingLikes
+                    self.sentDatingLikes = likes.states
                     self.sentSuperLikeDates = likes.superLikeDates
                     self.celebrateNewDatingMatches(previous: previous, current: likes.states)
+                    self.resolvePendingMutualDatingLikes()
                 case .failure(let error):
                     if !self.isPermissionDenied(error) {
                         self.errorMessage = AppErrorMapper.message(from: error)
@@ -541,6 +609,7 @@ final class DateHubViewModel {
                 case .success(let likes):
                     self.receivedDatingLikes = likes.states
                     self.receivedSuperLikerIds = likes.superLikerIds
+                    self.resolvePendingMutualDatingLikes()
                 case .failure(let error):
                     if !self.isPermissionDenied(error) {
                         self.errorMessage = AppErrorMapper.message(from: error)
@@ -572,7 +641,16 @@ final class DateHubViewModel {
     }
 
     func reloadBlindDateState() async {
-        guard let overview = try? await repository.fetchBlindDateOverview(uid: user.uid) else { return }
+        let overview: BlindDateOverviewRecord
+        do {
+            overview = try await repository.fetchBlindDateOverview(uid: user.uid)
+            blindOverviewLoadError = nil
+        } catch {
+            if !isPermissionDenied(error) {
+                blindOverviewLoadError = AppErrorMapper.message(from: error)
+            }
+            return
+        }
         let previousStatus = blindStatus
         let wasLoaded = hasLoadedBlindOverview
         applyBlindOverview(overview)
@@ -594,18 +672,21 @@ final class DateHubViewModel {
 
     private func observeDatingProfiles() {
         datingProfilesListener?.remove()
+        datingProfilesGeneration += 1
+        let generation = datingProfilesGeneration
         datingProfilesListener = repository.observeDatingProfiles(
             currentUid: user.uid,
             limit: datingProfilesLimit
         ) { [weak self] result in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, generation == self.datingProfilesGeneration else { return }
+                self.hasLoadedDatingProfiles = true
                 switch result {
                 case .success(let payload):
                     self.datingProfiles = payload.profiles
                     self.myDatingProfile = payload.myProfile
                     self.datingProfilesHasMore = payload.hasMore
-                    if let mine = payload.myProfile {
+                    if let mine = payload.myProfile, !self.isProfileEditorOpen {
                         self.applyMyProfileToForm(mine)
                         self.existingBlindMediaUrls = self.mergedBlindGalleryMedia(
                             dating: mine,
@@ -636,6 +717,7 @@ final class DateHubViewModel {
     }
 
     func stopRealtimeObservers() {
+        datingProfilesGeneration += 1
         datingProfilesListener?.remove()
         datingProfilesListener = nil
         sentInvitationsListener?.remove()
@@ -653,15 +735,68 @@ final class DateHubViewModel {
         do {
             _ = try await safetyRepository.blockUser(blocker: user, blocked: profile.asDirectoryUser())
             blockedUserIds.insert(profile.uid)
+            applyBlindFilters()
             showDatingLoopToast("\(profile.displayName) has been blocked.")
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }
     }
 
+    func blockBlindMember(_ profile: BlindDateProfileRecord) async {
+        if let datingProfile = datingProfiles.first(where: { $0.uid == profile.userId }) {
+            await blockDatingProfile(datingProfile)
+            return
+        }
+        let directoryUser = DirectoryUserRecord(
+            id: profile.userId,
+            uid: profile.userId,
+            name: profile.displayName,
+            email: "",
+            username: "",
+            phoneNumber: "",
+            profileImageUrl: profile.normalizedMediaURLs.first
+        )
+        do {
+            _ = try await safetyRepository.blockUser(blocker: user, blocked: directoryUser)
+            blockedUserIds.insert(profile.userId)
+            applyBlindFilters()
+            showDatingLoopToast("\(profile.displayName) has been blocked.")
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    /// Returns true when the report was filed, so the caller can close the sheet.
+    func reportMember(
+        uid: String,
+        name: String,
+        reason: DatingReportReason,
+        details: String,
+        source: DatingReportSource
+    ) async -> Bool {
+        do {
+            try await safetyRepository.reportUser(
+                reporterUid: user.uid,
+                reporterName: myDatingProfile?.displayName ?? user.email ?? "",
+                reportedUid: uid,
+                reportedName: name,
+                reason: reason.rawValue,
+                details: details,
+                eventName: source.eventName,
+                source: source.rawValue
+            )
+            showDatingLoopToast("Thanks. Our team will review your report.")
+            return true
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+            return false
+        }
+    }
+
     func refreshBlockedUsers() async {
         do {
             blockedUserIds = try await safetyRepository.fetchBlockedUserIds(uid: user.uid)
+            applyBlindFilters()
         } catch {
             if !isPermissionDenied(error) {
                 errorMessage = AppErrorMapper.message(from: error)
@@ -848,6 +983,7 @@ final class DateHubViewModel {
             await refreshBlockedUsers()
 
             let overview = try await repository.fetchBlindDateOverview(uid: user.uid)
+            blindOverviewLoadError = nil
             applyBlindOverview(overview)
             await refreshPartnerBlindStatuses()
 
@@ -875,12 +1011,24 @@ final class DateHubViewModel {
                 matchedChatId = nil
                 blindFormerPartnerId = nil
                 blindMatchReleasedAt = nil
-                sentDatingInvitations = [:]
+                sentDatingLikes = [:]
                 receivedDatingLikes = [:]
                 sentBlindInvitations = [:]
             } else {
-                errorMessage = AppErrorMapper.message(from: error)
+                let message = AppErrorMapper.message(from: error)
+                errorMessage = message
+                if !hasLoadedBlindOverview {
+                    blindOverviewLoadError = message
+                }
             }
+        }
+    }
+
+    func retryBlindOverview() async {
+        blindOverviewLoadError = nil
+        await reloadBlindDateState()
+        if !hasBlindPaymentPreview {
+            await refreshBlindDatePaymentPreview()
         }
     }
 
@@ -1168,20 +1316,15 @@ final class DateHubViewModel {
             errorMessage = AppErrorMapper.message(from: error)
             return false
         }
-        if datingInviteState(for: recipientId).isActionEnabled {
-            await sendDatingChatInvitation(to: recipientId)
-        }
         let name = datingProfiles.first(where: { $0.uid == recipientId })?.displayName ?? "They"
-        if !datingInviteState(for: recipientId).isAccepted {
-            showDatingLoopToast("Comment sent with your like. \(name) can reply on Blind Date.")
-        }
+        showDatingLoopToast("Comment sent to \(name).")
         return true
     }
 
     /// Replying to a comment means liking them back; the conversation itself happens on Blind Date.
     func replyToDatingComment(_ comment: DatingCommentRecord) async {
         guard !datingInviteState(for: comment.senderId).isAccepted else { return }
-        await sendDatingChatInvitation(to: comment.senderId)
+        await sendDatingLike(to: comment.senderId)
     }
 
     func dismissDatingComment(_ comment: DatingCommentRecord) async {
@@ -1219,7 +1362,7 @@ final class DateHubViewModel {
     }
 
     @discardableResult
-    func sendDatingChatInvitation(to recipientId: String, superLike: Bool = false) async -> Bool {
+    func sendDatingLike(to recipientId: String, superLike: Bool = false) async -> Bool {
         if superLike && superLikesRemainingToday == 0 {
             errorMessage = "You've used today's Super Like. You'll get a new one tomorrow."
             return false
@@ -1228,40 +1371,69 @@ final class DateHubViewModel {
             errorMessage = datingAccessDeniedMessage
             return false
         }
-        guard !sendingDatingInvitationIds.contains(recipientId) else { return false }
+        guard hasDatingProfile else {
+            errorMessage = "Create your Dating Loop profile before liking someone."
+            return false
+        }
+        guard !sendingDatingLikeIds.contains(recipientId) else { return false }
         guard datingInviteState(for: recipientId).isActionEnabled else { return false }
 
-        sendingDatingInvitationIds.insert(recipientId)
-        defer { sendingDatingInvitationIds.remove(recipientId) }
+        sendingDatingLikeIds.insert(recipientId)
+        defer { sendingDatingLikeIds.remove(recipientId) }
+        // Reserve today's Super Like before the network call so two quick swipes can't both use it.
+        let previousSuperLikeDate = sentSuperLikeDates[recipientId]
+        if superLike {
+            sentSuperLikeDates[recipientId] = Date()
+        }
+        func releaseSuperLikeReservation() {
+            guard superLike else { return }
+            sentSuperLikeDates[recipientId] = previousSuperLikeDate
+        }
 
         do {
             if let theirLike = try? await repository.fetchReceivedDatingLoopInvitation(
                 recipientUid: user.uid,
                 senderId: recipientId
             ), theirLike.isPending {
+                releaseSuperLikeReservation()
                 try await acceptMutualDatingLike(from: recipientId)
                 return true
             }
-            try await repository.sendDatingChatInvitation(
+            let result = try await repository.sendDatingLike(
                 currentUid: user.uid,
                 recipientId: recipientId,
                 superLike: superLike
             )
-            sentDatingInvitations[recipientId] = .pending
-            if superLike {
-                sentSuperLikeDates[recipientId] = Date()
-            }
-            statusMessage = nil
             let likedName = datingProfiles.first(where: { $0.uid == recipientId })?.displayName ?? "this member"
-            showDatingLoopToast(
-                superLike
-                    ? "You Super Liked \(likedName). They'll see you stood out."
-                    : "You liked \(likedName). If they like you back, it's a match."
-            )
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            statusMessage = nil
+
+            switch result {
+            case .created:
+                sentDatingLikes[recipientId] = .pending
+                showDatingLoopToast(
+                    superLike
+                        ? "You Super Liked \(likedName). They'll see you stood out."
+                        : "You liked \(likedName). If they like you back, it's a match."
+                )
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            case .alreadyExists(let state):
+                releaseSuperLikeReservation()
+                sentDatingLikes[recipientId] = state
+                showDatingLoopToast(
+                    state.isAccepted
+                        ? "You already matched with \(likedName)."
+                        : "You already liked \(likedName)."
+                )
+            }
             return true
         } catch {
-            errorMessage = AppErrorMapper.message(from: error)
+            releaseSuperLikeReservation()
+            let message = AppErrorMapper.message(from: error)
+            if message == "A chat request with this member is already pending." {
+                showDatingLoopToast(message)
+            } else {
+                errorMessage = message
+            }
             return false
         }
     }
@@ -1408,6 +1580,7 @@ final class DateHubViewModel {
         let genderRaw = blindGenderFilter.targetRawValue
 
         filteredBlindProfiles = blindProfiles.filter { profile in
+            guard profile.userId != user.uid, !blockedUserIds.contains(profile.userId) else { return false }
             let matchesQuery = query.isEmpty || profile.name.lowercased().contains(query)
             let matchesGender = genderRaw == nil || profile.gender.uppercased() == genderRaw
             let matchesPreference = DatingPreferenceMatcher.isBlindDateCompatible(

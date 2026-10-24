@@ -701,8 +701,9 @@ final class ChatRepository {
         participants.append(cleanCreatorUid)
         participants = normalizedUnique(participants)
 
-        guard participants.count >= 2 else {
-            throw NSError(domain: "ChatRepository", code: 10, userInfo: [NSLocalizedDescriptionKey: "Select at least one member."])
+        // Two-person chats must go through an accepted chat invitation.
+        guard participants.count >= 3 else {
+            throw NSError(domain: "ChatRepository", code: 10, userInfo: [NSLocalizedDescriptionKey: "Select at least two members. To chat with one person, send them a chat invite."])
         }
 
         let creatorSummary = try await fetchUserSummary(uid: cleanCreatorUid)
@@ -1778,6 +1779,9 @@ final class ChatRepository {
         var merged: [String: UserInvitationRecord] = [:]
         for doc in userInvites?.documents ?? [] {
             guard let parsed = parseUserInvitation(doc) else { continue }
+            // Dating Loop uses this legacy collection as its private like ledger.
+            // Keep those reactions in Dating Hub instead of presenting them as chat invitations.
+            guard !Self.isDatingLoopInvitation(parsed) else { continue }
             let invite = await enrichInvitation(parsed)
             let key = "chat:\(invite.id ?? doc.documentID):\(invite.senderId ?? "")"
             merged[key] = invite
@@ -2064,14 +2068,10 @@ final class ChatRepository {
                 }
                 throw NSError(domain: "ChatRepository", code: 24, userInfo: [NSLocalizedDescriptionKey: "This user is not available for calls."])
             }
-            let recipientIsOnline = availability["recipientIsOnline"] as? Bool ?? false
-            let canReachWhenAppClosed = availability["canReachWhenAppClosed"] as? Bool
-                ?? ((availability["hasFcmToken"] as? Bool ?? false) ||
-                    (availability["hasApnsVoipToken"] as? Bool ?? false))
-            // Presence means the recipient is using the app in the foreground. A registered
-            // push route can still raise CallKit while the app is locked or suspended, so it
-            // should use the caller-facing "Ringing" state rather than "Calling".
-            receiverAppearsOnline = recipientIsOnline || canReachWhenAppClosed
+            // A registered push route only tells us that delivery was attempted. The call screen
+            // must stay on "Calling" until the recipient device reports that it has surfaced the
+            // incoming call; see `ringingParticipantIds` in `ChatCallViewModel`.
+            receiverAppearsOnline = false
             let warningRaw = (availability["pushReachabilityWarning"] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             pushReachabilityWarning = warningRaw.isEmpty ? nil : warningRaw
@@ -2079,63 +2079,34 @@ final class ChatRepository {
             throw NSError(domain: "ChatRepository", code: 25, userInfo: [NSLocalizedDescriptionKey: "A call is already in progress for this chat."])
         }
 
-        let caller = try await fetchUserSummary(uid: cleanCallerUid)
         let sessionRef = db.collection(FirestoreCollection.callSessions.rawValue).document()
-        let channelName = Self.buildAgoraCallChannelName(chatId: cleanConversationId, sessionId: sessionRef.documentID)
-        let callLogRef = db.collection(FirestoreCollection.chats.rawValue)
-            .document(cleanConversationId)
-            .collection(FirestoreSubcollection.callLogs.rawValue)
-            .document(sessionRef.documentID)
-        let chatGroupName = currentConversation.groupName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let safeGroupName = chatGroupName?.isEmpty == false ? chatGroupName : nil
-
-        let batch = db.batch()
-        batch.setData(
-            [
+        let response = try await FunctionsService.shared.callMap(
+            function: .createCallSession,
+            data: [
+                "sessionId": sessionRef.documentID,
                 "chatId": cleanConversationId,
-                "agoraChannelName": channelName,
-                "callerId": cleanCallerUid,
                 "receiverId": receiverId,
                 "participantIds": sessionParticipantIds,
-                "acceptedParticipantIds": [cleanCallerUid],
-                "declinedParticipantIds": [],
-                "endedParticipantIds": [],
-                "callerName": caller.name,
-                "callerPhotoUrl": caller.photoUrl as Any,
-                "isGroup": isGroup,
-                "groupName": safeGroupName as Any,
                 "callType": finalCallType,
-                "status": "ringing",
-                "createdAt": FieldValue.serverTimestamp(),
-                "updatedAt": FieldValue.serverTimestamp()
             ],
-            forDocument: sessionRef,
-            merge: true
+            requiresAppCheck: true
         )
-        batch.setData(
-            [
-                "chatId": cleanConversationId,
-                "agoraChannelName": channelName,
-                "callerId": cleanCallerUid,
-                "receiverId": receiverId,
-                "participantIds": sessionParticipantIds,
-                "isGroupCall": isGroup,
-                "groupName": safeGroupName as Any,
-                "callType": finalCallType,
-                "status": "ringing",
-                "durationSeconds": 0,
-                "startedAt": FieldValue.serverTimestamp(),
-                "createdAt": FieldValue.serverTimestamp(),
-                "updatedAt": FieldValue.serverTimestamp()
-            ],
-            forDocument: callLogRef,
-            merge: true
-        )
-        try await batch.commit()
+        let createdSessionId = (response["sessionId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let createdChannelName = (response["agoraChannelName"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let createdSessionId, !createdSessionId.isEmpty,
+              let createdChannelName, !createdChannelName.isEmpty else {
+            throw NSError(
+                domain: "ChatRepository",
+                code: 26,
+                userInfo: [NSLocalizedDescriptionKey: "The call could not be created. Please try again."]
+            )
+        }
         return CreatedCallSession(
-            id: sessionRef.documentID,
+            id: createdSessionId,
             chatId: cleanConversationId,
-            channelName: channelName,
+            channelName: createdChannelName,
             callType: finalCallType,
             receiverId: receiverId,
             receiverAppearsOnline: receiverAppearsOnline,

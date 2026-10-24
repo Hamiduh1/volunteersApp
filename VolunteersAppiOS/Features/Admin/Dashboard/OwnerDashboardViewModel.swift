@@ -51,7 +51,7 @@ final class OwnerDashboardViewModel: ObservableObject {
     @Published private(set) var feeSettings = OwnerFeeSettingsRecord(
         blindDateFeeUsd: 0,
         agentAuthorizationFeeUsd: 1,
-        adPostFeeUsd: 1,
+        adPostFeeUsd: 0,
         forexProfitMargin: 0.010,
         stripeForexDepositProfitMargin: 0.005,
         stripeTransactionOwnerFeeRate: 0.006,
@@ -259,7 +259,7 @@ final class OwnerDashboardViewModel: ObservableObject {
     }
 
     func topupAfriexSandboxBusinessWallet() async {
-        let amount = Double(afriexTopUpAmountText.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: "")) ?? 0
+        let amount = WalletAmountParser.parse(afriexTopUpAmountText)
         guard amount > 0 else {
             errorMessage = "Enter a positive top-up amount."
             return

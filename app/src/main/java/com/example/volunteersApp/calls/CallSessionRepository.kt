@@ -26,7 +26,9 @@ object CallSessionRepository {
 
     suspend fun acceptIncomingCall(call: IncomingCallPayload): Boolean {
         val uid = Firebase.auth.currentUser?.uid?.trim().orEmpty()
-        if (uid.isEmpty() || uid != call.receiverId || uid == call.callerId) return false
+        // Group calls have one canonical `receiverId`, while every invited
+        // member must be able to answer through the shared session.
+        if (uid.isEmpty() || uid == call.callerId) return false
 
         val ref = Firebase.firestore.collection(CALL_SESSIONS).document(call.callId)
         val session = ref.get().await()
@@ -44,9 +46,32 @@ object CallSessionRepository {
         return true
     }
 
+    /**
+     * Records that this phone has actually presented the incoming-call UI. The caller uses this
+     * receipt for the transition from "Calling" to "Ringing"; a successful FCM send alone is
+     * not enough to make that claim.
+     */
+    suspend fun markIncomingCallRinging(call: IncomingCallPayload): Boolean {
+        val uid = Firebase.auth.currentUser?.uid?.trim().orEmpty()
+        if (uid.isEmpty() || uid == call.callerId) return false
+
+        val ref = Firebase.firestore.collection(CALL_SESSIONS).document(call.callId)
+        val session = ref.get().await()
+        if (!session.isRingingFor(call, uid)) return false
+
+        ref.update(
+            mapOf(
+                "ringingParticipantIds" to FieldValue.arrayUnion(uid),
+                "ringingAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        return true
+    }
+
     suspend fun declineIncomingCall(call: IncomingCallPayload): Boolean {
         val uid = Firebase.auth.currentUser?.uid?.trim().orEmpty()
-        if (uid.isEmpty() || uid != call.receiverId || uid == call.callerId) return false
+        if (uid.isEmpty() || uid == call.callerId) return false
 
         val ref = Firebase.firestore.collection(CALL_SESSIONS).document(call.callId)
         val session = ref.get().await()

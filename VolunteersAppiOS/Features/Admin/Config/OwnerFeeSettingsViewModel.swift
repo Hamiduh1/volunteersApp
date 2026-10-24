@@ -14,7 +14,7 @@ final class OwnerFeeSettingsViewModel: ObservableObject {
 
     @Published var blindDateFeeUsd = "0.0"
     @Published var agentAuthorizationFeeUsd = "1.0"
-    @Published var adPostFeeUsd = "1.0"
+    @Published var adPostFeeUsd = "0.0"
     @Published var forexProfitMargin = "0.010"
     @Published var stripeForexDepositProfitMargin = "0.005"
     @Published var stripeTransactionOwnerFeeRate = "0.006"
@@ -52,7 +52,7 @@ final class OwnerFeeSettingsViewModel: ObservableObject {
     private let defaultRecord = OwnerFeeSettingsRecord(
         blindDateFeeUsd: 0.0,
         agentAuthorizationFeeUsd: 1.0,
-        adPostFeeUsd: 1.0,
+        adPostFeeUsd: 0.0,
         forexProfitMargin: 0.010,
         stripeForexDepositProfitMargin: 0.005,
         stripeTransactionOwnerFeeRate: 0.006,

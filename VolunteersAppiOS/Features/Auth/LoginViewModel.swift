@@ -23,6 +23,7 @@ final class LoginViewModel: ObservableObject {
     @Published var maskedPhoneForOtp: String?
     @Published var errorMessage: String?
     @Published var infoMessage: String?
+    @Published var showOtherPhoneConfirmation = false
 
     private let db = Firestore.firestore()
     private let verificationCooldownSeconds = 120
@@ -55,6 +56,7 @@ final class LoginViewModel: ObservableObject {
         defer { isLoading = false }
 
         do {
+            AuthSessionTransitionCoordinator.shared.suppressSessionRouting = true
             let user = try await AuthService.shared.signIn(email: cleanEmail, password: password)
             try? await user.reload()
             do {
@@ -71,6 +73,7 @@ final class LoginViewModel: ObservableObject {
                 let emailVerified = isEmailVerified(authUser: user, userDoc: userDoc)
                 if !emailVerified && !phoneVerified {
                     infoMessage = "Verification required. Opening the verification screen..."
+                    AuthSessionTransitionCoordinator.shared.resumeSessionRouting()
                     return
                 }
 
@@ -83,15 +86,54 @@ final class LoginViewModel: ObservableObject {
             } catch {
                 if isPermissionDeniedError(error) {
                     infoMessage = "Signed in. Opening your dashboard..."
-                    return
+                } else {
+                    throw error
                 }
-                throw error
             }
 
+            let deviceClaim = try await DeviceSessionService.claimCurrentPhone(replaceExisting: false)
+            if deviceClaim.requiresConfirmation {
+                infoMessage = "This account is signed in on another phone."
+                showOtherPhoneConfirmation = true
+                return
+            }
             infoMessage = "Signed in. Opening your dashboard..."
+            AuthSessionTransitionCoordinator.shared.resumeSessionRouting()
         } catch {
+            AuthSessionTransitionCoordinator.shared.suppressSessionRouting = false
+            try? AuthService.shared.signOut()
             errorMessage = AppErrorMapper.message(from: error)
         }
+    }
+
+    func confirmOtherPhoneSignOut() async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            let deviceClaim = try await DeviceSessionService.claimCurrentPhone(replaceExisting: true)
+            guard !deviceClaim.requiresConfirmation else {
+                throw NSError(
+                    domain: "LoginViewModel",
+                    code: 1011,
+                    userInfo: [NSLocalizedDescriptionKey: "We could not switch this account to this phone. Try again."]
+                )
+            }
+            showOtherPhoneConfirmation = false
+            infoMessage = "Other phone signed out. Opening your dashboard..."
+            AuthSessionTransitionCoordinator.shared.resumeSessionRouting()
+        } catch {
+            showOtherPhoneConfirmation = false
+            AuthSessionTransitionCoordinator.shared.suppressSessionRouting = false
+            try? AuthService.shared.signOut()
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    func keepOtherPhoneSignedIn() {
+        showOtherPhoneConfirmation = false
+        AuthSessionTransitionCoordinator.shared.suppressSessionRouting = false
+        try? AuthService.shared.signOut()
     }
 
     func resendVerificationEmail() async {

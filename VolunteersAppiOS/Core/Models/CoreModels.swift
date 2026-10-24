@@ -1393,6 +1393,11 @@ struct PaymentMethodRecord: Codable, Identifiable {
     var verificationStatus: String? = nil
     var verificationMethod: String? = nil
     var lastVerificationError: String? = nil
+    var providerResolvedName: String? = nil
+    var accountNameVerified: Bool? = nil
+    var accountRouteVerified: Bool? = nil
+    var appUserReceiveRouteVerified: Bool? = nil
+    var appUserReceiveRouteLabel: String? = nil
     /// Confirmed only after Afriex creates the destination payment method used for payouts.
     var providerDestinationVerified: Bool? = nil
     var providerDestinationSyncStatus: String? = nil
@@ -2681,11 +2686,20 @@ struct BeneficiaryRecord: Codable, Identifiable {
     var institutionAddress: String? = nil
     var transactionInvoice: String? = nil
     var swiftBic: String? = nil
+    /// A route is usable only after the payment partner validates the account
+    /// or number; an unavailable resolver must not look verified in the UI.
+    var accountRouteVerified: Bool? = nil
+    var providerRouteValidation: String? = nil
 
     /// Server-saved recipients carry provider-specific statuses such as
     /// `VERIFIED_AFRIEX_NAME_CONFIRMED`; only `UNVERIFIED` or empty means unconfirmed.
     var hasServerVerifiedStatus: Bool {
-        Self.isServerVerifiedStatus(verificationStatus)
+        if accountRouteVerified == false ||
+            providerRouteValidation?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ==
+                "PENDING_AFRIEX_PAYOUT_VALIDATION" {
+            return false
+        }
+        return Self.isServerVerifiedStatus(verificationStatus)
     }
 
     static func isServerVerifiedStatus(_ rawStatus: String?) -> Bool {

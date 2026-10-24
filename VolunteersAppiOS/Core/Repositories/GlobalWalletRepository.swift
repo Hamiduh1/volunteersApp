@@ -96,19 +96,6 @@ final class GlobalWalletRepository {
         _ = operation
     }
 
-    /// Preserve a verified recipient when a replacement verification fails.
-    private func restoreBeneficiaryIfStillUnverified(
-        _ ref: DocumentReference,
-        originalData: [String: Any]
-    ) async {
-        guard let snapshot = try? await ref.getDocument(), snapshot.exists else { return }
-        let status = (snapshot.data()?["verificationStatus"] as? String ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .uppercased()
-        guard status == "UNVERIFIED" else { return }
-        try? await ref.setData(originalData)
-    }
-
     private func ensureBeneficiaryWriteReady() async throws {
         try await AppCheckPreflight.ensureTokenReady(forcingRefresh: true)
     }
@@ -573,17 +560,6 @@ final class GlobalWalletRepository {
             beneficiaryId: ref.documentID,
             verificationId: approvedVerificationId
         )
-        try await db.collection(FirestoreCollection.users.rawValue)
-            .document(cleanUid)
-            .collection(FirestoreSubcollection.beneficiaries.rawValue)
-            .document(applied.beneficiaryId)
-            .setData(
-                [
-                    "currency": currency,
-                    "updatedAt": FieldValue.serverTimestamp()
-                ],
-                merge: true
-            )
 
         return BeneficiaryRecord(
             id: applied.beneficiaryId,
@@ -668,7 +644,11 @@ final class GlobalWalletRepository {
         country: String,
         institutionCode: String,
         accountNumber: String,
-        providerChannel: String?
+        providerChannel: String?,
+        recipientPhone: String,
+        recipientEmail: String? = nil,
+        recipientAddress: String? = nil,
+        institutionAddress: String? = nil
     ) async throws -> BankRecipientVerification {
         let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -676,14 +656,20 @@ final class GlobalWalletRepository {
         let cleanInstitutionCode = institutionCode.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanAccountNumber = normalizedBankAccountNumber(accountNumber)
         let cleanProviderChannel = normalizedBankProviderChannel(providerChannel)
+        let cleanRecipientPhone = recipientPhone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanRecipientEmail = recipientEmail?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanRecipientAddress = recipientAddress?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanInstitutionAddress = institutionAddress?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isSwift = cleanProviderChannel == "SWIFT"
 
         try assertCurrentUser(uid: cleanUid)
         guard !cleanName.isEmpty,
               !cleanCountry.isEmpty,
               !cleanInstitutionCode.isEmpty,
-              !cleanAccountNumber.isEmpty else {
+              !cleanAccountNumber.isEmpty,
+              !cleanRecipientPhone.isEmpty else {
             throw WalletTransferError.invalidBeneficiary(
-                reason: "Recipient name, country, bank code, and account number are required."
+                reason: "Recipient name, country, phone, bank code, and account number are required."
             )
         }
 
@@ -694,16 +680,38 @@ final class GlobalWalletRepository {
         }
 
         let channel = cleanProviderChannel == "SWIFT" ? "SWIFT" : "BANK_ACCOUNT"
+        var request: [String: Any] = [
+            "type": isSwift ? "SWIFT_BANK" : "BANK_ACCOUNT",
+            "name": cleanName,
+            "country": cleanCountry,
+            "countryCode": countryCode,
+            "institutionCode": cleanInstitutionCode,
+            "accountNumber": cleanAccountNumber,
+            "phone": cleanRecipientPhone,
+            "providerChannel": channel,
+            // The form values are the details the sender is asking the provider
+            // to validate. The user still explicitly confirms the result before
+            // the approval can create the saved recipient.
+            "recipientDetailsConfirmed": true,
+            "confirmedRecipientName": cleanName,
+            "confirmedRecipientAccountNumber": cleanAccountNumber,
+            "confirmedInstitutionCode": cleanInstitutionCode,
+            "confirmedRecipientPhone": cleanRecipientPhone
+        ]
+        if CountryDirectory.regionCode(forCountryName: cleanCountry)?.uppercased() == "US" {
+            request["routingCode"] = cleanInstitutionCode
+        }
+        if isSwift {
+            request["swiftCode"] = cleanInstitutionCode
+            request["recipientEmail"] = cleanRecipientEmail ?? ""
+            request["recipientAddress"] = cleanRecipientAddress ?? ""
+            request["bankAddress"] = cleanInstitutionAddress ?? ""
+        } else if let cleanRecipientAddress, !cleanRecipientAddress.isEmpty {
+            request["recipientAddress"] = cleanRecipientAddress
+        }
         let map = try await FunctionsService.shared.callMap(
             function: .createBankRecipientVerification,
-            data: [
-                "name": cleanName,
-                "country": cleanCountry,
-                "countryCode": countryCode,
-                "institutionCode": cleanInstitutionCode,
-                "accountNumber": cleanAccountNumber,
-                "providerChannel": channel
-            ],
+            data: request,
             requiresAppCheck: true
         )
         let verification = parseBeneficiaryVerificationResult(from: map)
@@ -764,61 +772,24 @@ final class GlobalWalletRepository {
             .document(cleanBeneficiaryId)
 
         let existing = try await ref.getDocument()
-        guard existing.exists, let originalData = existing.data() else {
+        guard existing.exists else {
             throw WalletTransferError.invalidBeneficiary(reason: "Recipient was not found.")
         }
 
-        try await ensureBeneficiaryWriteReady()
-
         let currency = resolvedBeneficiaryCurrencyCode(forCountry: cleanCountry)
-        let payload: [String: Any] = [
-            "name": cleanName,
-            "country": cleanCountry,
-            "network": cleanNetwork,
-            "phone": cleanPhone,
-            "currency": currency,
-            "accountLast4": String(cleanPhone.suffix(4)),
-            "type": "MOBILE_MONEY",
-            "route": "MOBILE_MONEY",
-            "afriexPayoutRoute": "MOBILE_MONEY",
-            "accountNumber": FieldValue.delete(),
-            "accountNumberRaw": FieldValue.delete(),
-            "bankAccountNumber": FieldValue.delete(),
-            "bankName": FieldValue.delete(),
-            "institutionName": FieldValue.delete(),
-            "providerInstitutionName": FieldValue.delete(),
-            "institutionCode": FieldValue.delete(),
-            "providerInstitutionCode": FieldValue.delete(),
-            "afriexInstitutionCode": FieldValue.delete(),
-            "providerChannel": FieldValue.delete(),
-            "afriexProviderChannel": FieldValue.delete(),
-            // Recipient details changed, so any previous verification display is stale.
-            // The transfer path performs a fresh provider verification before funding.
-            "verificationStatus": "UNVERIFIED",
-            "updatedAt": FieldValue.serverTimestamp()
-        ]
         guard approvedVerificationId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
             throw WalletTransferError.invalidBeneficiary(
                 reason: "Verify this mobile money recipient before saving changes."
             )
         }
-        try await ref.setData(payload, merge: true)
-
-        let applied: AppliedRecipientVerification
-        do {
-            applied = try await applyApprovedMobileMoneyVerification(
-                uid: cleanUid,
-                beneficiaryId: cleanBeneficiaryId,
-                verificationId: approvedVerificationId
-            )
-        } catch {
-            await restoreBeneficiaryIfStillUnverified(ref, originalData: originalData)
-            throw error
-        }
-        if applied.beneficiaryId != cleanBeneficiaryId {
-            // The edited details match another saved recipient, which the server kept instead.
-            await restoreBeneficiaryIfStillUnverified(ref, originalData: originalData)
-        }
+        // The verification callable replaces this owner's route atomically. A
+        // client must never temporarily write unverified recipient details.
+        let applied = try await applyApprovedMobileMoneyVerification(
+            uid: cleanUid,
+            beneficiaryId: cleanBeneficiaryId,
+            verificationId: approvedVerificationId,
+            replaceExisting: true
+        )
 
         return BeneficiaryRecord(
             id: applied.beneficiaryId,
@@ -845,7 +816,8 @@ final class GlobalWalletRepository {
     private func applyApprovedMobileMoneyVerification(
         uid: String,
         beneficiaryId: String,
-        verificationId: String?
+        verificationId: String?,
+        replaceExisting: Bool = false
     ) async throws -> AppliedRecipientVerification {
         try assertCurrentUser(uid: uid)
         guard let verificationId = verificationId?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -855,19 +827,23 @@ final class GlobalWalletRepository {
             )
         }
 
+        var payload: [String: Any] = [
+            "beneficiaryId": beneficiaryId,
+            "verificationId": verificationId
+        ]
+        if replaceExisting {
+            payload["replaceExisting"] = true
+        }
         let result = try await FunctionsService.shared.callMap(
             function: .applyApprovedBeneficiaryVerification,
-            data: [
-                "beneficiaryId": beneficiaryId,
-                "verificationId": verificationId
-            ],
+            data: payload,
             requiresAppCheck: true
         )
         let data = (result["data"] as? [String: Any]) ?? result
         let status = (data["verificationStatus"] as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .uppercased()
-        guard status == "VERIFIED" else {
+        guard BeneficiaryRecord.isServerVerifiedStatus(status) else {
             throw WalletTransferError.invalidBeneficiary(
                 reason: "The mobile money number could not be verified. Check the number and network, then try again."
             )
@@ -883,7 +859,8 @@ final class GlobalWalletRepository {
     private func applyApprovedBankRecipientVerification(
         uid: String,
         beneficiaryId: String,
-        verificationId: String?
+        verificationId: String?,
+        replaceExisting: Bool = false
     ) async throws -> AppliedRecipientVerification {
         try assertCurrentUser(uid: uid)
         guard let verificationId = verificationId?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -893,20 +870,24 @@ final class GlobalWalletRepository {
             )
         }
 
+        var payload: [String: Any] = [
+            "beneficiaryId": beneficiaryId,
+            "verificationId": verificationId,
+            "recipientConfirmed": true
+        ]
+        if replaceExisting {
+            payload["replaceExisting"] = true
+        }
         let result = try await FunctionsService.shared.callMap(
             function: .applyApprovedBankRecipientVerification,
-            data: [
-                "beneficiaryId": beneficiaryId,
-                "verificationId": verificationId,
-                "recipientConfirmed": true
-            ],
+            data: payload,
             requiresAppCheck: true
         )
         let data = (result["data"] as? [String: Any]) ?? result
         let status = (data["verificationStatus"] as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .uppercased()
-        guard status == "VERIFIED" else {
+        guard BeneficiaryRecord.isServerVerifiedStatus(status) else {
             throw WalletTransferError.invalidBeneficiary(
                 reason: "The bank account could not be verified. Check the account details and try again."
             )
@@ -943,6 +924,7 @@ final class GlobalWalletRepository {
         let cleanRecipientAddress = recipientAddress?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanInstitutionAddress = institutionAddress?.trimmingCharacters(in: .whitespacesAndNewlines)
         let isSwift = cleanProviderChannel == "SWIFT"
+        let beneficiaryType = isSwift ? "SWIFT_BANK" : "BANK_ACCOUNT"
         let storesOptionalUSRecipientAddress = CountryDirectory.regionCode(forCountryName: cleanCountry)?.uppercased() == "US"
 
         try assertCurrentUser(uid: cleanUid)
@@ -979,77 +961,24 @@ final class GlobalWalletRepository {
             }
         }
 
-        try await ensureBeneficiaryWriteReady()
-
         let ref = db.collection(FirestoreCollection.users.rawValue)
             .document(cleanUid)
             .collection(FirestoreSubcollection.beneficiaries.rawValue)
             .document()
 
         let currency = resolvedBeneficiaryCurrencyCode(forCountry: cleanCountry)
-        var payload: [String: Any] = [
-            "name": cleanName,
-            "country": cleanCountry,
-            "network": cleanBankName.isEmpty ? "Bank account" : cleanBankName,
-            "phone": cleanRecipientPhone ?? "",
-            "phoneNumber": cleanRecipientPhone ?? "",
-            "recipientPhone": cleanRecipientPhone ?? "",
-            "accountNumber": cleanAccountNumber,
-            "bankName": cleanBankName,
-            "institutionName": cleanBankName,
-            "accountLast4": String(cleanAccountNumber.suffix(4)),
-            "currency": currency,
-            "type": "BANK_ACCOUNT",
-            "route": "BANK_ACCOUNT",
-            "afriexPayoutRoute": "BANK_ACCOUNT",
-            "providerChannel": cleanProviderChannel,
-            "afriexProviderChannel": cleanProviderChannel,
-            "verificationStatus": "UNVERIFIED",
-            "createdAt": FieldValue.serverTimestamp(),
-            "updatedAt": FieldValue.serverTimestamp()
-        ]
-        if let cleanInstitutionCode, !cleanInstitutionCode.isEmpty {
-            payload["institutionCode"] = cleanInstitutionCode
-            payload["providerInstitutionCode"] = cleanInstitutionCode
-            payload["afriexInstitutionCode"] = cleanInstitutionCode
-            if isSwift {
-                payload["swiftBic"] = cleanInstitutionCode
-            }
-        }
-        if isSwift {
-            payload[ "recipientEmail"] = cleanRecipientEmail
-            payload["recipientAddress"] = cleanRecipientAddress
-            payload["institutionAddress"] = cleanInstitutionAddress
-        } else if storesOptionalUSRecipientAddress,
-                  let cleanRecipientAddress,
-                  !cleanRecipientAddress.isEmpty {
-            // New documents omit unused fields; Firestore delete sentinels only work in merge/update writes.
-            payload["recipientAddress"] = cleanRecipientAddress
-        }
-
         guard approvedVerificationId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
             throw WalletTransferError.invalidBeneficiary(
                 reason: "Verify this bank recipient before saving."
             )
         }
-        try await ref.setData(payload)
-
-        let applied: AppliedRecipientVerification
-        do {
-            applied = try await applyApprovedBankRecipientVerification(
-                uid: cleanUid,
-                beneficiaryId: ref.documentID,
-                verificationId: approvedVerificationId
-            )
-        } catch {
-            // Never leave an unverified bank recipient behind after a failed save.
-            try? await ref.delete()
-            throw error
-        }
-        if applied.beneficiaryId != ref.documentID {
-            // Already saved: the server kept the existing verified recipient, so drop the draft.
-            try? await ref.delete()
-        }
+        // The backend creates the recipient from the approved verification. This
+        // avoids a client-created draft that could be unverified or stale.
+        let applied = try await applyApprovedBankRecipientVerification(
+            uid: cleanUid,
+            beneficiaryId: ref.documentID,
+            verificationId: approvedVerificationId
+        )
 
         return BeneficiaryRecord(
             id: applied.beneficiaryId,
@@ -1062,7 +991,7 @@ final class GlobalWalletRepository {
             institutionName: cleanBankName,
             currency: currency,
             accountLast4: String(cleanAccountNumber.suffix(4)),
-            type: "BANK_ACCOUNT", 
+            type: beneficiaryType,
             verificationStatus: applied.status,
             providerChannel: cleanProviderChannel,
             afriexProviderChannel: cleanProviderChannel,
@@ -1104,6 +1033,7 @@ final class GlobalWalletRepository {
         let cleanRecipientAddress = recipientAddress?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanInstitutionAddress = institutionAddress?.trimmingCharacters(in: .whitespacesAndNewlines)
         let isSwift = cleanProviderChannel == "SWIFT"
+        let beneficiaryType = isSwift ? "SWIFT_BANK" : "BANK_ACCOUNT"
         let storesOptionalUSRecipientAddress = CountryDirectory.regionCode(forCountryName: cleanCountry)?.uppercased() == "US"
 
         try assertCurrentUser(uid: cleanUid)
@@ -1150,88 +1080,20 @@ final class GlobalWalletRepository {
             throw WalletTransferError.invalidBeneficiary(reason: "Recipient was not found.")
         }
 
-        try await ensureBeneficiaryWriteReady()
-
         let currency = resolvedBeneficiaryCurrencyCode(forCountry: cleanCountry)
-        var payload: [String: Any] = [
-            "name": cleanName,
-            "country": cleanCountry,
-            "network": cleanBankName.isEmpty ? "Bank account" : cleanBankName,
-            "phone": cleanRecipientPhone ?? "",
-            "phoneNumber": cleanRecipientPhone ?? "",
-            "recipientPhone": cleanRecipientPhone ?? "",
-            "accountNumber": cleanAccountNumber,
-            "accountNumberRaw": FieldValue.delete(),
-            "bankAccountNumber": FieldValue.delete(),
-            "bankName": cleanBankName,
-            "institutionName": cleanBankName,
-            "accountLast4": String(cleanAccountNumber.suffix(4)),
-            "currency": currency,
-            "type": "BANK_ACCOUNT",
-            "route": "BANK_ACCOUNT",
-            "afriexPayoutRoute": "BANK_ACCOUNT",
-            "providerChannel": cleanProviderChannel,
-            "afriexProviderChannel": cleanProviderChannel,
-            // Recipient details changed, so any previous verification display is stale.
-            // The transfer path performs a fresh provider verification before funding.
-            "verificationStatus": "UNVERIFIED",
-            "updatedAt": FieldValue.serverTimestamp()
-        ]
-        if let cleanInstitutionCode, !cleanInstitutionCode.isEmpty {
-            payload["institutionCode"] = cleanInstitutionCode
-            payload["providerInstitutionCode"] = cleanInstitutionCode
-            payload["afriexInstitutionCode"] = cleanInstitutionCode
-            payload["swiftBic"] = isSwift ? cleanInstitutionCode : FieldValue.delete()
-        } else {
-            payload["institutionCode"] = FieldValue.delete()
-            payload["providerInstitutionCode"] = FieldValue.delete()
-            payload["afriexInstitutionCode"] = FieldValue.delete()
-            payload["swiftBic"] = FieldValue.delete()
-        }
-        if isSwift {
-            payload["recipientEmail"] = cleanRecipientEmail
-            payload["recipientAddress"] = cleanRecipientAddress
-            payload["institutionAddress"] = cleanInstitutionAddress
-            payload["transactionInvoice"] = FieldValue.delete()
-        } else if storesOptionalUSRecipientAddress {
-            payload["recipientEmail"] = FieldValue.delete()
-            if let cleanRecipientAddress, !cleanRecipientAddress.isEmpty {
-                payload["recipientAddress"] = cleanRecipientAddress
-            } else {
-                payload["recipientAddress"] = FieldValue.delete()
-            }
-            payload["institutionAddress"] = FieldValue.delete()
-            payload["transactionInvoice"] = FieldValue.delete()
-        } else {
-            payload["recipientEmail"] = FieldValue.delete()
-            payload["recipientAddress"] = FieldValue.delete()
-            payload["institutionAddress"] = FieldValue.delete()
-            payload["transactionInvoice"] = FieldValue.delete()
-        }
-
         guard approvedVerificationId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
             throw WalletTransferError.invalidBeneficiary(
                 reason: "Verify this bank recipient before saving changes."
             )
         }
-        let originalData = existing.data() ?? [:]
-        try await ref.setData(payload, merge: true)
-
-        let applied: AppliedRecipientVerification
-        do {
-            applied = try await applyApprovedBankRecipientVerification(
-                uid: cleanUid,
-                beneficiaryId: cleanBeneficiaryId,
-                verificationId: approvedVerificationId
-            )
-        } catch {
-            await restoreBeneficiaryIfStillUnverified(ref, originalData: originalData)
-            throw error
-        }
-        if applied.beneficiaryId != cleanBeneficiaryId {
-            // The edited details match another saved recipient, which the server kept instead.
-            await restoreBeneficiaryIfStillUnverified(ref, originalData: originalData)
-        }
+        // The backend replaces the saved route only after the current approval
+        // is checked against its server-held bank or SWIFT details.
+        let applied = try await applyApprovedBankRecipientVerification(
+            uid: cleanUid,
+            beneficiaryId: cleanBeneficiaryId,
+            verificationId: approvedVerificationId,
+            replaceExisting: true
+        )
 
         return BeneficiaryRecord(
             id: applied.beneficiaryId,
@@ -1244,7 +1106,7 @@ final class GlobalWalletRepository {
             institutionName: cleanBankName,
             currency: currency,
             accountLast4: String(cleanAccountNumber.suffix(4)),
-            type: "BANK_ACCOUNT",
+            type: beneficiaryType,
             verificationStatus: applied.status,
             providerChannel: cleanProviderChannel,
             afriexProviderChannel: cleanProviderChannel,
@@ -2389,12 +2251,23 @@ final class GlobalWalletRepository {
         localQuote: WalletQuoteRecord? = nil
     ) async throws -> WalletTransferSubmissionResult {
         let beneficiaryPayload = try buildBeneficiaryPayload(from: beneficiary)
+        let deliveryRoute: String
+        if isBankBeneficiary(beneficiary) {
+            deliveryRoute = resolvedBankProviderChannel(for: beneficiary) == "SWIFT" ? "SWIFT" : "BANK"
+        } else {
+            deliveryRoute = "MOBILE_MONEY"
+        }
 
         var payload: [String: Any] = [
             "recipientBeneficiary": beneficiaryPayload,
             "amount": amount,
-            "fundingSourceType": fundingSourceType
+            "fundingSourceType": fundingSourceType,
+            "destinationRoute": deliveryRoute,
+            "destinationType": deliveryRoute
         ]
+        if let beneficiaryId = beneficiary.id?.trimmedNonEmpty {
+            payload["recipientId"] = beneficiaryId
+        }
         if !isBankBeneficiary(beneficiary) {
             let reuseSavedRecipientVerification = beneficiary.hasServerVerifiedStatus
             let verificationMap = try await FunctionsService.shared.callMap(
@@ -3687,6 +3560,8 @@ final class GlobalWalletRepository {
             guard let recipientPhone = beneficiary.phone?.trimmedNonEmpty else {
                 throw WalletTransferError.invalidBeneficiary(reason: "Beneficiary phone number is required for bank transfers. Edit this bank recipient and add their phone number.")
             }
+            let providerChannel = resolvedBankProviderChannel(for: beneficiary)
+            let isSwift = providerChannel == "SWIFT"
             var payload: [String: Any] = [
                 "name": name,
                 "country": country,
@@ -3697,9 +3572,9 @@ final class GlobalWalletRepository {
                 "accountNumberRaw": accountNumber,
                 "fullAccountNumber": accountNumber,
                 "bankAccountNumber": accountNumber,
-                "type": "BANK_ACCOUNT",
-                "route": "BANK_ACCOUNT",
-                "afriexPayoutRoute": "BANK_ACCOUNT"
+                "type": isSwift ? "SWIFT_BANK" : "BANK_ACCOUNT",
+                "route": providerChannel,
+                "afriexPayoutRoute": providerChannel
             ]
             if let id = beneficiary.id?.trimmedNonEmpty { payload["id"] = id }
             if let bankName = beneficiary.bankName?.trimmedNonEmpty
@@ -3716,7 +3591,6 @@ final class GlobalWalletRepository {
                 payload["currency"] = resolvedBeneficiaryCurrencyCode(forCountry: country)
             }
             appendBeneficiaryProviderFields(from: beneficiary, to: &payload)
-            let providerChannel = resolvedBankProviderChannel(for: beneficiary)
             payload["providerChannel"] = providerChannel
             payload["afriexProviderChannel"] = providerChannel
             return payload

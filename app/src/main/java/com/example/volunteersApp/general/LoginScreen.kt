@@ -509,6 +509,29 @@ fun LoginScreen(
             }
         }
     }
+
+    if (uiState.requiresOtherPhoneConfirmation) {
+        AlertDialog(
+            onDismissRequest = { viewModel.keepOtherPhoneSignedIn() },
+            title = { Text("Signed in on another phone") },
+            text = {
+                Text(
+                    "For your privacy, this account can be active on one phone at a time. " +
+                        "Do you want to sign out the other phone and continue here?"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.confirmOtherPhoneSignOut() }) {
+                    Text("Log out other phone")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.keepOtherPhoneSignedIn() }) {
+                    Text("Keep other phone signed in")
+                }
+            }
+        )
+    }
 }
 
 @Composable

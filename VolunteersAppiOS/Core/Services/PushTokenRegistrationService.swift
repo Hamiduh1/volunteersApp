@@ -11,6 +11,8 @@ enum PushTokenRegistrationService {
                 data: [
                     "fcmToken": "",
                     "apnsVoipToken": "",
+                    "deviceId": DeviceSessionIdentity.identifier,
+                    "platform": "ios",
                 ],
                 requiresAppCheck: true
             )
@@ -26,7 +28,11 @@ enum PushTokenRegistrationService {
         do {
             _ = try await FunctionsService.shared.callMap(
                 function: .registerUserPushTokens,
-                data: ["apnsVoipToken": ""],
+                data: [
+                    "apnsVoipToken": "",
+                    "deviceId": DeviceSessionIdentity.identifier,
+                    "platform": "ios",
+                ],
                 requiresAppCheck: true
             )
         } catch {

@@ -152,24 +152,15 @@ final class WalletOperationsViewModel: ObservableObject {
     }
 
     var parsedMobileAmount: Double {
-        let cleaned = mobileAmountText
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: ",", with: "")
-        return Double(cleaned) ?? 0
+        return WalletAmountParser.parse(mobileAmountText)
     }
 
     var parsedAgentAmount: Double {
-        let cleaned = agentAmountText
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: ",", with: "")
-        return Double(cleaned) ?? 0
+        return WalletAmountParser.parse(agentAmountText)
     }
 
     var parsedAgentCashInAmount: Double {
-        let cleaned = agentCashInAmountText
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: ",", with: "")
-        return Double(cleaned) ?? 0
+        return WalletAmountParser.parse(agentCashInAmountText)
     }
 
     var customerPortalCountryProfile: MobileMoneyCountryProfile? {
@@ -198,10 +189,7 @@ final class WalletOperationsViewModel: ObservableObject {
     }
 
     var parsedCustomerPortalAmount: Double {
-        let cleaned = customerPortalAmountText
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: ",", with: "")
-        return Double(cleaned) ?? 0
+        return WalletAmountParser.parse(customerPortalAmountText)
     }
 
     var normalizedCustomerPortalOtp: String {

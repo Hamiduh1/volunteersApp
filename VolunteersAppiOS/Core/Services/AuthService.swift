@@ -241,6 +241,7 @@ final class AuthService {
 
     func signOutClearingRemotePushTokens() async throws {
         await PushTokenRegistrationService.clearServerTokensBeforeSignOut()
+        await DeviceSessionService.releaseCurrentPhone()
         try signOut()
     }
 

@@ -212,7 +212,7 @@ struct PaymentMethodsView: View {
                 Text("Fund transfers. Choose delivery.")
                     .font(.title3.weight(.bold))
                     .foregroundStyle(.white)
-                Text("Cards fund Send Money and Stripe services. Mobile money funds and receives where corridors allow. Local banks receive (US banks can fund by ACH). SWIFT is payout-only.")
+                Text("Cards fund Send Money and Stripe services. One verified mobile-money number can receive and, where collection is enabled, fund Send Money. Local banks receive (US banks can fund by ACH). SWIFT is payout-only.")
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.88))
 
@@ -404,7 +404,7 @@ struct PaymentMethodsView: View {
                 Text(viewModel.receiveMoneySummary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text("Add and verify a bank or mobile-money route below. Stripe seller setup is not required for these receive routes.")
+                Text("Add and verify a mobile-money or local-bank method once. A verified method is automatically reused as your App User receive route; Stripe seller setup is not required.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -459,19 +459,19 @@ struct PaymentMethodsView: View {
                         corridorChoiceRow(
                             title: "Funding methods",
                             icon: "building.columns.fill",
-                            detail: "Charge-ready Stripe cards, verified US banks (ACH, debits USD), and mobile money fund Send Money. Cards are preferred for mobile money payouts. Mobile money cannot fund bank or SWIFT delivery. SWIFT banks cannot fund—they are payout-only."
+                            detail: "Charge-ready Stripe cards, verified US banks (ACH, debits USD), and verified mobile money can fund Send Money. A mobile-money number is added once and reused for funding where collection is enabled and for payout receiving where its route is active. Mobile money cannot fund bank or SWIFT delivery. SWIFT banks cannot fund—they are payout-only."
                         )
 
                         corridorChoiceRow(
                             title: "Mobile Money",
                             icon: "iphone.gen3.radiowaves.left.and.right",
-                            detail: "Afriex-supported countries for receive/payout. Prefer funding those sends with a charge-ready Stripe card."
+                            detail: "Save and verify one number. It becomes the member's mobile-money receive route automatically, and is also available as a funding method only in approved collection corridors. Prefer a charge-ready Stripe card where collection is unavailable."
                         )
 
                         corridorChoiceRow(
                             title: "Bank Route",
                             icon: "building.columns.fill",
-                            detail: "Local banks: receive route where supported, plus US ACH funding when verified. SWIFT: payout-only—never Send Money funding."
+                            detail: "A local bank with a provider-confirmed account owner automatically becomes an App User receive route. US ACH can also fund transfers when verified. SWIFT is payout-only until the provider can confirm the account owner; it never funds Send Money."
                         )
 
                         corridorChoiceRow(
@@ -586,7 +586,7 @@ struct PaymentMethodsView: View {
             .mobileMoney,
             title: "Mobile Money",
             railLabel: "Funding + payout",
-            subtitle: "Funds and receives Send Money where corridors allow. Mobile money cannot fund bank or SWIFT delivery.",
+            subtitle: "Add and verify one number once. It receives supported transfers and can fund where collection is enabled. Mobile money cannot fund bank or SWIFT delivery.",
             methods: viewModel.mobileMoneyMethods,
             icon: "iphone.gen3.radiowaves.left.and.right",
             tint: .indigo

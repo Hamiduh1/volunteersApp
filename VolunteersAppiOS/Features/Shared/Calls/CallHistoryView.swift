@@ -10,75 +10,41 @@ struct CallHistoryView: View {
     var body: some View {
         List {
             Section {
-                callHeroCard
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-            }
-
-            Section {
-                VStack(alignment: .leading, spacing: 14) {
-                    TextField("Search name, status, type", text: $viewModel.query)
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                    TextField("Search calls", text: $viewModel.query)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(Color.white.opacity(0.14), lineWidth: 1)
-                        )
-
-                    Picker("Filter", selection: $viewModel.selectedFilter) {
-                        ForEach(CallHistoryFilter.allCases) { filter in
-                            Text(filter.title).tag(filter)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-
-                    Picker("Direction", selection: $viewModel.directionFilter) {
-                        ForEach(CallDirectionFilter.allCases) { filter in
-                            Text(filter.title).tag(filter)
-                        }
-                    }
-                    .pickerStyle(.menu)
-
-                    HStack(spacing: 10) {
-                        Label("Missed \(viewModel.missedCount)", systemImage: "phone.down.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.red)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(Color.red.opacity(0.12))
-                            )
-
-                        Spacer(minLength: 0)
-
-                        Text("Showing \(viewModel.displayedCallGroups.count) of \(viewModel.filteredCallGroups.count) call entries")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
                 }
-                .padding(14)
-                .background(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(.ultraThinMaterial)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(Color.red.opacity(0.14), lineWidth: 1)
-                )
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                HStack(spacing: 8) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(CallHistoryFilter.allCases) { filter in
+                                callFilterChip(filter)
+                            }
+                        }
+                    }
+
+                    Menu {
+                        Picker("Direction", selection: $viewModel.directionFilter) {
+                            ForEach(CallDirectionFilter.allCases) { filter in
+                                Text(filter.title).tag(filter)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "line.3.horizontal.decrease.circle")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 34, height: 34)
+                            .background(Color(.secondarySystemGroupedBackground), in: Circle())
+                    }
+                    .accessibilityLabel("Direction filter: \(viewModel.directionFilter.title)")
+                }
                 .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-            }
-
-            if let status = viewModel.statusMessage, !status.isEmpty {
-                Section {
-                    statusBanner(status)
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                }
             }
 
             if viewModel.isLoading && viewModel.filteredCallLogs.isEmpty {
@@ -113,10 +79,8 @@ struct CallHistoryView: View {
             } else {
                 ForEach(viewModel.displayedCallGroups) { group in
                     callHistoryRow(group)
-                    .padding(.vertical, 4)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
+                        .padding(.vertical, 2)
+                        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
                 }
 
                 if viewModel.hasMoreCallLogs {
@@ -141,18 +105,8 @@ struct CallHistoryView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .background(
-            LinearGradient(
-                colors: [
-                    Color(.systemGroupedBackground),
-                    Color(.secondarySystemGroupedBackground).opacity(0.38)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
-        )
-        .listStyle(.insetGrouped)
+        .background(Color(.systemBackground).ignoresSafeArea())
+        .listStyle(.plain)
         .navigationTitle("Calls")
         .task { await viewModel.refresh(user: user) }
         .refreshable { await viewModel.refresh(user: user) }
@@ -194,7 +148,7 @@ struct CallHistoryView: View {
                 redialSourceId: group.id
             ),
             isDeleting: viewModel.isDeletingCallGroup(group),
-            onRedial: {
+            onRedial: canRedial ? {
                 Task {
                     await callActions.startCallFromLog(
                         conversationId: call.chatId,
@@ -205,7 +159,7 @@ struct CallHistoryView: View {
                         redialSourceId: group.id
                     )
                 }
-            },
+            } : nil,
             onOpenChat: hasChatId ? {
                 callActions.routeToConversation = ConversationRoute(id: chatId)
             } : nil,
@@ -213,112 +167,37 @@ struct CallHistoryView: View {
                 Task { await viewModel.deleteCallGroup(group, user: user) }
             }
         )
-    }
-
-    private var callHeroCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 10) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Label("Call Timeline", systemImage: "phone.arrow.up.right.fill")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.red)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(Color.red.opacity(0.12))
-                        )
-
-                    Text("Recent voice and video activity")
-                        .font(.title3.weight(.semibold))
-
-                    Text("Keep an eye on missed calls, redial quickly, and reopen the related conversation.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                ZStack {
-                    Circle()
-                        .fill(Color.red.opacity(0.12))
-                        .frame(width: 46, height: 46)
-                    Image(systemName: "phone.fill")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(.red)
-                }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                Task { await viewModel.deleteCallGroup(group, user: user) }
+            } label: {
+                Label("Delete", systemImage: "trash")
             }
-
-            HStack(spacing: 8) {
-                metricPill(value: "\(viewModel.callLogs.count)", label: "Calls", tint: .blue)
-                metricPill(value: "\(viewModel.missedCount)", label: "Missed", tint: .red)
-                metricPill(value: "\(viewModel.displayedCallGroups.count)", label: "Visible", tint: .indigo)
-            }
+            .disabled(viewModel.isDeletingCallGroup(group))
         }
-        .padding(14)
-        .background(
-            LinearGradient(
-                colors: [
-                    Color.red.opacity(0.12),
-                    Color.indigo.opacity(0.08)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(Color.red.opacity(0.16), lineWidth: 1)
-        )
     }
 
-    private func metricPill(value: String, label: String, tint: Color) -> some View {
-        VStack(spacing: 2) {
-            Text(value)
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(tint)
+    private func callFilterChip(_ filter: CallHistoryFilter) -> some View {
+        let isSelected = viewModel.selectedFilter == filter
+        let label = filter == .missed && viewModel.missedCount > 0
+            ? "Missed \(viewModel.missedCount)"
+            : filter.title
+
+        return Button {
+            viewModel.selectedFilter = filter
+        } label: {
             Text(label)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(tint.opacity(0.9))
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(tint.opacity(0.12))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .stroke(tint.opacity(0.20), lineWidth: 1)
-        )
-    }
-
-    private func statusBanner(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "waveform.path.ecg")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.red)
-                .frame(width: 28, height: 28)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                .padding(.horizontal, 12)
+                .frame(height: 32)
                 .background(
-                    Circle()
-                        .fill(Color.red.opacity(0.12))
+                    Capsule(style: .continuous)
+                        .fill(isSelected ? Color.accentColor : Color(.secondarySystemGroupedBackground))
                 )
-
-            Text(message)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-
-            Spacer(minLength: 0)
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(.ultraThinMaterial)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color.red.opacity(0.14), lineWidth: 1)
-        )
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(label) calls")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

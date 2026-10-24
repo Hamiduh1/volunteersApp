@@ -43,6 +43,7 @@ struct AppUserReceiveOption: Identifiable, Hashable {
     let paymentMethodId: String?
     let title: String
     let routeKindLabel: String
+    let isMobileMoneyRoute: Bool
 }
 
 struct WalletFundingOption: Identifiable, Equatable {
@@ -155,6 +156,7 @@ final class WalletTransactViewModel: ObservableObject {
             conversionError = nil
             syncFundingSelection()
             rebuildAppUserFundingOptions()
+            syncAppUserReceiveSelectionForFunding()
             resyncLocalReferenceIfCurrencyChanged()
             scheduleConversionQuoteRefresh()
         }
@@ -469,6 +471,12 @@ final class WalletTransactViewModel: ObservableObject {
             return currentTransferLane == .bankAccount ?
                 "Select a saved bank recipient to continue." :
                 "Select a saved mobile money recipient to continue."
+        }
+        if let beneficiary = selectedBeneficiary,
+           !beneficiary.hasServerVerifiedStatus {
+            return currentTransferLane == .bankAccount ?
+                "This bank recipient needs verification. Review and verify the account before requesting a quote or sending money." :
+                "This mobile money recipient needs verification. Review and verify the number and network before requesting a quote or sending money."
         }
         if !hasMinimumTransferAmount {
             return transferMinimumMessage
@@ -967,7 +975,7 @@ final class WalletTransactViewModel: ObservableObject {
     var localEquivalentBreakdownLabel: String? {
         guard showsLocalReferenceEntry,
               let text = localReferenceText.trimmedNonEmpty,
-              let value = Double(text.replacingOccurrences(of: ",", with: ".")),
+              case let value = WalletAmountParser.parse(text),
               value > 0 else { return nil }
         return "\(senderLocalCurrency) \(String(format: "%.2f", value))"
     }
@@ -1123,7 +1131,7 @@ final class WalletTransactViewModel: ObservableObject {
         let ledger = walletLedgerCurrency
         let raw = localReferenceText
         guard localCurrency != ledger,
-              let localAmount = Double(raw.replacingOccurrences(of: ",", with: ".")),
+              case let localAmount = WalletAmountParser.parse(raw),
               localAmount > 0 else {
             isConvertingLocalReference = false
             if localCurrency != ledger, raw.trimmedNonEmpty == nil, !amountText.isEmpty {
@@ -1233,9 +1241,16 @@ final class WalletTransactViewModel: ObservableObject {
         }()
     }
 
+    var appUserReceivePickerInstructions: String {
+        if transferFundingSourceType == "EXTERNAL_MOBILE_MONEY" {
+            return "Mobile money funding is selected. Delivery is limited to this member's verified mobile money route."
+        }
+        return "Choose this member's verified delivery route."
+    }
+
     var appUserRecipientReceiveSetupInstructions: String {
         if isProviderHostedWalletMode {
-            return "Ask them to open Payment Methods and save a verified receiving route, such as mobile money or a bank account (local or SWIFT). Cards cannot receive Send Money. App-user transfers go to that saved route—nothing is stored as a member balance."
+            return "Ask them to open Payment Methods and save a verified receiving route, such as mobile money or a bank account (local or SWIFT). Mobile money funding delivers only to mobile money; cards and verified US ACH can deliver to any verified route. Cards cannot receive Send Money. App-user transfers go to that saved route—nothing is stored as a member balance."
         }
         return "Ask them to open Payment Methods and save a verified receiving route, such as mobile money or a bank account (local or SWIFT). Cards cannot receive Send Money."
     }
@@ -1244,6 +1259,7 @@ final class WalletTransactViewModel: ObservableObject {
         guard isProviderHostedWalletMode, destinationType != .beneficiary else { return false }
         guard recipientUserId.trimmedNonEmpty != nil, !isLoadingRecipientMethods else { return false }
         guard let option = selectedAppUserReceiveOption else { return false }
+        guard isAppUserReceiveOptionEnabled(option) else { return false }
         let methodId = (option.paymentMethodId ?? selectedRecipientMethodId).trimmedNonEmpty
         guard let methodId, !methodId.isEmpty else { return false }
         switch option.destinationType {
@@ -1928,6 +1944,7 @@ final class WalletTransactViewModel: ObservableObject {
         for method in walletRoutes {
             let methodId = recipientMethodIdentifier(method)
             guard !methodId.isEmpty else { continue }
+            let isMobileMoneyRoute = fundingKind(for: method) == .mobileMoney
             options.append(
                 AppUserReceiveOption(
                     id: "wallet_route:\(methodId)",
@@ -1935,10 +1952,11 @@ final class WalletTransactViewModel: ObservableObject {
                     paymentMethodId: methodId,
                     title: providerHostedRecipientMethodLabel(method),
                     routeKindLabel: {
-                        if fundingKind(for: method) == .mobileMoney { return "Mobile money" }
+                        if isMobileMoneyRoute { return "Mobile money" }
                         if isSwiftBankMethod(method) { return "SWIFT payout" }
                         return "Local bank payout"
-                    }()
+                    }(),
+                    isMobileMoneyRoute: isMobileMoneyRoute
                 )
             )
         }
@@ -1971,6 +1989,7 @@ final class WalletTransactViewModel: ObservableObject {
 
     private func applyAppUserReceiveOptionId(_ optionId: String) {
         guard let option = appUserReceiveOptions.first(where: { $0.id == optionId }) else { return }
+        guard isAppUserReceiveOptionEnabled(option) else { return }
         isDeferringReactiveUpdates = true
         destinationType = option.destinationType
         switch option.destinationType {
@@ -2002,6 +2021,29 @@ final class WalletTransactViewModel: ObservableObject {
         isDeferringReactiveUpdates = false
         rebuildAppUserFundingOptions()
         scheduleConversionQuoteRefresh()
+    }
+
+    /// Mobile-money collections can deliver only to mobile-money receive routes.
+    /// Align a saved member route as soon as the sender selects mobile money.
+    private func syncAppUserReceiveSelectionForFunding() {
+        guard isProviderHostedWalletMode, destinationType != .beneficiary else { return }
+        guard transferFundingSourceType == "EXTERNAL_MOBILE_MONEY" else { return }
+        guard let mobileMoneyRoute = appUserReceiveOptions.first(where: { $0.isMobileMoneyRoute }) else { return }
+        guard selectedAppUserReceiveOptionId != mobileMoneyRoute.id else { return }
+
+        isDeferringReactiveUpdates = true
+        selectedAppUserReceiveOptionId = mobileMoneyRoute.id
+        isDeferringReactiveUpdates = false
+        applyAppUserReceiveOptionId(mobileMoneyRoute.id)
+    }
+
+    func isAppUserReceiveOptionEnabled(_ option: AppUserReceiveOption) -> Bool {
+        transferFundingSourceType != "EXTERNAL_MOBILE_MONEY" || option.isMobileMoneyRoute
+    }
+
+    func appUserReceiveOptionUnavailableReason(_ option: AppUserReceiveOption) -> String? {
+        guard !isAppUserReceiveOptionEnabled(option) else { return nil }
+        return "Mobile money funding can deliver only to this member's verified mobile money route."
     }
 
     func rebuildAppUserFundingOptions() {
@@ -2127,6 +2169,9 @@ final class WalletTransactViewModel: ObservableObject {
                 return "You can use a charge-ready card, a verified US bank (ACH), or mobile money to fund this transfer. SWIFT cannot fund. This app does not hold funds."
             }
             return ""
+        }
+        if destinationType == .beneficiary, !selectedBeneficiaryIsBank {
+            return "Fund this mobile money payout with a charge-ready card or verified mobile money. A verified US ACH bank can also be used where available; delivery always stays on the recipient's verified mobile money route."
         }
         if WalletProductReleasePolicy.presentsAsPassThroughTransfers {
             return WalletProductReleasePolicy.transactionFundingHint
@@ -2923,7 +2968,11 @@ final class WalletTransactViewModel: ObservableObject {
         country: String,
         institutionCode: String,
         accountNumber: String,
-        providerChannel: String?
+        providerChannel: String?,
+        recipientPhone: String,
+        recipientEmail: String? = nil,
+        recipientAddress: String? = nil,
+        institutionAddress: String? = nil
     ) async -> BankRecipientVerification? {
         guard !currentUserId.isEmpty else {
             errorMessage = "You must be logged in."
@@ -2942,7 +2991,11 @@ final class WalletTransactViewModel: ObservableObject {
                 country: country,
                 institutionCode: institutionCode,
                 accountNumber: accountNumber,
-                providerChannel: providerChannel
+                providerChannel: providerChannel,
+                recipientPhone: recipientPhone,
+                recipientEmail: recipientEmail,
+                recipientAddress: recipientAddress,
+                institutionAddress: institutionAddress
             )
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
@@ -3103,10 +3156,7 @@ final class WalletTransactViewModel: ObservableObject {
     }
 
     private var amountValue: Double {
-        let cleaned = amountText
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: ",", with: "")
-        return Double(cleaned) ?? 0
+        WalletAmountParser.parse(amountText)
     }
 
     private var walletLedgerCurrency: String {
@@ -3484,6 +3534,11 @@ final class WalletTransactViewModel: ObservableObject {
         case .beneficiary:
             guard !selectedBeneficiaryId.isEmpty else { return "Select a recipient." }
             guard let recipient = selectedRecipient else { return "Selected recipient is unavailable." }
+            guard recipient.hasServerVerifiedStatus else {
+                return isBankBeneficiary(recipient) ?
+                    "This bank recipient needs verification. Review and verify the account before sending money." :
+                    "This mobile money recipient needs verification. Review and verify the number and network before sending money."
+            }
             if isBankBeneficiary(recipient) {
                 guard let country = remittanceCountryName(from: recipient.country),
                       isAfriexBankRecipientCountry(country) else {
@@ -4665,7 +4720,14 @@ final class WalletTransactViewModel: ObservableObject {
 
     private func resolvedQuoteDestinationRoute() -> String? {
         if destinationType == .beneficiary {
-            return selectedBeneficiaryIsBank ? "BANK_ACCOUNT" : "MOBILE_MONEY"
+            // Quotes are tied to a server-verified delivery route. Do not price
+            // an old or edited recipient before its current route is confirmed.
+            guard let beneficiary = selectedBeneficiary,
+                  beneficiary.hasServerVerifiedStatus else {
+                return nil
+            }
+            guard isBankBeneficiary(beneficiary) else { return "MOBILE_MONEY" }
+            return resolvedBankProviderChannel(for: beneficiary)
         }
         guard isProviderHostedWalletMode else { return nil }
         switch destinationType {

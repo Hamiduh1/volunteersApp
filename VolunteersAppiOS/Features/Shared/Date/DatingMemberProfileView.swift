@@ -66,14 +66,10 @@ struct DatingMemberProfileView: View {
             Text("They will no longer appear in your Dating Loop browse feed.")
         }
         .background(
-            LinearGradient(
-                colors: [
-                    Color(red: 0.98, green: 0.95, blue: 0.98),
-                    Color(.secondarySystemGroupedBackground).opacity(0.45)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            ZStack {
+                Color(.systemGroupedBackground)
+                LinearGradient(colors: [Color.pink.opacity(0.08), .clear], startPoint: .top, endPoint: .bottom)
+            }
             .ignoresSafeArea()
         )
         .navigationTitle(profile.displayName)

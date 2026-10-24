@@ -12,6 +12,11 @@ struct AttachExternalAccountResult {
     let payoutAttachWarning: String?
 }
 
+struct CardFundingSetupIntent {
+    let setupIntentId: String
+    let clientSecret: String
+}
+
 struct AfriexPayoutMethodSyncResult {
     let success: Bool
     let syncedCount: Int
@@ -64,6 +69,32 @@ final class PaymentsRepository {
         return docsByPath.values
             .compactMap(parsePaymentMethod)
             .sorted { ($0.brand ?? $0.type ?? "").localizedCaseInsensitiveCompare($1.brand ?? $1.type ?? "") == .orderedAscending }
+    }
+
+    /// Payment methods are stored once per Firebase user and are shared across
+    /// iOS and Android. Observe the canonical collection so a method linked on
+    /// the other device appears without requiring the user to reopen this screen.
+    func observePaymentMethods(
+        uid: String,
+        onChange: @escaping (Result<[PaymentMethodRecord], Error>) -> Void
+    ) -> ListenerRegistration {
+        let collection = db.collection(FirestoreCollection.users.rawValue)
+            .document(uid)
+            .collection(FirestoreSubcollection.paymentMethods.rawValue)
+
+        return collection.addSnapshotListener { [weak self] snapshot, error in
+            if let error {
+                onChange(.failure(error))
+                return
+            }
+            guard let self, let snapshot else { return }
+            let methods = snapshot.documents
+                .compactMap(self.parsePaymentMethod)
+                .sorted {
+                    ($0.brand ?? $0.type ?? "").localizedCaseInsensitiveCompare($1.brand ?? $1.type ?? "") == .orderedAscending
+                }
+            onChange(.success(methods))
+        }
     }
 
     func fetchUserProfileCountry(uid: String) async throws -> String? {
@@ -253,6 +284,79 @@ final class PaymentsRepository {
             "isDefault": isDefault
         ]
         return try await addPaymentMethod(payload: payload)
+    }
+
+    func createCardFundingSetupIntent() async throws -> CardFundingSetupIntent {
+        let map = try await FunctionsService.shared.callMap(
+            function: .createCardFundingSetupIntent,
+            requiresAppCheck: true
+        )
+        let data = (map["data"] as? [String: Any]) ?? map
+        guard let setupIntentId = data.string(keys: ["setupIntentId"]),
+              setupIntentId.hasPrefix("seti_"),
+              let clientSecret = data.string(keys: ["clientSecret"]),
+              !clientSecret.isEmpty else {
+            throw PaymentMethodsError.invalidResponse("Card setup could not be initialized.")
+        }
+        return CardFundingSetupIntent(setupIntentId: setupIntentId, clientSecret: clientSecret)
+    }
+
+    func saveCardFundingMethod(
+        setupIntentId: String,
+        isDefault: Bool,
+        replacingPaymentMethodId: String? = nil
+    ) async throws -> (paymentMethodId: String, message: String) {
+        var payload: [String: Any] = [
+            "setupIntentId": setupIntentId.trimmingCharacters(in: .whitespacesAndNewlines),
+            "isDefault": isDefault
+        ]
+        if let replacingPaymentMethodId = replacingPaymentMethodId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !replacingPaymentMethodId.isEmpty {
+            payload["replacingPaymentMethodId"] = replacingPaymentMethodId
+        }
+        let map = try await FunctionsService.shared.callMap(
+            function: .saveCardFundingMethod,
+            data: payload,
+            requiresAppCheck: true
+        )
+        let data = (map["data"] as? [String: Any]) ?? map
+        guard let paymentMethodId = data.string(keys: ["paymentMethodId"]), !paymentMethodId.isEmpty else {
+            throw PaymentMethodsError.invalidResponse("Verified card could not be saved.")
+        }
+        return (
+            paymentMethodId: paymentMethodId,
+            message: data.string(keys: ["message"]) ?? "Card verified and saved."
+        )
+    }
+
+    func updateBankPaymentMethod(
+        paymentMethodId: String,
+        bankName: String,
+        accountHolderName: String,
+        accountNumber: String,
+        routingNumber: String?,
+        countryCode: String,
+        currency: String
+    ) async throws -> String {
+        var payload: [String: Any] = [
+            "paymentMethodId": paymentMethodId.trimmingCharacters(in: .whitespacesAndNewlines),
+            "bankName": bankName.trimmingCharacters(in: .whitespacesAndNewlines),
+            "accountHolderName": accountHolderName.trimmingCharacters(in: .whitespacesAndNewlines),
+            "accountNumber": accountNumber.trimmingCharacters(in: .whitespacesAndNewlines),
+            "country": countryCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+            "currency": currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        ]
+        if let routingNumber = routingNumber?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !routingNumber.isEmpty {
+            payload["routingNumber"] = routingNumber
+        }
+        let map = try await FunctionsService.shared.callMap(
+            function: .updateBankPaymentMethod,
+            data: payload,
+            requiresAppCheck: true
+        )
+        let data = (map["data"] as? [String: Any]) ?? map
+        return data.string(keys: ["message"]) ?? "Bank details saved."
     }
 
     func createBankAccountRecord(

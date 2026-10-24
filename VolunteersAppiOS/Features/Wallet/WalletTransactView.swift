@@ -659,7 +659,7 @@ struct WalletTransactView: View {
             guard isBeneficiaryActiveFlow,
                   !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             withAnimation(.easeInOut(duration: 0.2)) {
-                expandedMobileMoneySteps = [.amount]
+                expandedMobileMoneySteps = selectedMobileMoneyBeneficiary?.hasServerVerifiedStatus == true ? [.amount] : [.recipient]
             }
         }
     }
@@ -949,7 +949,7 @@ struct WalletTransactView: View {
             } else if viewModel.appUserReceiveOptions.isEmpty {
                 appUserRecipientReceiveSetupCard
             } else {
-                Text("Choose this member's verified delivery route.")
+                Text(viewModel.appUserReceivePickerInstructions)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 appUserReceivePickerRow
@@ -969,7 +969,9 @@ struct WalletTransactView: View {
         VStack(spacing: 8) {
             ForEach(viewModel.appUserReceiveOptions) { option in
                 let isSelected = viewModel.selectedAppUserReceiveOptionId == option.id
+                let isEnabled = viewModel.isAppUserReceiveOptionEnabled(option)
                 Button {
+                    guard isEnabled else { return }
                     viewModel.selectedAppUserReceiveOptionId = option.id
                     transferHaptic(.light)
                 } label: {
@@ -988,12 +990,18 @@ struct WalletTransactView: View {
                                 .foregroundStyle(.primary)
                                 .multilineTextAlignment(.leading)
                                 .lineLimit(2)
+                            if let reason = viewModel.appUserReceiveOptionUnavailableReason(option) {
+                                Text(reason)
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
 
                         Spacer(minLength: 0)
 
                         Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(isSelected ? .blue : .secondary)
+                            .foregroundStyle(isSelected && isEnabled ? .blue : .secondary)
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 11)
@@ -1003,10 +1011,12 @@ struct WalletTransactView: View {
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(isSelected ? Color.blue.opacity(0.28) : Color(.separator).opacity(0.22), lineWidth: 0.9)
+                            .stroke(isSelected && isEnabled ? Color.blue.opacity(0.28) : Color(.separator).opacity(0.22), lineWidth: 0.9)
                     )
                 }
                 .buttonStyle(.plain)
+                .disabled(!isEnabled)
+                .opacity(isEnabled ? 1 : 0.58)
             }
         }
     }
@@ -1629,7 +1639,7 @@ struct WalletTransactView: View {
     // MARK: - App user flow (modern UI)
 
     private var parsedTransferAmount: Double {
-        Double(viewModel.amountText.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: "")) ?? 0
+        WalletAmountParser.parse(viewModel.amountText)
     }
 
     private var isAppUserRecipientStepComplete: Bool {
@@ -1726,8 +1736,11 @@ struct WalletTransactView: View {
     // MARK: - Mobile money flow (modern UI)
 
     private var isMobileMoneyRecipientStepComplete: Bool {
-        guard let selectedId = viewModel.selectedBeneficiaryId.trimmedNonEmpty else { return false }
-        return activeBeneficiaryRecipients.contains { $0.id == selectedId }
+        guard let selectedId = viewModel.selectedBeneficiaryId.trimmedNonEmpty,
+              let beneficiary = activeBeneficiaryRecipients.first(where: { $0.id == selectedId }) else {
+            return false
+        }
+        return beneficiary.hasServerVerifiedStatus
     }
 
     private var isMobileMoneyAmountStepComplete: Bool {
@@ -1741,10 +1754,10 @@ struct WalletTransactView: View {
     }
 
     private var mobileMoneyRecipientStepSummary: String {
-        guard isMobileMoneyRecipientStepComplete,
-              let beneficiary = activeBeneficiaryRecipients.first(where: { $0.id == viewModel.selectedBeneficiaryId }) else {
+        guard let beneficiary = selectedMobileMoneyBeneficiary else {
             return "Not selected"
         }
+        guard beneficiary.hasServerVerifiedStatus else { return "Needs verification" }
         return beneficiary.name ?? "Recipient"
     }
 
@@ -1774,14 +1787,14 @@ struct WalletTransactView: View {
     @ViewBuilder
     private var modernMobileMoneyRecipientSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if isMobileMoneyRecipientStepComplete,
-               let beneficiary = selectedMobileMoneyBeneficiary {
+            if let beneficiary = selectedMobileMoneyBeneficiary {
                 MobileMoneyRecipientCard(
                     name: beneficiary.name ?? "Recipient",
                     country: beneficiary.country,
                     network: beneficiary.network,
                     phone: viewModel.isBankBeneficiary(beneficiary) ? viewModel.beneficiaryAccountDisplay(beneficiary) : beneficiary.phone,
                     verificationStatus: beneficiary.verificationStatus,
+                    isRouteVerified: beneficiary.hasServerVerifiedStatus,
                     isSelected: true,
                     accent: beneficiaryAccentColor,
                     onEdit: {
@@ -1792,6 +1805,32 @@ struct WalletTransactView: View {
                         showMobileRecipientSheet = true
                     }
                 )
+
+                if !beneficiary.hasServerVerifiedStatus {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "exclamationmark.shield.fill")
+                            .foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(viewModel.isBankBeneficiary(beneficiary) ? "This bank recipient needs verification." : "This mobile money recipient needs verification.")
+                                .font(.footnote.weight(.semibold))
+                            Text("Review the saved details and verify before requesting a quote or sending money.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                        Button("Verify") {
+                            editingBeneficiary = beneficiary
+                            showAddRecipientSheet = true
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    .padding(10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.orange.opacity(0.10))
+                    )
+                }
             }
 
             HStack(spacing: 8) {
@@ -1932,13 +1971,15 @@ struct WalletTransactView: View {
             let country = beneficiary.country?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let account = viewModel.beneficiaryAccountDisplay(beneficiary)
             let parts = [account, country].filter { !$0.isEmpty }
-            return parts.isEmpty ? "Bank account recipient" : parts.joined(separator: " • ")
+            let details = parts.isEmpty ? "Bank account recipient" : parts.joined(separator: " • ")
+            return beneficiary.hasServerVerifiedStatus ? details : "\(details) • Needs verification"
         }
         let network = beneficiary.network?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let phone = beneficiary.phone?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let country = beneficiary.country?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let parts = [network, phone, country].filter { !$0.isEmpty }
-        return parts.isEmpty ? "Mobile money recipient" : AppErrorMapper.neutralizingPartnerNames(parts.joined(separator: " • "))
+        let details = parts.isEmpty ? "Mobile money recipient" : AppErrorMapper.neutralizingPartnerNames(parts.joined(separator: " • "))
+        return beneficiary.hasServerVerifiedStatus ? details : "\(details) • Needs verification"
     }
 
     @ViewBuilder
@@ -2149,7 +2190,7 @@ struct WalletTransactView: View {
             }
 
             Label(
-                "Only verified funding methods can send. The selected delivery route is checked again before collection.",
+                "Only verified funding methods can send. Mobile money funding delivers only to mobile money; cards and verified US ACH can use any verified route.",
                 systemImage: "checkmark.shield.fill"
             )
             .font(.caption)
@@ -4613,6 +4654,7 @@ private struct AddBeneficiarySheet: View {
     @State private var confirmPhone = ""
     @State private var mobileRecipientVerification: MobileMoneyRecipientVerification?
     @State private var didConfirmMobileRecipient = false
+    @State private var mobileRecipientVerificationGeneration = 0
     @State private var bankRecipientVerification: BankRecipientVerification?
     @State private var didConfirmBankRecipient = false
     @State private var bankName = ""
@@ -4923,7 +4965,7 @@ private struct AddBeneficiarySheet: View {
     private var reusableSavedMobileVerificationId: String? {
         guard payoutKind == .mobileMoney,
               let saved = editingBeneficiary,
-              (saved.verificationStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "VERIFIED",
+              saved.hasServerVerifiedStatus,
               let savedId = saved.verificationId?.trimmedNonEmpty else { return nil }
         let sameName = (saved.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             .caseInsensitiveCompare(fullName.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
@@ -5746,13 +5788,28 @@ private struct AddBeneficiarySheet: View {
 
             Button {
                 localErrorMessage = nil
+                let requestedName = fullName
+                let requestedCountry = country
+                let requestedNetwork = network
+                let requestedPhone = mobileRecipientPhoneE164
+                let requestGeneration = mobileRecipientVerificationGeneration
                 Task {
                     let verification = await viewModel.verifyMobileMoneyRecipient(
-                        name: fullName,
-                        country: country,
-                        network: network,
-                        phone: mobileRecipientPhoneE164
+                        name: requestedName,
+                        country: requestedCountry,
+                        network: requestedNetwork,
+                        phone: requestedPhone
                     )
+                    // A late response must not validate recipient fields the
+                    // sender has changed while the provider was checking them.
+                    guard !Task.isCancelled,
+                          requestGeneration == mobileRecipientVerificationGeneration,
+                          requestedName == fullName,
+                          requestedCountry == country,
+                          requestedNetwork == network,
+                          requestedPhone == mobileRecipientPhoneE164 else {
+                        return
+                    }
                     mobileRecipientVerification = verification
                     didConfirmMobileRecipient = false
                     if let message = verification?.reasonMessage?.trimmedNonEmpty,
@@ -5865,8 +5922,11 @@ private struct AddBeneficiarySheet: View {
     }
 
     private func invalidateMobileRecipientVerification() {
+        mobileRecipientVerificationGeneration += 1
         mobileRecipientVerification = nil
         didConfirmMobileRecipient = false
+        localErrorMessage = nil
+        viewModel.errorMessage = nil
     }
 
     private func invalidateBankRecipientVerification() {
@@ -5889,7 +5949,11 @@ private struct AddBeneficiarySheet: View {
                         country: country,
                         institutionCode: sanitizedBankInstitutionCode,
                         accountNumber: normalizedAccountNumber,
-                        providerChannel: effectiveBankProviderChannel
+                        providerChannel: effectiveBankProviderChannel,
+                        recipientPhone: bankRecipientPhoneE164,
+                        recipientEmail: requiresSwiftRecipientDetails ? normalizedRecipientEmail : nil,
+                        recipientAddress: (requiresSwiftRecipientDetails || isUSRoutingBankRoute) ? normalizedRecipientAddress : nil,
+                        institutionAddress: requiresSwiftRecipientDetails ? normalizedInstitutionAddress : nil
                     )
                     bankRecipientVerification = verification
                     didConfirmBankRecipient = false

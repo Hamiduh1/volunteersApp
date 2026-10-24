@@ -336,10 +336,10 @@ struct DatingLikesYouSheet: View {
                     user: user,
                     profile: profile,
                     inviteState: viewModel.datingInviteState(for: profile.uid),
-                    isSendingInvite: viewModel.isSendingDatingInvitation(to: profile.uid),
+                    isSendingInvite: viewModel.isSendingDatingLike(to: profile.uid),
                     isBlocked: viewModel.isBlockedDatingProfile(profile.uid),
                     onSendChatInvitation: {
-                        Task { await viewModel.sendDatingChatInvitation(to: profile.uid) }
+                        Task { await viewModel.sendDatingLike(to: profile.uid) }
                     },
                     onBlockUser: {
                         Task { await viewModel.blockDatingProfile(profile) }
@@ -410,7 +410,7 @@ struct DatingLikesYouSheet: View {
                 .accessibilityLabel("Pass on \(profile.displayName)")
 
                 Button {
-                    Task { await viewModel.sendDatingChatInvitation(to: profile.uid) }
+                    Task { await viewModel.sendDatingLike(to: profile.uid) }
                 } label: {
                     Image(systemName: "heart.fill")
                         .font(.headline.weight(.bold))
@@ -418,7 +418,7 @@ struct DatingLikesYouSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.pink)
-                .disabled(viewModel.isSendingDatingInvitation(to: profile.uid))
+                .disabled(viewModel.isSendingDatingLike(to: profile.uid))
                 .accessibilityLabel("Like \(profile.displayName) back")
             }
         }

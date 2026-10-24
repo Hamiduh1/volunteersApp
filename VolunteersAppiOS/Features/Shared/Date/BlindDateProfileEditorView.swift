@@ -129,8 +129,10 @@ struct BlindDateProfileEditorView: View {
                             viewModel.moveExistingBlindMedia(from: IndexSet(integer: index), to: index - 1)
                         } label: {
                             Image(systemName: "arrow.up.circle")
+                                .frame(width: 44, height: 44)
                         }
                         .buttonStyle(.borderless)
+                        .accessibilityLabel("Move item \(index + 1) up")
                     }
 
                     if index < viewModel.existingBlindMediaUrls.count - 1 {
@@ -138,16 +140,20 @@ struct BlindDateProfileEditorView: View {
                             viewModel.moveExistingBlindMedia(from: IndexSet(integer: index), to: index + 2)
                         } label: {
                             Image(systemName: "arrow.down.circle")
+                                .frame(width: 44, height: 44)
                         }
                         .buttonStyle(.borderless)
+                        .accessibilityLabel("Move item \(index + 1) down")
                     }
 
                     Button(role: .destructive) {
                         viewModel.removeExistingBlindMedia(at: index)
                     } label: {
                         Image(systemName: "trash")
+                            .frame(width: 44, height: 44)
                     }
                     .buttonStyle(.borderless)
+                    .accessibilityLabel("Remove item \(index + 1)")
                 }
             }
         }

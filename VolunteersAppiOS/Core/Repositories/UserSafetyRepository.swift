@@ -110,6 +110,55 @@ final class UserSafetyRepository {
         )
     }
 
+    /// Writes the same `user_reports` shape Android uses so reports land in the owner moderation queue.
+    func reportUser(
+        reporterUid: String,
+        reporterName: String,
+        reportedUid: String,
+        reportedName: String,
+        reason: String,
+        details: String,
+        eventName: String,
+        source: String
+    ) async throws {
+        let cleanReporter = reporterUid.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanReported = reportedUid.trimmingCharacters(in: .whitespacesAndNewlines)
+        try assertCurrentUser(uid: cleanReporter)
+        guard !cleanReporter.isEmpty, !cleanReported.isEmpty, cleanReporter != cleanReported else {
+            throw NSError(
+                domain: "UserSafetyRepository",
+                code: 110,
+                userInfo: [NSLocalizedDescriptionKey: "Invalid user selected for reporting."]
+            )
+        }
+        let cleanReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanReason.isEmpty else {
+            throw NSError(
+                domain: "UserSafetyRepository",
+                code: 111,
+                userInfo: [NSLocalizedDescriptionKey: "Choose a reason for your report."]
+            )
+        }
+        let cleanDetails = String(details.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_000))
+
+        try await db.collection(FirestoreCollection.userReports.rawValue).addDocument(data: [
+            "reportingUserId": cleanReporter,
+            "reportedByUid": cleanReporter,
+            "reportingUserDisplayName": reporterName,
+            "reportedUserId": cleanReported,
+            "reportedUserName": reportedName,
+            "reason": cleanReason,
+            "reasonForReport": cleanDetails.isEmpty ? cleanReason : "\(cleanReason): \(cleanDetails)",
+            "description": cleanDetails,
+            "category": "Dating",
+            "eventName": eventName,
+            "context": eventName,
+            "source": source,
+            "status": "open",
+            "createdAt": FieldValue.serverTimestamp(),
+        ])
+    }
+
     func unblockUser(blockerUid: String, blockedUid: String) async throws {
         let cleanBlockerUid = blockerUid.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanBlockedUid = blockedUid.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -115,7 +115,7 @@ final class ConversationsListViewModel: ObservableObject {
 
     var canCreateGroup: Bool {
         let cleanName = groupNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !cleanName.isEmpty && selectedGroupMemberIds.count >= 1 && !isCreatingGroup
+        return !cleanName.isEmpty && selectedGroupMemberIds.count >= 2 && !isCreatingGroup
     }
 
     func refresh(user: AppSessionUser) async {

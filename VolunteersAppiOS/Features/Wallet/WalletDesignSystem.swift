@@ -349,6 +349,9 @@ struct MobileMoneyRecipientCard: View {
     let network: String?
     let phone: String?
     let verificationStatus: String?
+    /// Prefer the full server route state when it is available. A status alone
+    /// is not enough when the provider has marked the route as no longer valid.
+    var isRouteVerified: Bool? = nil
     var isSelected: Bool = false
     var accent: Color = WalletDesign.mobileMoneyAccent
     var onEdit: (() -> Void)? = nil
@@ -363,10 +366,13 @@ struct MobileMoneyRecipientCard: View {
     }
 
     private var isVerified: Bool {
-        BeneficiaryRecord.isServerVerifiedStatus(verificationStatus)
+        isRouteVerified ?? BeneficiaryRecord.isServerVerifiedStatus(verificationStatus)
     }
 
     private var verificationLabel: String {
+        if isRouteVerified != nil {
+            return isVerified ? "Verified" : "Needs verification"
+        }
         guard verificationStatus?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else { return "" }
         return isVerified ? "Verified" : "Needs verification"
     }

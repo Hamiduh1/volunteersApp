@@ -43,17 +43,9 @@ struct BlindDateMemberProfileView: View {
             .padding(.top, 12)
             .padding(.bottom, 28)
         }
-        .background(
-            LinearGradient(
-                colors: [
-                    Color(red: 0.97, green: 0.95, blue: 1.0),
-                    Color(.secondarySystemGroupedBackground).opacity(0.45)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
-        )
+        .background(BlindDateTheme.background)
+        .toolbarBackground(BlindDateTheme.backgroundTop, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .navigationTitle(profile.displayName)
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -61,20 +53,25 @@ struct BlindDateMemberProfileView: View {
     @ViewBuilder
     private var profileHeader: some View {
         VStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(
+            Group {
+                if let firstPhoto = profile.normalizedMediaURLs.first(where: { !DateHubViewModel.isVideoMediaURL($0) }) {
+                    DateHubCachedRemoteImage(urlString: firstPhoto, contentMode: .fill, accessibilityLabel: "\(profile.displayName) photo")
+                } else {
+                    ZStack {
                         LinearGradient(
                             colors: [Color.purple.opacity(0.88), Color.indigo.opacity(0.78)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
-                    )
-                    .frame(width: 84, height: 84)
-                Text(profile.profileInitials)
-                    .font(.title.weight(.bold))
-                    .foregroundStyle(.white)
+                        Text(profile.profileInitials)
+                            .font(.title.weight(.bold))
+                            .foregroundStyle(.white)
+                    }
+                }
             }
+            .frame(width: 96, height: 96)
+            .clipShape(Circle())
+            .overlay(Circle().stroke(BlindDateTheme.accent, lineWidth: 2))
 
             VStack(spacing: 6) {
                 Text(profile.displayName)
@@ -86,7 +83,9 @@ struct BlindDateMemberProfileView: View {
 
             HStack(spacing: 10) {
                 statChip(value: "\(profile.normalizedMediaURLs.count)", label: "Photos", tint: .purple)
-                statChip(value: profile.status.capitalized, label: "Status", tint: .indigo)
+                if let posted = profile.relativePostedLabel {
+                    statChip(value: posted, label: "Joined", tint: .indigo)
+                }
             }
         }
         .frame(maxWidth: .infinity)

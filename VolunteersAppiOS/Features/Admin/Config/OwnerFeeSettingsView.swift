@@ -186,7 +186,7 @@ struct OwnerFeeSettingsView: View {
             remittanceOverviewStrip
             remittancePreviewCard
 
-            feeSubsection(title: "Fixed fees (USD)", caption: "Charged in US dollars for the listed products and flows.") {
+            feeSubsection(title: "Fixed fees (USD)", caption: "Set a fee to 0 while testing. Saved amounts apply only to new Blind Date and sponsored campaign operations.") {
                 numberField("Blind date fee", text: $viewModel.blindDateFeeUsd, icon: "ticket.fill")
                     .keyboardType(.decimalPad)
                 numberField("Agent authorization fee", text: $viewModel.agentAuthorizationFeeUsd, icon: "person.badge.key.fill")

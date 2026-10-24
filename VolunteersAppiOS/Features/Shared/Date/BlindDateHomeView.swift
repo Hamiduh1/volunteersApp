@@ -109,7 +109,10 @@ struct BlindDateHomeView: View {
             BlindDatePaywallSheet(viewModel: viewModel, partner: context.partner)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
+                .environment(\.colorScheme, .dark)
+                .dateHubErrorAlert(viewModel)
         }
+        .environment(\.colorScheme, .dark)
     }
 
     // MARK: - Hero
@@ -139,7 +142,7 @@ struct BlindDateHomeView: View {
             if viewModel.hasActiveBlindPass {
                 HStack(spacing: 10) {
                     statTile(value: "\(readyPairCount)", label: "Ready to chat")
-                    statTile(value: "\(viewModel.receivedInvitations.count)", label: "Invites")
+                    statTile(value: "\(poolInvitations.count)", label: "Invites")
                     statTile(value: "\(viewModel.filteredBlindProfiles.count)", label: "In the pool")
                 }
             } else {
@@ -232,12 +235,12 @@ struct BlindDateHomeView: View {
 
     private var priceRow: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(viewModel.hasBlindPaymentPreview || viewModel.isStaffExempt ? viewModel.blindDatePriceLabel : "—")
+            Text(viewModel.blindDatePriceLabel)
                 .font(.system(size: 40, weight: .heavy, design: .rounded))
                 .foregroundStyle(.white)
                 .contentTransition(.numericText())
             VStack(alignment: .leading, spacing: 2) {
-                Text(viewModel.isStaffExempt ? "staff pass" : "per match")
+                Text(viewModel.isStaffExempt ? "staff pass" : "per chat")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.9))
                 if let estimate = viewModel.blindMobileMoneyLocalEstimate {
@@ -251,22 +254,45 @@ struct BlindDateHomeView: View {
 
     @ViewBuilder
     private var heroActions: some View {
+        if let loadError = viewModel.blindOverviewLoadError, !viewModel.hasLoadedBlindOverview {
+            VStack(alignment: .leading, spacing: 10) {
+                Label(loadError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                secondaryButton("Try again", systemImage: "arrow.clockwise") {
+                    Task { await viewModel.retryBlindOverview() }
+                }
+            }
+        } else if !viewModel.hasLoadedBlindOverview {
+            HStack(spacing: 10) {
+                ProgressView().tint(.white)
+                Text("Checking your pass…")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+            .frame(maxWidth: .infinity, minHeight: 50)
+        } else {
+            loadedHeroActions
+        }
+    }
+
+    @ViewBuilder
+    private var loadedHeroActions: some View {
         switch viewModel.blindStatus {
         case .notJoined, .expired:
-            primaryButton(
-                viewModel.blindDateRequiresPayment ? "Get your pass · \(viewModel.blindDatePriceLabel)" : "Join Blind Date",
-                systemImage: "ticket.fill"
-            ) {
+            primaryButton(viewModel.blindDatePricedTitle("Get your pass"), systemImage: "ticket.fill") {
                 paywall = BlindDatePaywallContext(partner: nil)
             }
         case .awaitingPayment:
-            if viewModel.isBlindMobileMoneyPaymentPending {
+            VStack(spacing: 10) {
+                if !viewModel.isBlindMobileMoneyPaymentPending {
+                    // Resuming reuses the pending checkout session instead of charging twice.
+                    primaryButton("Continue to secure checkout", systemImage: "lock.fill", isBusy: viewModel.isProcessingBlindPayment) {
+                        Task { await viewModel.payForBlindDate(using: .stripeCard) }
+                    }
+                }
                 secondaryButton("Check payment status", systemImage: "arrow.clockwise") {
                     Task { await viewModel.reloadBlindDateState() }
-                }
-            } else {
-                primaryButton("Continue to secure checkout", systemImage: "lock.fill", isBusy: viewModel.isProcessingBlindPayment) {
-                    Task { await viewModel.payForBlindDate(using: .stripeCard) }
                 }
             }
         case .matched:
@@ -276,10 +302,7 @@ struct BlindDateHomeView: View {
                         onOpenChat(chatId)
                     }
                 }
-                secondaryButton(
-                    viewModel.blindDateRequiresPayment ? "Meet someone new · \(viewModel.blindDatePriceLabel)" : "Meet someone new",
-                    systemImage: "arrow.triangle.2.circlepath"
-                ) {
+                secondaryButton(viewModel.blindDatePricedTitle("Meet someone new"), systemImage: "arrow.triangle.2.circlepath") {
                     paywall = BlindDatePaywallContext(partner: nil)
                 }
             }
@@ -300,7 +323,16 @@ struct BlindDateHomeView: View {
         VStack(alignment: .leading, spacing: 12) {
             sectionTitle("Your matches", subtitle: "People you matched with on Dating Loop", count: viewModel.blindDatePairings.count)
 
-            if viewModel.blindDatePairings.isEmpty {
+            if viewModel.blindDatePairings.isEmpty && !viewModel.hasLoadedDatingProfiles {
+                HStack(spacing: 10) {
+                    ProgressView().tint(.white)
+                    Text("Loading your matches…")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+                .frame(maxWidth: .infinity, minHeight: 88)
+                .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(BlindDateTheme.card))
+            } else if viewModel.blindDatePairings.isEmpty {
                 emptyCard(
                     systemImage: "heart.text.square",
                     title: "No matches yet",
@@ -417,7 +449,7 @@ struct BlindDateHomeView: View {
                 Task { _ = await viewModel.startBlindDateChat(with: uid) }
             }
         case .needsMyPass:
-            pillButton(viewModel.blindDateRequiresPayment ? "Unlock · \(viewModel.blindDatePriceLabel)" : "Unlock", filled: true) {
+            pillButton(viewModel.blindDatePricedTitle("Unlock chat"), filled: true) {
                 paywall = BlindDatePaywallContext(partner: pairing.profile)
             }
         case .invitedPartner, .waitingForPartnerPass:
@@ -481,8 +513,10 @@ struct BlindDateHomeView: View {
                             Image(systemName: "xmark")
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(.white.opacity(0.55))
-                                .frame(width: 28, height: 28)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
+                        .padding(-8)
                         .accessibilityLabel("Dismiss comment from \(name)")
                     }
                     Text("“\(comment.text)”")
@@ -507,7 +541,7 @@ struct BlindDateHomeView: View {
                 pillButton(
                     "Like back & reply",
                     filled: true,
-                    isBusy: viewModel.isSendingDatingInvitation(to: comment.senderId)
+                    isBusy: viewModel.isSendingDatingLike(to: comment.senderId)
                 ) {
                     Task { await viewModel.replyToDatingComment(comment) }
                 }
@@ -529,7 +563,9 @@ struct BlindDateHomeView: View {
 
     private var poolInvitations: [BlindDateInvitationRecord] {
         let matchIds = Set(viewModel.blindDatePairings.map(\.id))
-        return viewModel.receivedInvitations.filter { !matchIds.contains($0.senderId) }
+        return viewModel.receivedInvitations.filter {
+            !matchIds.contains($0.senderId) && !viewModel.isBlockedDatingProfile($0.senderId)
+        }
     }
 
     private var invitationsSection: some View {
@@ -567,7 +603,7 @@ struct BlindDateHomeView: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.subheadline.weight(.bold))
-                        .frame(width: 38, height: 34)
+                        .frame(width: 44, height: 44)
                         .foregroundStyle(.white)
                         .background(Capsule().fill(.white.opacity(0.12)))
                 }
@@ -620,7 +656,11 @@ struct BlindDateHomeView: View {
                         .padding(.vertical, 7)
                         .foregroundStyle(selected ? .black : .white)
                         .background(Capsule().fill(selected ? AnyShapeStyle(BlindDateTheme.accent) : AnyShapeStyle(Color.white.opacity(0.1))))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .sensoryFeedback(.selection, trigger: selected)
                     }
                 }
             }
@@ -703,7 +743,7 @@ struct BlindDateHomeView: View {
     }
 
     private var finePrint: some View {
-        Text("One pass covers one match. When your chat opens, the pass is used. Payments are processed securely and the price is set by Volunteers App.")
+        Text("Liking is free. To chat, you each need a Blind Date pass (1 pass = 1 chat). The pass is used when your chat opens. Payments are processed securely.")
             .font(.caption2)
             .foregroundStyle(.white.opacity(0.5))
             .frame(maxWidth: .infinity, alignment: .center)
@@ -840,7 +880,7 @@ struct BlindDateHomeView: View {
             .font(.subheadline.weight(.bold))
             .foregroundStyle(filled ? .black : .white)
             .padding(.horizontal, 14)
-            .frame(minHeight: 34)
+            .frame(minHeight: 44)
             .background(
                 Capsule().fill(filled ? AnyShapeStyle(BlindDateTheme.accent) : AnyShapeStyle(Color.white.opacity(0.12)))
             )
@@ -929,7 +969,7 @@ struct BlindDatePaywallSheet: View {
                     perk("lock.shield.fill", "Private one-on-one chat, only for the two of you")
                     perk("checkmark.seal.fill", "Everyone here paid to be here. Serious people only")
                     perk("text.bubble.fill", "Reply to the comments people left on your profile")
-                    perk("ticket.fill", "One pass covers one match. Get another when you're ready")
+                    perk("ticket.fill", "Liking is free. To chat, you each need a pass: 1 pass = 1 chat")
                 }
                 .padding(18)
                 .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(BlindDateTheme.card))
@@ -958,8 +998,10 @@ struct BlindDatePaywallSheet: View {
                     .foregroundStyle(.white)
                     .frame(width: 34, height: 34)
                     .background(Circle().fill(.white.opacity(0.15)))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
             }
-            .padding(16)
+            .padding(11)
             .accessibilityLabel("Close")
         }
         .task {
@@ -1004,15 +1046,29 @@ struct BlindDatePaywallSheet: View {
                     .multilineTextAlignment(.center)
             }
 
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(viewModel.hasBlindPaymentPreview || viewModel.isStaffExempt ? viewModel.blindDatePriceLabel : "—")
-                    .font(.system(size: 52, weight: .heavy, design: .rounded))
-                    .foregroundStyle(BlindDateTheme.accent)
-                if !isFree {
-                    Text("/ match")
-                        .font(.headline)
-                        .foregroundStyle(.white.opacity(0.7))
+            if viewModel.isBlindDatePriceKnown {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(viewModel.blindDatePriceLabel)
+                        .font(.system(size: 52, weight: .heavy, design: .rounded))
+                        .foregroundStyle(BlindDateTheme.accent)
+                    if !isFree {
+                        Text("/ chat")
+                            .font(.headline)
+                            .foregroundStyle(.white.opacity(0.7))
+                    }
                 }
+            } else {
+                Button {
+                    Task { await viewModel.refreshBlindDatePaymentPreview() }
+                } label: {
+                    Label("Couldn't load the price · Retry", systemImage: "arrow.clockwise")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 44)
+                        .background(Capsule().fill(.white.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(.top, 28)

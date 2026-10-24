@@ -5,6 +5,10 @@ import FirebaseFirestore
 import SwiftUI
 import UIKit
 
+extension Notification.Name {
+    static let authSessionRoutingMayResume = Notification.Name("AuthSessionRoutingMayResume")
+}
+
 struct AppSessionUser {
     let uid: String
     let email: String?
@@ -21,6 +25,11 @@ final class AuthSessionTransitionCoordinator {
     static let shared = AuthSessionTransitionCoordinator()
 
     var suppressSessionRouting = false
+
+    func resumeSessionRouting() {
+        suppressSessionRouting = false
+        NotificationCenter.default.post(name: .authSessionRoutingMayResume, object: nil)
+    }
 
     private init() {}
 }
@@ -41,6 +50,7 @@ final class SessionManager: ObservableObject {
     private var fcmTokenObserver: NSObjectProtocol?
     private var voipTokenObserver: NSObjectProtocol?
     private var didBecomeActiveObserver: NSObjectProtocol?
+    private var sessionRoutingResumeObserver: NSObjectProtocol?
     private var incomingCallListeners: [ListenerRegistration] = []
     private var userDocumentListener: ListenerRegistration?
     private var observedUserDocumentSignature: String?
@@ -91,6 +101,14 @@ final class SessionManager: ObservableObject {
             guard let self else { return }
             Task { await self.ensureRealtimeSocialInboxReady() }
         }
+        sessionRoutingResumeObserver = NotificationCenter.default.addObserver(
+            forName: .authSessionRoutingMayResume,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            Task { await self.handleAuthChange(AuthService.shared.currentUser) }
+        }
         start()
     }
 
@@ -108,6 +126,9 @@ final class SessionManager: ObservableObject {
         }
         if let didBecomeActiveObserver {
             NotificationCenter.default.removeObserver(didBecomeActiveObserver)
+        }
+        if let sessionRoutingResumeObserver {
+            NotificationCenter.default.removeObserver(sessionRoutingResumeObserver)
         }
     }
 
@@ -222,6 +243,10 @@ final class SessionManager: ObservableObject {
         do {
             let (effectiveUser, userDoc, emailVerified, phoneVerified) =
                 try await resolveVerificationState(for: user)
+            if !isCurrentPhoneSession(userDoc.data() ?? [:]) {
+                signOutBecauseAnotherPhoneBecameActive()
+                return
+            }
             if !emailVerified && !phoneVerified {
                 startupFallbackTask?.cancel()
                 startUserDocumentListenerIfNeeded(uid: effectiveUser.uid)
@@ -287,6 +312,10 @@ final class SessionManager: ObservableObject {
                 if error != nil { return }
                 guard let data = snapshot?.data() else { return }
                 Task { @MainActor in
+                    if !self.isCurrentPhoneSession(data) {
+                        self.signOutBecauseAnotherPhoneBecameActive()
+                        return
+                    }
                     let signature = self.sessionRoutingSignature(from: data)
                     guard signature != self.observedUserDocumentSignature else { return }
                     self.observedUserDocumentSignature = signature
@@ -313,6 +342,7 @@ final class SessionManager: ObservableObject {
         let phoneVerifiedAt = (data["phoneVerifiedAt"] as? Timestamp)?.seconds.description ?? ""
         let mobileMoneyPhoneOtpVerifiedAt =
             (data["mobileMoneyPhoneOtpVerifiedAt"] as? Timestamp)?.seconds.description ?? ""
+        let activeDeviceId = (data["activeDeviceId"] as? String) ?? ""
 
         return [
             role,
@@ -324,7 +354,24 @@ final class SessionManager: ObservableObject {
             emailVerifiedAt,
             phoneVerifiedAt,
             mobileMoneyPhoneOtpVerifiedAt,
+            activeDeviceId,
         ].joined(separator: "|")
+    }
+
+    private func isCurrentPhoneSession(_ data: [String: Any]) -> Bool {
+        let activeDeviceId = (data["activeDeviceId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return activeDeviceId.isEmpty || activeDeviceId == DeviceSessionIdentity.identifier
+    }
+
+    private func signOutBecauseAnotherPhoneBecameActive() {
+        ChatSoundEffects.shared.stopCallRing()
+        ActiveCallCoordinator.shared.dismiss()
+        removeIncomingCallListeners()
+        removeUserDocumentListener()
+        presenceHeartbeatTask?.cancel()
+        presenceHeartbeatTask = nil
+        try? AuthService.shared.signOut()
     }
 
     private func resolveVerificationState(
@@ -738,6 +785,8 @@ final class SessionManager: ObservableObject {
                 data: [
                     "apnsVoipToken": cleanHex,
                     "apnsVoipUsesSandbox": PushTokenEnvironment.voipUsesSandboxPayloadValue,
+                    "deviceId": DeviceSessionIdentity.identifier,
+                    "platform": "ios",
                 ],
                 requiresAppCheck: true
             )
@@ -768,6 +817,8 @@ final class SessionManager: ObservableObject {
                 function: .registerUserPushTokens,
                 data: [
                     "fcmToken": cleanToken,
+                    "deviceId": DeviceSessionIdentity.identifier,
+                    "platform": "ios",
                 ],
                 requiresAppCheck: true
             )

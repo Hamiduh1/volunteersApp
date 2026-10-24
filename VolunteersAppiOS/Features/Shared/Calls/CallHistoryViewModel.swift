@@ -1,7 +1,6 @@
 import Foundation
 import Combine
 import FirebaseCore
-import FirebaseCore
 
 enum CallHistoryFilter: String, CaseIterable, Identifiable {
     case all
@@ -10,7 +9,14 @@ enum CallHistoryFilter: String, CaseIterable, Identifiable {
     case missed
 
     var id: String { rawValue }
-    var title: String { rawValue.capitalized }
+    var title: String {
+        switch self {
+        case .all: return "All"
+        case .audio: return "Voice"
+        case .video: return "Video"
+        case .missed: return "Missed"
+        }
+    }
 }
 
 enum CallDirectionFilter: String, CaseIterable, Identifiable {
@@ -60,7 +66,6 @@ final class CallHistoryViewModel: ObservableObject {
         didSet { resetVisibleLimit() }
     }
     @Published var isLoading = false
-    @Published var statusMessage: String?
     @Published var errorMessage: String?
     @Published private(set) var visibleLimit = pageSize
     @Published private(set) var deletingCallLogIds: Set<String> = []
@@ -77,7 +82,10 @@ final class CallHistoryViewModel: ObservableObject {
         case .video:
             byType = callLogs.filter { (($0.type ?? $0.callType ?? "").lowercased() == "video") }
         case .missed:
-            byType = callLogs.filter { ($0.status ?? "").lowercased() == "missed" }
+            byType = callLogs.filter {
+                ($0.status ?? "").lowercased() == "missed" ||
+                ($0.direction ?? "").lowercased() == "missed"
+            }
         }
 
         let byDirection: [CallLogRecord]
@@ -167,15 +175,11 @@ final class CallHistoryViewModel: ObservableObject {
     func refresh(user: AppSessionUser) async {
         isLoading = true
         errorMessage = nil
-        statusMessage = nil
         defer { isLoading = false }
 
         do {
             callLogs = try await repository.fetchCallLogs(uid: user.uid)
             resetVisibleLimit()
-            statusMessage = callLogs.isEmpty
-                ? "No call records found."
-                : "Loaded \(callLogs.count) call records (\(missedCount) missed)."
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }
@@ -209,9 +213,6 @@ final class CallHistoryViewModel: ObservableObject {
             if visibleLimit > Self.pageSize {
                 visibleLimit = max(Self.pageSize, min(visibleLimit, filteredCallGroups.count + 1))
             }
-            statusMessage = calls.count == 1
-                ? "Call record removed."
-                : "\(calls.count) missed call records removed."
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }

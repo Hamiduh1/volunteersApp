@@ -235,5 +235,15 @@ struct LoginView: View {
         }
         .navigationTitle("Sign In")
         .navigationBarTitleDisplayMode(.inline)
+        .alert("Signed in on another phone", isPresented: $viewModel.showOtherPhoneConfirmation) {
+            Button("Log out other phone", role: .destructive) {
+                Task { await viewModel.confirmOtherPhoneSignOut() }
+            }
+            Button("Keep other phone signed in", role: .cancel) {
+                viewModel.keepOtherPhoneSignedIn()
+            }
+        } message: {
+            Text("For your privacy, this account can be active on one phone at a time. Do you want to sign out the other phone and continue here?")
+        }
     }
 }

@@ -36,11 +36,6 @@ enum DateHubSharedViews {
                 .frame(width: 40, height: 40)
                 .background(Circle().fill(tint.opacity(0.16)))
             VStack(alignment: .leading, spacing: 4) {
-                Text("Refreshed experience")
-                    .font(.caption2.weight(.semibold))
-                    .textCase(.uppercase)
-                    .tracking(0.8)
-                    .foregroundStyle(tint)
                 Text(title)
                     .font(.headline.weight(.semibold))
                 Text(subtitle)
@@ -226,6 +221,20 @@ enum DateHubSharedViews {
             .shadow(color: Color.black.opacity(0.12), radius: 8, x: 0, y: 4)
             .padding(.horizontal, 16)
             .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+}
+
+extension View {
+    /// The hub's alert can't present over a sheet, so sheets attach their own copy.
+    func dateHubErrorAlert(_ viewModel: DateHubViewModel) -> some View {
+        alert("Something went wrong", isPresented: Binding(
+            get: { viewModel.errorMessage != nil },
+            set: { if !$0 { viewModel.errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(viewModel.errorMessage ?? "")
+        }
     }
 }
 

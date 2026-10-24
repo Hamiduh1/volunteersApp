@@ -110,6 +110,32 @@ struct ReceivedDatingLoopLikes {
     var superLikerIds: Set<String>
 }
 
+private final class LatestSnapshotGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var issued = 0
+    private var delivered = 0
+
+    func issue() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        issued += 1
+        return issued
+    }
+
+    func claim(_ ticket: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard ticket > delivered else { return false }
+        delivered = ticket
+        return true
+    }
+}
+
+enum DatingLikeWriteResult {
+    case created
+    case alreadyExists(DatingLoopInviteState)
+}
+
 final class DateRepository {
     private static let blindDateMatchHoldInterval: TimeInterval = 3 * 24 * 60 * 60
 
@@ -144,12 +170,14 @@ final class DateRepository {
         limit: Int = 200,
         onChange: @escaping (Result<DatingProfilesPayload, Error>) -> Void
     ) -> ListenerRegistration {
-        db.collection(FirestoreCollection.datingProfiles.rawValue)
+        let gate = LatestSnapshotGate()
+        return db.collection(FirestoreCollection.datingProfiles.rawValue)
             .order(by: "createdAt", descending: true)
             .limit(to: limit)
             .addSnapshotListener { snapshot, error in
+                let ticket = gate.issue()
                 if let error {
-                    onChange(.failure(error))
+                    if gate.claim(ticket) { onChange(.failure(error)) }
                     return
                 }
                 guard let snapshot else { return }
@@ -160,9 +188,10 @@ final class DateRepository {
                             currentUid: currentUid,
                             limit: limit
                         )
-                        onChange(.success(payload))
+                        // Each snapshot resolves asynchronously; never let an older one overwrite a newer one.
+                        if gate.claim(ticket) { onChange(.success(payload)) }
                     } catch {
-                        onChange(.failure(error))
+                        if gate.claim(ticket) { onChange(.failure(error)) }
                     }
                 }
             }
@@ -508,10 +537,19 @@ final class DateRepository {
                 userInfo: [NSLocalizedDescriptionKey: "Write a comment first."]
             )
         }
-        try await db.collection(FirestoreCollection.users.rawValue)
+        let commentRef = db.collection(FirestoreCollection.users.rawValue)
             .document(recipientId)
             .collection(FirestoreSubcollection.datingComments.rawValue)
             .document(currentUid)
+        if let lastSent = (try? await commentRef.getDocument())?.get("updatedAt") as? Timestamp,
+           Date().timeIntervalSince(lastSent.dateValue()) < 24 * 60 * 60 {
+            throw NSError(
+                domain: "DateRepository",
+                code: 5011,
+                userInfo: [NSLocalizedDescriptionKey: "You already commented on this profile today. You can update your comment after 24 hours, or like them to match."]
+            )
+        }
+        try await commentRef
             .setData([
                 "senderId": currentUid,
                 "senderName": String(senderName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80)),
@@ -893,12 +931,19 @@ final class DateRepository {
         }
     }
 
-    func sendDatingChatInvitation(currentUid: String, recipientId: String, superLike: Bool = false) async throws {
+    /// Persists a Dating Loop like. The backing collection is shared with legacy invitations,
+    /// but Dating Loop likes never create or unlock a chat by themselves.
+    func sendDatingLike(
+        currentUid: String,
+        recipientId: String,
+        superLike: Bool = false
+    ) async throws -> DatingLikeWriteResult {
+        try assertSessionUid(currentUid)
         guard !recipientId.isEmpty, recipientId != currentUid else {
             throw NSError(
                 domain: "DateRepository",
                 code: 5004,
-                userInfo: [NSLocalizedDescriptionKey: "Invalid chat invitation target."]
+                userInfo: [NSLocalizedDescriptionKey: "Invalid Dating Loop profile."]
             )
         }
 
@@ -907,7 +952,22 @@ final class DateRepository {
             throw NSError(
                 domain: "DateRepository",
                 code: 5007,
-                userInfo: [NSLocalizedDescriptionKey: "You cannot invite a user you have blocked."]
+                userInfo: [NSLocalizedDescriptionKey: "You cannot like a user you have blocked."]
+            )
+        }
+
+        async let senderProfile = db.collection(FirestoreCollection.datingProfiles.rawValue)
+            .document(currentUid)
+            .getDocument()
+        async let recipientProfile = db.collection(FirestoreCollection.datingProfiles.rawValue)
+            .document(recipientId)
+            .getDocument()
+        let (senderProfileDoc, recipientProfileDoc) = try await (senderProfile, recipientProfile)
+        guard senderProfileDoc.exists, recipientProfileDoc.exists else {
+            throw NSError(
+                domain: "DateRepository",
+                code: 5008,
+                userInfo: [NSLocalizedDescriptionKey: "This Dating Loop profile is no longer available."]
             )
         }
 
@@ -927,10 +987,13 @@ final class DateRepository {
 
         let existing = try await inviteRef.getDocument()
         if existing.exists {
+            if let state = datingLoopInviteState(from: existing.data() ?? [:]) {
+                return .alreadyExists(state)
+            }
             throw NSError(
                 domain: "DateRepository",
                 code: 5005,
-                userInfo: [NSLocalizedDescriptionKey: "Invitation already sent to this user."]
+                userInfo: [NSLocalizedDescriptionKey: "A chat request with this member is already pending."]
             )
         }
 
@@ -945,6 +1008,7 @@ final class DateRepository {
             ],
             merge: true
         )
+        return .created
     }
 
     static let datingLoopSuperLikeContext = "Dating Loop Super Like"
@@ -1302,9 +1366,10 @@ final class DateRepository {
         switch normalized {
         case "active":
             return .active
-        case "matched":
+        // A legacy rejoin checkout is still a matched member who pays through rejoinBlindDate.
+        case "matched", "awaiting_rejoin_payment":
             return .matched
-        case "awaiting_payment", "awaiting_rejoin_payment":
+        case "awaiting_payment":
             return .awaitingPayment
         case "expired":
             return .expired

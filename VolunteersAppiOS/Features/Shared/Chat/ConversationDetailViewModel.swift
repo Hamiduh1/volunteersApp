@@ -829,24 +829,25 @@ final class ConversationDetailViewModel: ObservableObject {
         }
     }
 
-    func startCall(user: AppSessionUser, conversationId: String, isVideo: Bool) async {
+    @discardableResult
+    func startCall(user: AppSessionUser, conversationId: String, isVideo: Bool) async -> Bool {
         let cleanConversationId = activeConversationId(fallback: conversationId)
         guard !cleanConversationId.isEmpty else {
             errorMessage = "Conversation is still loading. Please try the call again."
-            return
+            return false
         }
         let key = "\(cleanConversationId):\(isVideo ? "video" : "audio")"
         guard !initiatingCallKeys.contains(key), !isInitiatingOutboundCall(conversationId: cleanConversationId) else {
             errorMessage = "This call is already starting."
-            return
+            return false
         }
         guard !activeCalls.hasActiveCall else {
             errorMessage = "Finish the current call before starting another one."
-            return
+            return false
         }
         guard !isSending, !isUploadingMedia, !isLeavingGroup else {
             errorMessage = "Finish the current chat action before starting a call."
-            return
+            return false
         }
 
         initiatingCallKeys.insert(key)
@@ -881,8 +882,10 @@ final class ConversationDetailViewModel: ObservableObject {
                 )
             )
             await refresh(user: user, conversationId: cleanConversationId)
+            return true
         } catch {
             errorMessage = friendlyCallError(AppErrorMapper.message(from: error))
+            return false
         }
     }
 

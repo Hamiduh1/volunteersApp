@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Private note sent with a like. Only the profile owner sees it; replies happen on Blind Date.
+/// Private note on a profile. Only the profile owner sees it; replies happen on Blind Date.
 struct DatingCommentComposerSheet: View {
     let profile: DatingProfileRecord
     let onSend: (String) async -> Bool
@@ -30,7 +30,7 @@ struct DatingCommentComposerSheet: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Comment on \(profile.displayName)'s profile")
                                 .font(.headline)
-                            Text("Sent with a like")
+                            Text("Only \(profile.displayName) sees this. You can update it once a day.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

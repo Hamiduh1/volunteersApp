@@ -229,9 +229,9 @@ struct DatingLoopBrowseView: View {
                 } else {
                     DatingLoopInviteActionButton(
                         inviteState: viewModel.datingInviteState(for: profile.uid),
-                        isSending: viewModel.isSendingDatingInvitation(to: profile.uid)
+                        isSending: viewModel.isSendingDatingLike(to: profile.uid)
                     ) {
-                        Task { await viewModel.sendDatingChatInvitation(to: profile.uid) }
+                        Task { await viewModel.sendDatingLike(to: profile.uid) }
                     }
                 }
             }

@@ -47,6 +47,10 @@ enum IncomingPushDispatchCoordinator {
         completion: (() -> Void)? = nil
     ) {
         let flat = flattenedStringFields(userInfo)
+        guard isPayloadForCurrentDevice(flat) else {
+            completion?()
+            return
+        }
         let type = (flat["type"] ?? "").lowercased()
 
         switch type {
@@ -66,6 +70,13 @@ enum IncomingPushDispatchCoordinator {
         Auth.auth().currentUser?.uid
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .nilIfEmpty
+    }
+
+    /// Drops delayed notifications addressed to a different installation after an account switches phones.
+    private static func isPayloadForCurrentDevice(_ flat: [String: String]) -> Bool {
+        let targetDeviceId = (flat["targetDeviceId"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return targetDeviceId.isEmpty || targetDeviceId == DeviceSessionIdentity.identifier
     }
 
     /// When `receiverId` is present, it must match the signed-in user (prevents stale/shared-device rings).
@@ -135,6 +146,9 @@ enum IncomingPushDispatchCoordinator {
                     return
                 }
                 // CallKit unavailable (rare) — fall back to in-app ring + prompt.
+                // This device has still surfaced a real incoming-call UI, so acknowledge it to
+                // the caller just as the CallKit path does.
+                CallKitIncomingCallCoordinator.markRingingOnThisDevice(callId: callId)
                 ChatSoundEffects.shared.startCallRing(isOutgoing: false)
                 ActiveCallCoordinator.shared.setIncomingPromptActive(true)
                 var userInfo: [AnyHashable: Any] = [:]
@@ -167,6 +181,15 @@ enum IncomingPushDispatchCoordinator {
         let callId = (flat["callId"] ?? flat["sessionId"] ?? flat["callSessionId"] ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !callId.isEmpty else {
+            completion?()
+            return
+        }
+
+        // An accepted session clears its ringing mirror. During a rollout an
+        // older backend can still send a late cancellation for that cleanup;
+        // never let it tear down the call the receiver has already answered.
+        if ActiveCallCoordinator.shared.activeCall?.id
+            .trimmingCharacters(in: .whitespacesAndNewlines) == callId {
             completion?()
             return
         }

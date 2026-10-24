@@ -10,6 +10,7 @@ struct ConversationDetailView: View {
     let conversationId: String
     @StateObject private var viewModel = ConversationDetailViewModel()
     @ObservedObject private var activeCallCoordinator = ActiveCallCoordinator.shared
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var composerFocused: Bool
 
@@ -999,7 +1000,7 @@ struct ConversationDetailView: View {
         ToolbarItemGroup(placement: .topBarTrailing) {
             Button {
                 composerFocused = false
-                Task { await viewModel.startCall(user: user, conversationId: conversationId, isVideo: true) }
+                Task { await startCallAndCloseConversation(isVideo: true) }
             } label: {
                 toolbarCallIcon("video", isLoading: viewModel.isInitiatingCall(conversationId: conversationId, isVideo: true))
             }
@@ -1013,7 +1014,7 @@ struct ConversationDetailView: View {
 
             Button {
                 composerFocused = false
-                Task { await viewModel.startCall(user: user, conversationId: conversationId, isVideo: false) }
+                Task { await startCallAndCloseConversation(isVideo: false) }
             } label: {
                 toolbarCallIcon("phone", isLoading: viewModel.isInitiatingCall(conversationId: conversationId, isVideo: false))
             }
@@ -1045,6 +1046,16 @@ struct ConversationDetailView: View {
                 .accessibilityHint("Leave this group or manage group actions.")
             }
         }
+    }
+
+    @MainActor
+    private func startCallAndCloseConversation(isVideo: Bool) async {
+        guard await viewModel.startCall(user: user, conversationId: conversationId, isVideo: isVideo) else {
+            return
+        }
+
+        // The app-wide call overlay stays presented after this chat detail closes.
+        dismiss()
     }
 
     @ViewBuilder

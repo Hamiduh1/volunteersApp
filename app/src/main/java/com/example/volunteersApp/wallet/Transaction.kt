@@ -1,6 +1,7 @@
 package com.example.volunteersApp.wallet
 
 import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.Exclude
 import com.google.firebase.firestore.ServerTimestamp
 import java.text.SimpleDateFormat
@@ -141,4 +142,119 @@ sealed class PaymentMethod {
         val type: String = "",
         override val isDefault: Boolean = false
     ) : PaymentMethod()
+}
+
+/**
+ * Decodes the server-owned payment-method document shared by iOS and Android.
+ * The backend and iOS support a few legacy aliases, so Android must do the
+ * same instead of dropping a valid method solely because its field name varies.
+ */
+object PaymentMethodDocumentParser {
+    fun parse(document: DocumentSnapshot): PaymentMethod? {
+        val data = document.data ?: return null
+        val type = normalizedType(data.stringValue("type", "methodType"))
+        val id = document.id
+        val isDefault = data.booleanValue("isDefault")
+
+        return when {
+            type in cardTypes -> {
+                val last4 = data.stringValue("last4", "accountLast4", "maskedLast4")
+                    .ifBlank { lastFour(data.stringValue("cardNumber")) }
+                PaymentMethod.CreditCard(
+                    id = id,
+                    label = data.stringValue("label").ifBlank { "Card ending in $last4" },
+                    cardHolderName = data.stringValue("cardHolderName", "holderName", "name"),
+                    cardNumber = data.stringValue("cardNumber"),
+                    expiryDate = data.stringValue("expiryDate"),
+                    brand = data.stringValue("brand", "network", "provider"),
+                    last4 = last4,
+                    isDefault = isDefault,
+                    externalAccountId = data.stringValueOrNull("externalAccountId", "stripeExternalAccountId"),
+                    chargePaymentMethodId = data.stringValueOrNull("chargePaymentMethodId"),
+                    stripePaymentMethodId = data.stringValueOrNull("stripePaymentMethodId"),
+                    requiresRelinkForCharges = data.booleanValue("requiresRelinkForCharges")
+                )
+            }
+            type in bankTypes -> {
+                val bankName = data.stringValue("bankName", "bank", "institutionName", "label")
+                val accountNumber = data.stringValue("accountNumber")
+                val last4 = data.stringValue("last4", "accountLast4", "maskedLast4")
+                    .ifBlank { lastFour(accountNumber) }
+                PaymentMethod.BankAccount(
+                    id = id,
+                    label = data.stringValue("label").ifBlank { bankName.ifBlank { "Bank account" } },
+                    bankName = bankName,
+                    accountHolderName = data.stringValue("accountHolderName", "holderName", "name", "registeredName"),
+                    accountNumber = accountNumber,
+                    last4 = last4,
+                    country = data.stringValue("country", "countryCode"),
+                    currency = data.stringValue("currency"),
+                    isDefault = isDefault,
+                    externalAccountId = data.stringValueOrNull("externalAccountId", "stripeExternalAccountId"),
+                    chargeSourceId = data.stringValueOrNull("chargeSourceId"),
+                    chargeSourceStatus = data.stringValueOrNull("chargeSourceStatus")
+                )
+            }
+            type in mobileMoneyTypes -> {
+                val phone = data.stringValue("phoneNumber", "phone", "mobileNumber")
+                val network = data.stringValue("network", "brand", "provider")
+                PaymentMethod.MobileMoney(
+                    id = id,
+                    label = data.stringValue("label").ifBlank { "$network ($phone)" },
+                    phoneNumber = phone,
+                    network = network,
+                    registeredName = data.stringValue("registeredName", "accountHolderName", "holderName", "name"),
+                    country = data.stringValue("country", "countryCode"),
+                    dialCode = data.stringValue("dialCode"),
+                    currency = data.stringValue("currency"),
+                    isDefault = isDefault,
+                    verificationStatus = data.stringValue("verificationStatus").ifBlank { "UNVERIFIED" },
+                    phoneOwnershipVerified = data.booleanValue("phoneOwnershipVerified", "isPhoneVerified"),
+                    lastVerificationError = data.stringValueOrNull("lastVerificationError")
+                )
+            }
+            else -> null
+        }
+    }
+
+    private val cardTypes = setOf("CARD", "CREDIT_CARD", "EXTERNAL_CARD")
+    private val bankTypes = setOf("BANK", "BANK_ACCOUNT", "US_BANK_ACCOUNT", "EXTERNAL_BANK", "LOCAL_BANK", "SWIFT")
+    private val mobileMoneyTypes = setOf("MOBILE_MONEY", "MOBILEMONEY", "MOMO", "EXTERNAL_MOBILE_MONEY")
+
+    private fun normalizedType(raw: String): String = raw.trim()
+        .uppercase()
+        .replace('-', '_')
+        .replace(' ', '_')
+
+    private fun Map<String, Any>.stringValue(vararg keys: String): String {
+        keys.forEach { key ->
+            val value = this[key] ?: return@forEach
+            val text = when (value) {
+                is String -> value
+                is Number -> value.toString()
+                else -> return@forEach
+            }.trim()
+            if (text.isNotEmpty()) return text
+        }
+        return ""
+    }
+
+    private fun Map<String, Any>.stringValueOrNull(vararg keys: String): String? =
+        stringValue(*keys).ifBlank { null }
+
+    private fun Map<String, Any>.booleanValue(vararg keys: String): Boolean {
+        keys.forEach { key ->
+            when (val value = this[key]) {
+                is Boolean -> return value
+                is Number -> return value.toInt() != 0
+                is String -> when (value.trim().lowercase()) {
+                    "true", "yes", "1" -> return true
+                    "false", "no", "0" -> return false
+                }
+            }
+        }
+        return false
+    }
+
+    private fun lastFour(value: String): String = value.filter { it.isDigit() }.takeLast(4)
 }

@@ -2,6 +2,7 @@
 import Combine
 import UIKit
 import StripePayments
+import FirebaseFirestore
 
 struct PaymentMethodActionResult {
     let success: Bool
@@ -58,11 +59,40 @@ final class PaymentMethodsViewModel: ObservableObject {
     private let repository = PaymentsRepository()
     private let walletRepository = GlobalWalletRepository()
     private var currentUserId = ""
+    private var methodsListener: ListenerRegistration?
+
+    deinit {
+        methodsListener?.remove()
+    }
 
     /// Set synchronously from the view so add / refresh flows never run with an empty uid before
     /// async `refresh` completes (avoids Firestore `users/` + empty document id failures).
     func adoptLoggedInUser(_ user: AppSessionUser) {
-        currentUserId = user.uid
+        let nextUserId = user.uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !nextUserId.isEmpty else { return }
+        guard currentUserId != nextUserId || methodsListener == nil else { return }
+
+        methodsListener?.remove()
+        currentUserId = nextUserId
+        methods = []
+        startPaymentMethodsListener(uid: nextUserId)
+    }
+
+    private func startPaymentMethodsListener(uid: String) {
+        methodsListener = repository.observePaymentMethods(uid: uid) { [weak self] result in
+            Task { @MainActor [weak self] in
+                guard let self, self.currentUserId == uid else { return }
+                switch result {
+                case .success(let methods):
+                    self.methods = methods
+                case .failure(let error):
+                    // Keep the last known list visible during a temporary
+                    // listener reconnect; an explicit refresh still shows errors.
+                    guard self.methods.isEmpty, !self.isLoading else { return }
+                    self.errorMessage = AppErrorMapper.message(from: error)
+                }
+            }
+        }
     }
 
     var cardMethods: [PaymentMethodRecord] {
@@ -91,7 +121,7 @@ final class PaymentMethodsViewModel: ObservableObject {
         case let (banks, _) where banks > 0:
             return "Your saved bank routes are ready for supported direct transfers. Charge-ready cards can also fund Send Money."
         case let (_, mobile) where mobile > 0:
-            return "Your verified mobile-money routes are ready for supported receive. Charge-ready cards are the preferred way to fund mobile money payouts."
+            return "Your verified mobile-money routes are ready for supported receive. The same saved number can also fund Send Money where mobile-money collection is enabled; no second setup is needed."
         default:
             return "Save a bank or verified mobile-money route to receive. Add a charge-ready card, a verified US bank (ACH), or mobile money to fund Send Money."
         }
@@ -484,7 +514,14 @@ final class PaymentMethodsViewModel: ObservableObject {
             )
             methods = try await repository.fetchPaymentMethods(uid: currentUserId)
             if result.syncedCount > 0 {
-                return PaymentMethodActionResult(success: true, message: "Receive route verified and synced.")
+                if let method = methods.first(where: { self.methodId($0) == cleanMethodId }),
+                   isReceiveRouteReady(method) {
+                    return PaymentMethodActionResult(success: true, message: "Verified to receive App User transfers.")
+                }
+                return PaymentMethodActionResult(
+                    success: true,
+                    message: "Provider route synced. App User receiving activates automatically after account-owner verification."
+                )
             }
             if result.failedCount > 0 {
                 return PaymentMethodActionResult(
@@ -578,48 +615,24 @@ final class PaymentMethodsViewModel: ObservableObject {
                let error = StripePaymentsService.shared.lastConfigurationError {
                 return PaymentMethodActionResult(success: false, message: AppErrorMapper.message(from: error))
             }
-            let payoutTokenId = try await StripePaymentsService.shared.createCardToken(
+            let setupIntent = try await repository.createCardFundingSetupIntent()
+            try await StripePaymentsService.shared.confirmCardFundingSetup(
+                clientSecret: setupIntent.clientSecret,
                 cardholderName: name,
                 number: sanitizedNumber,
                 expiryMonth: expiryComponents.month,
                 expiryYear: expiryComponents.year,
                 cvc: sanitizedCVC
             )
-            let chargeTokenId = try await StripePaymentsService.shared.createCardToken(
-                cardholderName: name,
-                number: sanitizedNumber,
-                expiryMonth: expiryComponents.month,
-                expiryYear: expiryComponents.year,
-                cvc: sanitizedCVC
-            )
-            let response = try await repository.createCardRecord(
-                cardHolderName: name,
-                brand: inferredCardBrand(for: sanitizedNumber),
-                last4: String(sanitizedNumber.suffix(4)),
-                expiryDate: expiry,
+            let response = try await repository.saveCardFundingMethod(
+                setupIntentId: setupIntent.setupIntentId,
                 isDefault: methods.isEmpty
             )
-            do {
-                let attachResponse = try await repository.attachExternalAccount(
-                    paymentMethodId: response.paymentMethodId,
-                    externalAccountToken: payoutTokenId,
-                    methodType: "CARD",
-                    chargeExternalAccountToken: chargeTokenId
-                )
-                applyImmediatePayoutLinkState(
-                    paymentMethodId: response.paymentMethodId,
-                    externalAccountId: attachResponse.externalAccountId
-                )
-                try await reloadLocalMethodAndPayoutState()
-                if let linkedMethod = methods.first(where: { self.methodId($0) == response.paymentMethodId }) {
-                    return PaymentMethodActionResult(success: true, message: successMessageForLinkedCard(linkedMethod))
-                }
-                return PaymentMethodActionResult(success: true, message: savedMessageForCard())
-            } catch {
-                try await reloadLocalMethodAndPayoutState()
-                let pendingMessage = pendingLinkingMessageForCard(AppErrorMapper.message(from: error))
-                return PaymentMethodActionResult(success: true, message: pendingMessage)
+            try await reloadLocalMethodAndPayoutState()
+            if let linkedMethod = methods.first(where: { self.methodId($0) == response.paymentMethodId }) {
+                return PaymentMethodActionResult(success: true, message: successMessageForLinkedCard(linkedMethod))
             }
+            return PaymentMethodActionResult(success: true, message: response.message)
         } catch {
             return PaymentMethodActionResult(success: false, message: AppErrorMapper.message(from: error))
         }
@@ -658,46 +671,25 @@ final class PaymentMethodsViewModel: ObservableObject {
                let error = StripePaymentsService.shared.lastConfigurationError {
                 return PaymentMethodActionResult(success: false, message: AppErrorMapper.message(from: error))
             }
-            let payoutTokenId = try await StripePaymentsService.shared.createCardToken(
+            let setupIntent = try await repository.createCardFundingSetupIntent()
+            try await StripePaymentsService.shared.confirmCardFundingSetup(
+                clientSecret: setupIntent.clientSecret,
                 cardholderName: name,
                 number: sanitizedNumber,
                 expiryMonth: expiryComponents.month,
                 expiryYear: expiryComponents.year,
                 cvc: sanitizedCVC
             )
-            let chargeTokenId = try await StripePaymentsService.shared.createCardToken(
-                cardholderName: name,
-                number: sanitizedNumber,
-                expiryMonth: expiryComponents.month,
-                expiryYear: expiryComponents.year,
-                cvc: sanitizedCVC
-            )
-            let response = try await repository.attachExternalAccount(
-                paymentMethodId: cleanMethodId,
-                externalAccountToken: payoutTokenId,
-                methodType: "CARD",
-                chargeExternalAccountToken: chargeTokenId
-            )
-            applyImmediatePayoutLinkState(
-                paymentMethodId: cleanMethodId,
-                externalAccountId: response.externalAccountId
+            let response = try await repository.saveCardFundingMethod(
+                setupIntentId: setupIntent.setupIntentId,
+                isDefault: methods.first(where: { self.methodId($0) == cleanMethodId })?.isDefault == true,
+                replacingPaymentMethodId: cleanMethodId
             )
             try await reloadLocalMethodAndPayoutState()
-            if let linkedMethod = methods.first(where: { self.methodId($0) == cleanMethodId }),
-               response.payoutAttachWarning == nil,
-               response.externalAccountId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+            if let linkedMethod = methods.first(where: { self.methodId($0) == response.paymentMethodId }) {
                 return PaymentMethodActionResult(success: true, message: successMessageForLinkedCard(linkedMethod))
             }
-            if response.walletTopUpReady {
-                return PaymentMethodActionResult(
-                    success: true,
-                    message: walletTopUpSuccessMessage(payoutAttachWarning: response.payoutAttachWarning)
-                )
-            }
-            if let linkedMethod = methods.first(where: { self.methodId($0) == cleanMethodId }) {
-                return PaymentMethodActionResult(success: true, message: successMessageForLinkedCard(linkedMethod))
-            }
-            return PaymentMethodActionResult(success: true, message: "Card re-linked successfully.")
+            return PaymentMethodActionResult(success: true, message: response.message)
         } catch {
             return PaymentMethodActionResult(success: false, message: AppErrorMapper.message(from: error))
         }
@@ -753,66 +745,27 @@ final class PaymentMethodsViewModel: ObservableObject {
         defer { isWorking = false }
 
         do {
-            if StripePaymentsService.shared.bootstrap() == false,
-               let error = StripePaymentsService.shared.lastConfigurationError {
-                return PaymentMethodActionResult(success: false, message: AppErrorMapper.message(from: error))
-            }
-
-            let payoutTokenId = try await StripePaymentsService.shared.createBankAccountToken(
-                countryCode: normalizedCountryCode,
-                currency: normalizedCurrency,
-                accountNumber: sanitizedAccountNumber,
-                routingNumber: normalizedCountryCode == "US" ? sanitizedRoutingNumber : nil,
-                accountHolderName: accountHolderName
-            )
-            let chargeTokenId: String?
-            if normalizedCountryCode == "US" {
-                chargeTokenId = try await StripePaymentsService.shared.createBankAccountToken(
-                    countryCode: normalizedCountryCode,
-                    currency: normalizedCurrency,
-                    accountNumber: sanitizedAccountNumber,
-                    routingNumber: sanitizedRoutingNumber,
-                    accountHolderName: accountHolderName
-                )
-            } else {
-                chargeTokenId = nil
-            }
-
-            let attachResponse = try await repository.attachExternalAccount(
+            _ = try await repository.updateBankPaymentMethod(
                 paymentMethodId: cleanMethodId,
-                externalAccountToken: payoutTokenId,
-                methodType: "BANK",
-                chargeExternalAccountToken: chargeTokenId,
                 bankName: bankName,
                 accountHolderName: accountHolderName,
                 accountNumber: sanitizedAccountNumber,
                 routingNumber: normalizedCountryCode == "US" ? sanitizedRoutingNumber : nil,
-                country: normalizedCountryCode,
+                countryCode: normalizedCountryCode,
                 currency: normalizedCurrency
             )
-            applyImmediatePayoutLinkState(
-                paymentMethodId: cleanMethodId,
-                externalAccountId: attachResponse.externalAccountId
-            )
+            let sync = await syncAfriexPayoutMethodsIfAvailable(paymentMethodId: cleanMethodId)
             try await reloadLocalMethodAndPayoutState()
-            if let linkedMethod = methods.first(where: { self.methodId($0) == cleanMethodId }),
-               attachResponse.payoutAttachWarning == nil,
-               attachResponse.externalAccountId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
-                return PaymentMethodActionResult(success: true, message: successMessageForLinkedBank(linkedMethod))
+            if let method = methods.first(where: { self.methodId($0) == cleanMethodId }),
+               isReceiveRouteReady(method) {
+                return PaymentMethodActionResult(success: true, message: "Bank details saved and verified to receive App User transfers.")
             }
-            if attachResponse.walletTopUpReady {
-                return PaymentMethodActionResult(
-                    success: true,
-                    message: bankTopUpSuccessMessage(
-                        countryCode: normalizedCountryCode,
-                        payoutAttachWarning: attachResponse.payoutAttachWarning
-                    )
-                )
-            }
-            if let linkedMethod = methods.first(where: { self.methodId($0) == cleanMethodId }) {
-                return PaymentMethodActionResult(success: true, message: successMessageForLinkedBank(linkedMethod))
-            }
-            return PaymentMethodActionResult(success: true, message: "Bank linked successfully for payouts.")
+            return PaymentMethodActionResult(
+                success: true,
+                message: sync?.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ?
+                    "Bank details saved. This route remains direct-payout-only until the provider confirms the account holder." :
+                    "Bank details saved. Refresh routes shortly to check account-owner verification for App User receiving."
+            )
         } catch {
             return PaymentMethodActionResult(success: false, message: AppErrorMapper.message(from: error))
         }
@@ -871,81 +824,21 @@ final class PaymentMethodsViewModel: ObservableObject {
                 isDefault: methods.isEmpty
             )
             let afriexSync = await syncAfriexPayoutMethodsIfAvailable(paymentMethodId: response.paymentMethodId)
-            let afriexMessage: String = {
-                guard let afriexSync else {
-                    return "Bank saved. Afriex route activation is still pending; use Refresh routes if it does not update shortly."
-                }
-                if afriexSync.syncedCount > 0 {
-                    return "Bank saved. Afriex receive route verified and ready."
-                }
-                let detail = afriexSync.message.trimmingCharacters(in: .whitespacesAndNewlines)
-                return detail.isEmpty ?
-                    "Bank saved. Afriex route activation is pending." :
-                    "Bank saved. Afriex route activation is pending: \(detail)"
-            }()
-            do {
-                if StripePaymentsService.shared.bootstrap() == false,
-                   let error = StripePaymentsService.shared.lastConfigurationError {
-                    throw error
-                }
-                let payoutTokenId = try await StripePaymentsService.shared.createBankAccountToken(
-                    countryCode: normalizedCountryCode,
-                    currency: normalizedCurrency,
-                    accountNumber: sanitized,
-                    routingNumber: normalizedCountryCode == "US" ? sanitizedRouting : nil,
-                    accountHolderName: accountHolderName
-                )
-                let chargeTokenId: String?
-                if normalizedCountryCode == "US" {
-                    chargeTokenId = try await StripePaymentsService.shared.createBankAccountToken(
-                        countryCode: normalizedCountryCode,
-                        currency: normalizedCurrency,
-                        accountNumber: sanitized,
-                        routingNumber: sanitizedRouting,
-                        accountHolderName: accountHolderName
-                    )
-                } else {
-                    chargeTokenId = nil
-                }
-                let attachResponse = try await repository.attachExternalAccount(
-                    paymentMethodId: response.paymentMethodId,
-                    externalAccountToken: payoutTokenId,
-                    methodType: "BANK",
-                    chargeExternalAccountToken: chargeTokenId
-                )
-                applyImmediatePayoutLinkState(
-                    paymentMethodId: response.paymentMethodId,
-                    externalAccountId: attachResponse.externalAccountId
-                )
-                try await reloadLocalMethodAndPayoutState()
-                if let linkedMethod = methods.first(where: { self.methodId($0) == response.paymentMethodId }),
-                   attachResponse.payoutAttachWarning == nil,
-                   attachResponse.externalAccountId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
-                    return PaymentMethodActionResult(
-                        success: true,
-                        message: "\(afriexMessage) \(successMessageForLinkedBank(linkedMethod))"
-                    )
-                }
-                if attachResponse.walletTopUpReady {
-                    let topUpMessage = bankTopUpSuccessMessage(
-                        countryCode: normalizedCountryCode,
-                        payoutAttachWarning: attachResponse.payoutAttachWarning
-                    )
-                    if attachResponse.payoutAttachWarning?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
-                        return PaymentMethodActionResult(success: true, message: "\(afriexMessage) \(topUpMessage)")
-                    }
-                }
-                return PaymentMethodActionResult(
-                    success: true,
-                    message: "\(afriexMessage) \(savedMessageForBank(countryCode: normalizedCountryCode))"
-                )
-            } catch {
-                try await reloadLocalMethodAndPayoutState()
-                return PaymentMethodActionResult(
-                    success: true,
-                    message: "\(afriexMessage) Stripe bank linking is still pending: \(AppErrorMapper.message(from: error))"
-                )
+            try await reloadLocalMethodAndPayoutState()
+            let afriexMessage: String
+            if let method = methods.first(where: { self.methodId($0) == response.paymentMethodId }),
+               isReceiveRouteReady(method) {
+                afriexMessage = "Bank saved and verified to receive App User transfers."
+            } else if let detail = afriexSync?.message.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !detail.isEmpty {
+                afriexMessage = "Bank saved for direct payouts. App User receiving activates automatically after account-owner verification: \(detail)"
+            } else {
+                afriexMessage = "Bank saved for direct payouts. Refresh routes shortly to check account-owner verification for App User receiving."
             }
+            return PaymentMethodActionResult(
+                success: true,
+                message: "\(afriexMessage) \(savedMessageForBank(countryCode: normalizedCountryCode))"
+            )
         } catch {
             return PaymentMethodActionResult(success: false, message: AppErrorMapper.message(from: error))
         }
@@ -1383,12 +1276,12 @@ final class PaymentMethodsViewModel: ObservableObject {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .uppercased()
             if verificationMethod == "OTP_AND_AFRIEX_NAME_MATCH" {
-                return "Mobile-money name and route verified. Ready for supported receive routes."
+                return "Mobile-money name and route verified. This same number is ready for supported receive routes and may fund Send Money where collection is enabled."
             }
             if verificationMethod == "OTP_AND_AFRIEX_ROUTE_VALIDATED" {
-                return "Mobile-money number and network verified. This corridor does not return the account holder name."
+                return "Mobile-money number and network verified. This same number is ready for supported receive routes and may fund Send Money where collection is enabled. This corridor does not return the account holder name."
             }
-            return "Mobile-money method verified and ready for supported receive routes."
+            return "Mobile-money method verified and ready for supported receive routes. The same number may fund Send Money where collection is enabled."
         default:
             return nil
         }
@@ -1466,9 +1359,10 @@ final class PaymentMethodsViewModel: ObservableObject {
     func isReceiveRouteReady(_ method: PaymentMethodRecord) -> Bool {
         switch normalizedType(method) {
         case "BANK":
-            return providerDestinationLooksReady(method)
+            return isVerifiedAppUserBankReceiveRoute(method)
         case "MOBILE_MONEY":
             return isVerifiedProviderMobileMoneyMethod(method)
+                && method.appUserReceiveRouteVerified == true
         default:
             return false
         }
@@ -1477,25 +1371,25 @@ final class PaymentMethodsViewModel: ObservableObject {
     func receiveRouteDisplayState(for method: PaymentMethodRecord) -> ReceiveRouteDisplayState? {
         switch normalizedType(method) {
         case "BANK":
-            if providerDestinationLooksReady(method) {
+            if isVerifiedAppUserBankReceiveRoute(method) {
                 return ReceiveRouteDisplayState(
                     kind: .ready,
-                    label: "Receive Ready",
-                    message: "This bank can receive supported direct transfers."
+                    label: "Verified to Receive",
+                    message: "This bank is verified for App User and supported direct transfers."
                 )
             }
             return ReceiveRouteDisplayState(
                 kind: .saved,
                 label: "Saved Route",
                 message: method.lastProviderDestinationSyncError?.trimmedNonEmpty
-                    ?? "This bank is saved. Receive activation appears when a supported provider route is available."
+                    ?? "This bank is saved for direct payouts. App User receiving becomes available automatically when the provider confirms the account holder."
             )
         case "MOBILE_MONEY":
-            if isVerifiedProviderMobileMoneyMethod(method) {
+            if isVerifiedProviderMobileMoneyMethod(method), method.appUserReceiveRouteVerified == true {
                 return ReceiveRouteDisplayState(
                     kind: .ready,
-                    label: "Receive Ready",
-                    message: "This mobile money route can receive supported direct transfers."
+                    label: "Verified to Receive",
+                    message: "This mobile money route is verified for App User and supported direct transfers. The same number can also fund Send Money where mobile-money collection is enabled."
                 )
             }
             if method.phoneOwnershipVerified != true || normalizedVerificationStatus(method) != "VERIFIED" {
@@ -1587,6 +1481,13 @@ final class PaymentMethodsViewModel: ObservableObject {
             && (method.providerDestinationPaymentMethodId?.trimmedNonEmpty != nil
                 || method.afriexDestinationPaymentMethodId?.trimmedNonEmpty != nil
                 || method.destinationId?.trimmedNonEmpty != nil)
+    }
+
+    private func isVerifiedAppUserBankReceiveRoute(_ method: PaymentMethodRecord) -> Bool {
+        providerDestinationLooksReady(method)
+            && method.appUserReceiveRouteVerified == true
+            && method.accountNameVerified == true
+            && method.providerResolvedName?.trimmedNonEmpty != nil
     }
 
     private func sanitizedPayoutLinkingNote(_ raw: String) -> String {

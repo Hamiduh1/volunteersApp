@@ -4,6 +4,8 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.volunteersApp.firebase.FunctionsClient
+import com.example.volunteersApp.session.DeviceSessionIdentity
+import com.example.volunteersApp.session.DeviceSessionService
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -34,6 +36,7 @@ data class LoginUiState(
     val maskedPhoneForOtp: String? = null,
     val error: String? = null,
     val info: String? = null,
+    val requiresOtherPhoneConfirmation: Boolean = false,
     val loginSuccess: Boolean = false,
     val userType: String? = null,
     val isAgeRestricted: Boolean = false
@@ -52,6 +55,8 @@ class LoginViewModel : ViewModel() {
     private val verificationCooldownSeconds = 120
     private var resendCooldownJob: Job? = null
     private var phoneOtpCooldownJob: Job? = null
+    private var pendingDeviceSessionUserType: String? = null
+    private var pendingDeviceSessionAgeRestricted = false
 
     private val _uiState = MutableStateFlow(LoginUiState())
     val uiState = _uiState.asStateFlow()
@@ -212,6 +217,20 @@ class LoginViewModel : ViewModel() {
                     }
                 }
 
+                val needsConfirmation = DeviceSessionService.claim(replaceExisting = false)
+                if (needsConfirmation) {
+                    pendingDeviceSessionUserType = normalizedFirestoreRole ?: firestoreUserType
+                    pendingDeviceSessionAgeRestricted = isMinor
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            requiresOtherPhoneConfirmation = true,
+                            info = "This account is signed in on another phone."
+                        )
+                    }
+                    return@launch
+                }
+
                 // 5. Update state on success
                 _uiState.update {
                     it.copy(
@@ -233,6 +252,50 @@ class LoginViewModel : ViewModel() {
                     )
                 }
             }
+        }
+    }
+
+    fun confirmOtherPhoneSignOut() {
+        val userType = pendingDeviceSessionUserType ?: return
+        _uiState.update { it.copy(isLoading = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val needsConfirmation = DeviceSessionService.claim(replaceExisting = true)
+                if (needsConfirmation) throw IllegalStateException("Could not activate this phone. Try again.")
+                pendingDeviceSessionUserType = null
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        requiresOtherPhoneConfirmation = false,
+                        loginSuccess = true,
+                        userType = userType,
+                        isAgeRestricted = pendingDeviceSessionAgeRestricted,
+                        info = "Other phone signed out. Opening your dashboard..."
+                    )
+                }
+            } catch (error: Exception) {
+                pendingDeviceSessionUserType = null
+                auth.signOut()
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        requiresOtherPhoneConfirmation = false,
+                        error = error.localizedMessage ?: "Could not activate this phone. Try again."
+                    )
+                }
+            }
+        }
+    }
+
+    fun keepOtherPhoneSignedIn() {
+        pendingDeviceSessionUserType = null
+        auth.signOut()
+        _uiState.update {
+            it.copy(
+                isLoading = false,
+                requiresOtherPhoneConfirmation = false,
+                info = "You remained signed in on the other phone."
+            )
         }
     }
 
@@ -275,6 +338,25 @@ class LoginViewModel : ViewModel() {
                 val normalizedRole = normalizeRoleForLogin(firestoreUserType)
 
                 if (userDoc.exists() && firestoreUserType != null) {
+                    val activeDeviceId = userDoc.getString("activeDeviceId")?.trim().orEmpty()
+                    if (activeDeviceId.isNotEmpty() && activeDeviceId != DeviceSessionIdentity.value) {
+                        auth.signOut()
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                error = "This account is active on another phone. Sign in there or choose to move the account to this phone."
+                            )
+                        }
+                        return@launch
+                    }
+                    val needsConfirmation = DeviceSessionService.claim(replaceExisting = false)
+                    if (needsConfirmation) {
+                        pendingDeviceSessionUserType = normalizedRole ?: firestoreUserType
+                        _uiState.update {
+                            it.copy(isLoading = false, requiresOtherPhoneConfirmation = true)
+                        }
+                        return@launch
+                    }
                     _uiState.update {
                         it.copy(
                             isLoading = false,

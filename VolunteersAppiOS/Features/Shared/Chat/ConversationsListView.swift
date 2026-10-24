@@ -20,192 +20,228 @@ struct ConversationsListView: View {
     @State private var groupMemberQuery = ""
 
     var body: some View {
-        List {
-            Section {
-                inboxHeroSection
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
+        inboxList
+            .scrollContentBackground(.hidden)
+            .background(inboxBackground)
+            .listStyle(.insetGrouped)
+            .navigationTitle("Social Inbox")
+            .toolbar { inboxToolbar }
+            .task {
+                await refreshInbox()
+                await session.ensureRealtimeSocialInboxReady()
             }
-
-            Section {
-                VStack(alignment: .leading, spacing: 14) {
-                    SocialInboxTabSelector(
-                        selection: selectedTabBinding,
-                        pendingInvitationCount: viewModel.pendingInvitationCount,
-                        missedCallCount: callsViewModel.missedCount,
-                        accent: inboxAccentColor
-                    )
-
-                    SocialInboxSearchBar(selectedTab: selectedTab, chatQuery: $viewModel.query, callsQuery: $callsViewModel.query)
-
-                    if selectedTab == .invitations {
-                        SocialInboxInvitationFilterBar(
-                            selection: $viewModel.invitationFilter,
-                            accent: inboxAccentColor
-                        )
-                    }
-
-                    if selectedTab == .calls {
-                        SocialInboxCallTypeFilterBar(
-                            selection: $callsViewModel.selectedFilter,
-                            accent: inboxAccentColor
-                        )
-
-                        SocialInboxCallDirectionFilterBar(
-                            selection: $callsViewModel.directionFilter,
-                            accent: .indigo
-                        )
-                    }
-
-                    HStack(alignment: .center, spacing: 10) {
-                        Label(filterSummary, systemImage: filterSummaryIcon)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(inboxAccentColor)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(inboxAccentColor.opacity(0.14))
-                            )
-
-                        Spacer(minLength: 0)
-
-                        Text(countSummary)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.trailing)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+            .refreshable {
+                await refreshInbox()
+            }
+            .sheet(item: $viewModel.routeToConversation) { route in
+                NavigationStack {
+                    ConversationDetailView(user: user, conversationId: route.id)
                 }
-                .padding(14)
-                .background(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(.ultraThinMaterial)
-                        .overlay(alignment: .topTrailing) {
-                            Circle()
-                                .fill(inboxAccentColor.opacity(0.10))
-                                .frame(width: 96, height: 96)
-                                .offset(x: 24, y: -34)
-                        }
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .stroke(inboxAccentColor.opacity(0.16), lineWidth: 1)
+            }
+            .sheet(isPresented: $showCreateGroupSheet, onDismiss: resetCreateGroupSheet) {
+                NavigationStack {
+                    createGroupSheet
+                }
+            }
+            .sheet(isPresented: $showAIAssistant) {
+                aiAssistantSheet
+            }
+            .alert("Error", isPresented: errorAlertBinding) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(activeErrorMessage ?? "Unknown error")
+            }
+            .onChange(of: selectedTabRaw) { _, _ in
+                refreshCallsIfNeeded()
+            }
+    }
+
+    private var inboxList: some View {
+        List {
+            inboxListContent
+        }
+    }
+
+    @ViewBuilder
+    private var inboxListContent: some View {
+        inboxHeroListSection
+        inboxControlsListSection
+        inboxStatusListSections
+        inboxSpotlightListSection
+        selectedTabListSection
+    }
+
+    private var inboxHeroListSection: some View {
+        Section {
+            inboxHeroSection
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+        }
+    }
+
+    private var inboxControlsListSection: some View {
+        Section {
+            inboxControlsCard
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+        }
+    }
+
+    @ViewBuilder
+    private var inboxStatusListSections: some View {
+        if let status = viewModel.statusMessage, !status.isEmpty {
+            Section {
+                statusBanner(
+                    message: status,
+                    tint: selectedTab == .calls ? .blue : inboxAccentColor,
+                    iconName: selectedTab == .calls ? "bubble.left.and.bubble.right.fill" : "checkmark.circle.fill"
                 )
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
             }
+        }
 
-            if let status = viewModel.statusMessage, !status.isEmpty {
-                Section {
-                    statusBanner(
-                        message: status,
-                        tint: selectedTab == .calls ? .blue : inboxAccentColor,
-                        iconName: selectedTab == .calls ? "bubble.left.and.bubble.right.fill" : "checkmark.circle.fill"
-                    )
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                }
-            }
-
-            if let status = callsViewModel.statusMessage, !status.isEmpty, selectedTab == .calls {
-                Section {
-                    statusBanner(
-                        message: status,
-                        tint: .red,
-                        iconName: "phone.arrow.up.right.fill"
-                    )
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                }
-            }
-
+        if let status = callsViewModel.errorMessage, !status.isEmpty, selectedTab == .calls {
             Section {
-                inboxSpotlightSection
+                statusBanner(message: status, tint: .red, iconName: "phone.arrow.up.right.fill")
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             }
+        }
+    }
 
-            switch selectedTab {
-            case .chats:
-                chatsSection
-            case .invitations:
-                invitationsSection
-            case .calls:
-                callsSection
-            }
+    private var inboxSpotlightListSection: some View {
+        Section {
+            inboxSpotlightSection
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
         }
-        .scrollContentBackground(.hidden)
-        .background(
-            LinearGradient(
-                colors: [
-                    Color(.systemGroupedBackground),
-                    Color(.secondarySystemGroupedBackground).opacity(0.38)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
+    }
+
+    @ViewBuilder
+    private var selectedTabListSection: some View {
+        switch selectedTab {
+        case .chats:
+            chatsSection
+        case .invitations:
+            invitationsSection
+        case .calls:
+            callsSection
+        }
+    }
+
+    private var inboxControlsCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SocialInboxTabSelector(
+                selection: selectedTabBinding,
+                pendingInvitationCount: viewModel.pendingInvitationCount,
+                missedCallCount: callsViewModel.missedCount,
+                accent: inboxAccentColor
             )
-            .ignoresSafeArea()
+            SocialInboxSearchBar(selectedTab: selectedTab, chatQuery: $viewModel.query, callsQuery: $callsViewModel.query)
+            inboxControlsFilters
+            inboxControlsSummary
+        }
+        .padding(14)
+        .background(inboxControlsBackground)
+        .overlay(inboxControlsBorder)
+    }
+
+    @ViewBuilder
+    private var inboxControlsFilters: some View {
+        if selectedTab == .invitations {
+            SocialInboxInvitationFilterBar(selection: $viewModel.invitationFilter, accent: inboxAccentColor)
+        }
+        if selectedTab == .calls {
+            SocialInboxCallTypeFilterBar(selection: $callsViewModel.selectedFilter, accent: inboxAccentColor)
+            SocialInboxCallDirectionFilterBar(selection: $callsViewModel.directionFilter, accent: .indigo)
+        }
+    }
+
+    private var inboxControlsSummary: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Label(filterSummary, systemImage: filterSummaryIcon)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(inboxAccentColor)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Capsule(style: .continuous).fill(inboxAccentColor.opacity(0.14)))
+            Spacer(minLength: 0)
+            Text(countSummary)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var inboxControlsBackground: some View {
+        RoundedRectangle(cornerRadius: 22, style: .continuous)
+            .fill(.ultraThinMaterial)
+            .overlay(alignment: .topTrailing) {
+                Circle()
+                    .fill(inboxAccentColor.opacity(0.10))
+                    .frame(width: 96, height: 96)
+                    .offset(x: 24, y: -34)
+            }
+    }
+
+    private var inboxControlsBorder: some View {
+        RoundedRectangle(cornerRadius: 22, style: .continuous)
+            .stroke(inboxAccentColor.opacity(0.16), lineWidth: 1)
+    }
+
+    private var inboxBackground: some View {
+        LinearGradient(
+            colors: [Color(.systemGroupedBackground), Color(.secondarySystemGroupedBackground).opacity(0.38)],
+            startPoint: .top,
+            endPoint: .bottom
         )
-        .listStyle(.insetGrouped)
-        .navigationTitle("Social Inbox")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    showAIAssistant = true
-                } label: {
-                    Image(systemName: "sparkles")
-                }
-                .accessibilityLabel("AI Assistant")
+        .ignoresSafeArea()
+    }
+
+    @ToolbarContentBuilder
+    private var inboxToolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                showAIAssistant = true
+            } label: {
+                Image(systemName: "sparkles")
             }
+            .accessibilityLabel("AI Assistant")
         }
-        .task {
-            await refreshInbox()
-            await session.ensureRealtimeSocialInboxReady()
-        }
-        .refreshable {
-            await refreshInbox()
-        }
-        .sheet(item: $viewModel.routeToConversation) { route in
-            NavigationStack {
-                ConversationDetailView(user: user, conversationId: route.id)
-            }
-        }
-        .sheet(isPresented: $showCreateGroupSheet, onDismiss: {
-            groupMemberQuery = ""
-            viewModel.resetCreateGroupDraft()
-        }) {
-            NavigationStack {
-                createGroupSheet
-            }
-        }
-        .sheet(isPresented: $showAIAssistant) {
-            NavigationStack {
-                AIAssistantView(context: .chatInbox)
-                    .navigationTitle("AI Assistant")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("Done") { showAIAssistant = false }
-                        }
+    }
+
+    private var aiAssistantSheet: some View {
+        NavigationStack {
+            AIAssistantView(context: .chatInbox)
+                .navigationTitle("AI Assistant")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Done") { showAIAssistant = false }
                     }
-            }
+                }
         }
-        .alert("Error", isPresented: Binding(
+    }
+
+    private var errorAlertBinding: Binding<Bool> {
+        Binding(
             get: { activeErrorMessage != nil },
             set: { if !$0 { clearErrors() } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(activeErrorMessage ?? "Unknown error")
-        }
-        .onChange(of: selectedTabRaw) { _, _ in
-            let newValue = selectedTab
-            guard newValue == .calls,
-                  callsViewModel.callLogs.isEmpty,
-                  !callsViewModel.isLoading else { return }
-            Task { await callsViewModel.refresh(user: user) }
-        }
+        )
+    }
+
+    private func resetCreateGroupSheet() {
+        groupMemberQuery = ""
+        viewModel.resetCreateGroupDraft()
+    }
+
+    private func refreshCallsIfNeeded() {
+        guard selectedTab == .calls,
+              callsViewModel.callLogs.isEmpty,
+              !callsViewModel.isLoading else { return }
+        Task { await callsViewModel.refresh(user: user) }
     }
 
     private func refreshInbox() async {
@@ -972,7 +1008,7 @@ struct ConversationsListView: View {
             canRedial: canRedial,
             isRedialLoading: isRedialLoading,
             isDeleting: isDeleting,
-            onRedial: {
+            onRedial: canRedial ? {
                 Task {
                     await viewModel.startCallFromLog(
                         conversationId: call.chatId,
@@ -983,7 +1019,7 @@ struct ConversationsListView: View {
                         redialSourceId: group.id
                     )
                 }
-            },
+            } : nil,
             onOpenChat: hasChatId ? {
                 viewModel.routeToConversation = ConversationRoute(id: chatId)
             } : nil,
@@ -1096,7 +1132,9 @@ struct ConversationsListView: View {
                         Text("Select Members")
                             .font(.headline.weight(.semibold))
                         Spacer()
-                        Text("\(viewModel.selectedGroupMembers.count) selected")
+                        Text(viewModel.selectedGroupMembers.count < 2
+                            ? "Pick at least 2"
+                            : "\(viewModel.selectedGroupMembers.count) selected")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                     }

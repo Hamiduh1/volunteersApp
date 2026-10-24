@@ -309,17 +309,10 @@ class TransactViewModel : ViewModel() {
                     return@addSnapshotListener
                 }
 
-                val methods = snapshot?.documents?.mapNotNull { doc ->
-                    val externalAccountId = doc.getString("externalAccountId")
-                        ?: doc.getString("stripeExternalAccountId")
-                    when (doc.getString("type")) {
-                        "BANK" -> doc.toObject(PaymentMethod.BankAccount::class.java)
-                            ?.copy(id = doc.id, externalAccountId = externalAccountId)
-                        "CARD" -> doc.toObject(PaymentMethod.CreditCard::class.java)
-                            ?.copy(id = doc.id, externalAccountId = externalAccountId)
-                        else -> null
-                    }
-                } ?: emptyList()
+                val methods = snapshot?.documents
+                    ?.mapNotNull { PaymentMethodDocumentParser.parse(it) }
+                    ?.filter { it is PaymentMethod.BankAccount || it is PaymentMethod.CreditCard }
+                    ?: emptyList()
 
                 _uiState.update { normalizeRecipientPayoutState(it.copy(recipientMethods = methods)) }
             }
@@ -456,18 +449,9 @@ class TransactViewModel : ViewModel() {
         methodsListener?.remove()
         methodsListener = db.collection("users").document(userId).collection("payment_methods")
             .addSnapshotListener { snapshot, _ ->
-                val list = snapshot?.documents?.mapNotNull { doc ->
-                    when (doc.getString("type")) {
-                        "BANK" -> doc.toObject(PaymentMethod.BankAccount::class.java)
-                            ?.copy(id = doc.id)
-                        "MOBILE_MONEY" -> doc.toObject(PaymentMethod.MobileMoney::class.java)
-                            ?.copy(id = doc.id)
-                        "CARD" -> doc.toObject(PaymentMethod.CreditCard::class.java)
-                            ?.copy(id = doc.id)
-                        else -> doc.toObject(PaymentMethod.Unknown::class.java)
-                            ?.copy(id = doc.id)
-                    }
-                } ?: emptyList()
+                val list = snapshot?.documents
+                    ?.mapNotNull { PaymentMethodDocumentParser.parse(it) }
+                    ?: emptyList()
                 _uiState.update { state ->
                     val selectedId = state.selectedPaymentMethod?.id
                     val selected = list.firstOrNull {

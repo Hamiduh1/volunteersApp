@@ -22,8 +22,8 @@ object IncomingCallNotifications {
     const val ACTION_ANSWER = "com.example.volunteersApp.calls.ANSWER"
     const val ACTION_DECLINE = "com.example.volunteersApp.calls.DECLINE"
 
-    fun show(context: Context, call: IncomingCallPayload) {
-        if (!call.isForSignedInRecipient() || !canPostNotifications(context)) return
+    fun show(context: Context, call: IncomingCallPayload): Boolean {
+        if (!call.isForSignedInRecipient() || !canPostNotifications(context)) return false
         ensureChannel(context)
 
         val openCall = IncomingCallActivity.newIntent(context, call)
@@ -63,6 +63,7 @@ object IncomingCallNotifications {
             .build()
 
         NotificationManagerCompat.from(context).notify(notificationId(call.callId), notification)
+        return true
     }
 
     fun dismiss(context: Context, callId: String) {

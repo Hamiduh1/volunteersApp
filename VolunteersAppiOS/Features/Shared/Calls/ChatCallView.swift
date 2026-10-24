@@ -92,12 +92,17 @@ struct ChatCallView: View {
         }
     }
 
+    /// The session can move between voice and video after it has connected.
+    private var isVideoPresentation: Bool {
+        viewModel.hasResolvedMediaMode ? viewModel.isVideoMode : call.isVideo
+    }
+
     private var fullScreenCall: some View {
         ZStack(alignment: .bottom) {
             Color.black.ignoresSafeArea()
 
             Group {
-                if call.isVideo {
+                if isVideoPresentation {
                     videoSurface
                 } else {
                     audioSurface
@@ -149,8 +154,8 @@ struct ChatCallView: View {
 
             HStack(spacing: 8) {
                 callStatusChip(
-                    title: call.isVideo ? "Video" : "Voice",
-                    icon: call.isVideo ? "video.fill" : "phone.fill",
+                    title: isVideoPresentation ? "Video" : "Voice",
+                    icon: isVideoPresentation ? "video.fill" : "phone.fill",
                     tint: .yellow
                 )
                 callStatusChip(
@@ -237,7 +242,7 @@ struct ChatCallView: View {
 
     private var compactCallBubble: some View {
         ZStack {
-            if call.isVideo {
+            if isVideoPresentation {
 #if canImport(AgoraRtcKit)
                 CallCanvasHost(sourceView: compactVideoView)
                     .background(Color.black)
@@ -292,7 +297,7 @@ struct ChatCallView: View {
                 }
                 Spacer()
 
-                if call.isVideo {
+                if isVideoPresentation {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(call.peerName)
@@ -318,7 +323,7 @@ struct ChatCallView: View {
                     )
                 }
             }
-            .padding(call.isVideo ? 8 : 6)
+            .padding(isVideoPresentation ? 8 : 6)
         }
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(
@@ -336,7 +341,7 @@ struct ChatCallView: View {
     }
 
     private var compactBubbleSize: CGSize {
-        call.isVideo ? CGSize(width: 168, height: 224) : CGSize(width: 250, height: 88)
+        isVideoPresentation ? CGSize(width: 168, height: 224) : CGSize(width: 250, height: 88)
     }
 
 #if canImport(AgoraRtcKit)
@@ -597,7 +602,7 @@ struct ChatCallView: View {
             .accessibilityHint("Controls whether others can hear you. Enabled after the call connects.")
 
             #if canImport(AgoraRtcKit)
-            if !call.isVideo {
+            if !isVideoPresentation {
                 Button {
                     viewModel.toggleSpeakerRoute()
                 } label: {
@@ -609,10 +614,19 @@ struct ChatCallView: View {
                 .disabled(!viewModel.isJoined)
                 .accessibilityLabel(viewModel.speakerRouteEnabled ? "Speaker on" : "Speaker off")
                 .accessibilityHint("Switches between the loudspeaker and the earpiece.")
+
+                Button {
+                    Task { await viewModel.toggleCallMedia() }
+                } label: {
+                    controlPill(icon: "video.fill", tint: .white)
+                }
+                .disabled(!viewModel.canChangeCallMedia)
+                .accessibilityLabel("Switch to video call")
+                .accessibilityHint("Starts video for this connected call.")
             }
             #endif
 
-            if call.isVideo {
+            if isVideoPresentation {
                 Button {
                     viewModel.toggleCamera()
                 } label: {
@@ -630,6 +644,15 @@ struct ChatCallView: View {
                 .disabled(!viewModel.canSwitchCamera)
                 .accessibilityLabel("Switch camera")
                 .accessibilityHint("Uses the front or back camera when the camera is on.")
+
+                Button {
+                    Task { await viewModel.toggleCallMedia() }
+                } label: {
+                    controlPill(icon: "phone.fill", tint: .white)
+                }
+                .disabled(!viewModel.canChangeCallMedia)
+                .accessibilityLabel("Switch to voice call")
+                .accessibilityHint("Stops video for everyone in this connected call.")
             }
 
             Button(role: .destructive) {
@@ -701,6 +724,8 @@ final class ChatCallViewModel: NSObject, ObservableObject {
     @Published private(set) var isJoined = false
     @Published private(set) var micEnabled = true
     @Published private(set) var cameraEnabled = true
+    @Published private(set) var isVideoMode = false
+    @Published private(set) var hasResolvedMediaMode = false
     /// Loudspeaker vs earpiece (voice calls). Synced from Agora after join / toggled in-call.
     @Published private(set) var speakerRouteEnabled = false
     @Published private(set) var isGroupCall = false
@@ -741,9 +766,10 @@ final class ChatCallViewModel: NSObject, ObservableObject {
 
     var micIcon: String { micEnabled ? "mic.fill" : "mic.slash.fill" }
     var cameraIcon: String { cameraEnabled ? "video.fill" : "video.slash.fill" }
-    var shouldShowLocalPreview: Bool { isJoined && cameraEnabled }
+    var shouldShowLocalPreview: Bool { isJoined && isVideoMode && cameraEnabled }
     var canSwitchCamera: Bool { isJoined && cameraEnabled }
     var isRemotelyConnected: Bool { currentRemoteUid != nil }
+    var canChangeCallMedia: Bool { isJoined && isRemotelyConnected }
     private var isOutboundRinging: Bool {
         isOutgoingCall && !isGroupCall && receiverAppearsOnline
     }
@@ -798,8 +824,9 @@ final class ChatCallViewModel: NSObject, ObservableObject {
         joinedUser = user
         didMarkEnded = false
         shouldDismiss = false
-        startSessionStateListener(call: call)
-
+        isVideoMode = call.isVideo
+        hasResolvedMediaMode = true
+        cameraEnabled = call.isVideo
         let resolvedChannelName = {
             let cleanProvided = call.channelName.trimmingCharacters(in: .whitespacesAndNewlines)
             return cleanProvided.isEmpty ? "call_\(cleanSessionId)" : cleanProvided
@@ -809,21 +836,18 @@ final class ChatCallViewModel: NSObject, ObservableObject {
             user.uid.trimmingCharacters(in: .whitespacesAndNewlines)
             == call.callerId.trimmingCharacters(in: .whitespacesAndNewlines)
         isOutgoingCall = outgoing
-        receiverAppearsOnline = call.receiverAppearsOnline
-        statusText = outgoing
-            ? (call.receiverAppearsOnline ? "Ringing…" : "Calling…")
-            : "Connecting…"
+        // Reaching an FCM/APNs route is not proof that the recipient is currently ringing.
+        // The Firestore session listener changes this only when their device acknowledges it.
+        receiverAppearsOnline = outgoing ? false : call.receiverAppearsOnline
+        statusText = outgoing ? "Calling…" : "Connecting…"
         if let context = await loadCallSessionContext(callId: cleanSessionId) {
             isGroupCall = context.isGroup
         } else {
             isGroupCall = false
         }
+        startSessionStateListener(call: call)
         if outgoing {
-            if call.receiverAppearsOnline {
-                ChatSoundEffects.shared.startCallRing(isOutgoing: true)
-            } else {
-                ChatSoundEffects.shared.stopCallRing()
-            }
+            refreshOutgoingRingingPresentation()
             startOutgoingRingTimeoutIfNeeded()
         } else {
             ChatSoundEffects.shared.stopCallRing()
@@ -859,14 +883,19 @@ final class ChatCallViewModel: NSObject, ObservableObject {
                 throw NSError(domain: "agora", code: 2, userInfo: [NSLocalizedDescriptionKey: "Missing Agora token."])
             }
 
-            statusText = outgoing
-                ? (receiverAppearsOnline ? "Ringing…" : "Calling…")
-                : "Connecting…"
+            if outgoing {
+                refreshOutgoingRingingPresentation()
+            } else {
+                statusText = "Connecting…"
+            }
             let engine = AgoraRtcEngineKit.sharedEngine(withAppId: appId, delegate: self)
             self.engine = engine
 
             engine.setChannelProfile(.communication)
             engine.enableAudio()
+            // Keep the video subsystem available for a live voice-to-video upgrade,
+            // but never start the camera unless this participant has enabled it.
+            engine.enableVideo()
             engine.setDefaultAudioRouteToSpeakerphone(call.isVideo)
 
             if call.isVideo {
@@ -896,7 +925,7 @@ final class ChatCallViewModel: NSObject, ObservableObject {
 
             await markCallJoined(call: call, user: user)
             micEnabled = true
-            cameraEnabled = call.isVideo
+            applySessionMediaMode(call.isVideo, localCameraEnabled: call.isVideo)
             speakerRouteEnabled = engine.isSpeakerphoneEnabled()
         } catch {
             ChatSoundEffects.shared.stopCallRing()
@@ -996,12 +1025,33 @@ final class ChatCallViewModel: NSObject, ObservableObject {
             .document(cleanCallId)
             .addSnapshotListener { [weak self] snapshot, _ in
                 guard let self else { return }
-                let status = (snapshot?.data()?["status"] as? String)?
+                let data = snapshot?.data()
+                let status = (data?["status"] as? String)?
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                     .lowercased() ?? ""
-                guard ["ended", "declined", "missed"].contains(status) else { return }
+                let callType = (data?["callType"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased() ?? ""
+                let ringingParticipantIds = (data?["ringingParticipantIds"] as? [String] ?? [])
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                let participantIds = (data?["participantIds"] as? [String] ?? [])
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                let isGroup = (data?["isGroup"] as? Bool ?? false) || participantIds.count > 2
 
                 Task { @MainActor in
+                    if callType == "audio" || callType == "video" {
+                        self.applySessionMediaMode(callType == "video")
+                    }
+                    if self.isOutgoingCall, !isGroup,
+                       let localUid = self.joinedUser?.uid.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !localUid.isEmpty {
+                        self.isGroupCall = false
+                        self.receiverAppearsOnline = ringingParticipantIds.contains { $0 != localUid }
+                        self.refreshOutgoingRingingPresentation()
+                    }
+                    guard ["ended", "declined", "missed"].contains(status) else { return }
                     guard !self.didMarkEnded else { return }
                     self.didMarkEnded = true
                     self.cleanupEngine()
@@ -1009,6 +1059,17 @@ final class ChatCallViewModel: NSObject, ObservableObject {
                     self.shouldDismiss = true
                 }
             }
+    }
+
+    /// "Ringing" is a recipient-device acknowledgement, not a best-effort push result.
+    private func refreshOutgoingRingingPresentation() {
+        guard isOutgoingCall, !isGroupCall, currentRemoteUid == nil else { return }
+        statusText = receiverAppearsOnline ? "Ringing…" : "Calling…"
+        if receiverAppearsOnline {
+            ChatSoundEffects.shared.startCallRing(isOutgoing: true)
+        } else {
+            ChatSoundEffects.shared.stopCallRing()
+        }
     }
 
     private func markCallJoined(call: ChatCallDescriptor, user: AppSessionUser) async {
@@ -1139,7 +1200,7 @@ final class ChatCallViewModel: NSObject, ObservableObject {
 
     func toggleCamera() {
 #if canImport(AgoraRtcKit)
-        guard let engine else { return }
+        guard let engine, isJoined, isVideoMode else { return }
         cameraEnabled.toggle()
         engine.muteLocalVideoStream(!cameraEnabled)
         if cameraEnabled {
@@ -1153,6 +1214,53 @@ final class ChatCallViewModel: NSObject, ObservableObject {
     func switchCamera() {
 #if canImport(AgoraRtcKit)
         engine?.switchCamera()
+#endif
+    }
+
+    func toggleCallMedia() async {
+#if canImport(AgoraRtcKit)
+        guard isJoined, isRemotelyConnected, let call = joinedCall else { return }
+        let nextIsVideo = !isVideoMode
+        do {
+            try await Firestore.firestore()
+                .collection(FirestoreCollection.callSessions.rawValue)
+                .document(call.id)
+                .updateData([
+                    "callType": nextIsVideo ? "video" : "audio",
+                    "updatedAt": FieldValue.serverTimestamp(),
+                ])
+            applySessionMediaMode(nextIsVideo, localCameraEnabled: nextIsVideo)
+        } catch {
+            errorMessage = "Couldn’t switch call media. Keep the call connected and try again."
+        }
+#endif
+    }
+
+    private func applySessionMediaMode(_ isVideo: Bool, localCameraEnabled: Bool? = nil) {
+        hasResolvedMediaMode = true
+        isVideoMode = isVideo
+        if let localCameraEnabled {
+            cameraEnabled = localCameraEnabled
+        } else if !isVideo {
+            cameraEnabled = false
+        }
+
+#if canImport(AgoraRtcKit)
+        guard let engine else { return }
+        engine.enableVideo()
+        if isVideo {
+            engine.setEnableSpeakerphone(true)
+            if cameraEnabled {
+                configureLocalVideo(engine: engine)
+                engine.muteLocalVideoStream(false)
+                engine.startPreview()
+            }
+        } else {
+            engine.muteLocalVideoStream(true)
+            engine.stopPreview()
+            engine.setEnableSpeakerphone(false)
+        }
+        speakerRouteEnabled = engine.isSpeakerphoneEnabled()
 #endif
     }
 

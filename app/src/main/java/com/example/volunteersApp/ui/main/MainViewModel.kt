@@ -3,6 +3,8 @@ package com.example.volunteersApp.ui.main
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.volunteersApp.push.PushTokenRegistrar
+import com.example.volunteersApp.session.DeviceSessionIdentity
+import com.example.volunteersApp.session.DeviceSessionService
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.firestore
@@ -53,6 +55,12 @@ class MainViewModel : ViewModel() {
             }
 
             if (snapshot != null && snapshot.exists()) {
+                val activeDeviceId = snapshot.getString("activeDeviceId")?.trim().orEmpty()
+                if (activeDeviceId.isNotEmpty() && activeDeviceId != DeviceSessionIdentity.value) {
+                    auth.signOut()
+                    _uiState.update { it.copy(isLoggedIn = false, isLoading = false) }
+                    return@addSnapshotListener
+                }
                 val normalizedRole = sequenceOf(
                     snapshot.getString("role"),
                     snapshot.getString("userRole"),
@@ -93,6 +101,7 @@ class MainViewModel : ViewModel() {
             // Do this while Auth/App Check are still valid so the next account on a shared
             // device cannot receive the previous account's incoming calls.
             runCatching { PushTokenRegistrar.clearBeforeSignOut() }
+            DeviceSessionService.release()
             auth.signOut()
             _uiState.update { it.copy(isLoggedIn = false, isLoading = false) }
         }

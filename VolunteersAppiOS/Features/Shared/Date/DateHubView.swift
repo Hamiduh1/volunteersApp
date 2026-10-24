@@ -35,6 +35,8 @@ struct DateHubView: View {
     @State private var datingChatRoute: DatingChatRoute?
     @State private var showDatingLikesYou = false
     @State private var blindDateFocusUid: String?
+    @State private var hasCompletedInitialLoad = false
+    @State private var reportTarget: DatingReportTarget?
 
     init(user: AppSessionUser) {
         self.user = user
@@ -62,34 +64,52 @@ struct DateHubView: View {
                 .padding(.bottom, 24)
             }
             .background(
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.98, green: 0.95, blue: 0.98),
-                        Color(red: 0.95, green: 0.97, blue: 1.00),
-                        Color(.secondarySystemGroupedBackground).opacity(0.55)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+                ZStack {
+                    Color(.systemGroupedBackground)
+                    LinearGradient(
+                        colors: [Color.pink.opacity(0.10), Color.blue.opacity(0.06), .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
                 .ignoresSafeArea()
             )
             .navigationTitle("Dating Hub")
             .navigationBarTitleDisplayMode(.inline)
             .task {
-                viewModel.startRealtimeObservers()
-                await viewModel.refresh()
+                viewModel.startRealtimeObserversIfNeeded()
+                if !hasCompletedInitialLoad {
+                    await viewModel.refresh()
+                    hasCompletedInitialLoad = true
+                }
                 handlePendingDeepLinkIfNeeded()
             }
             .onDisappear {
+                // Pushed Dating Loop / Blind Date screens and chats rely on the hub's listeners.
+                guard !isShowingHubDestination else { return }
                 viewModel.stopRealtimeObservers()
             }
             .refreshable { await viewModel.refresh() }
             .onReceive(deepLinkManager.$pendingRequest) { _ in
                 handlePendingDeepLinkIfNeeded()
             }
+            .onChange(of: viewModel.hasLoadedDatingProfiles) { _, _ in
+                handlePendingDeepLinkIfNeeded()
+            }
+            .onChange(of: showDatingProfileEditor || showBlindProfileEditor) { _, isOpen in
+                viewModel.isProfileEditorOpen = isOpen
+            }
             .onChange(of: datingPhotoItems) { _, items in
                 Task {
-                    datingPhotoData = await loadPhotoData(from: items)
+                    let loaded = await loadPhotoData(from: items)
+                    guard items == datingPhotoItems else { return }
+                    // Previews are removed by index, so they must stay aligned with the picker selection.
+                    if loaded.contains(where: { $0 == nil }) {
+                        datingPhotoItems = zip(items, loaded).compactMap { $1 == nil ? nil : $0 }
+                        viewModel.errorMessage = "Some photos couldn't be loaded and were skipped."
+                        return
+                    }
+                    datingPhotoData = loaded.compactMap { $0 }
                     viewModel.pendingDatingPhotoCount = datingPhotoData.count
                 }
             }
@@ -108,10 +128,10 @@ struct DateHubView: View {
                         user: user,
                         profile: profile,
                         inviteState: viewModel.datingInviteState(for: profile.uid),
-                        isSendingInvite: viewModel.isSendingDatingInvitation(to: profile.uid),
+                        isSendingInvite: viewModel.isSendingDatingLike(to: profile.uid),
                         isBlocked: viewModel.isBlockedDatingProfile(profile.uid),
                         onSendChatInvitation: {
-                            Task { await viewModel.sendDatingChatInvitation(to: profile.uid) }
+                            Task { await viewModel.sendDatingLike(to: profile.uid) }
                         },
                         onBlockUser: {
                             Task {
@@ -137,11 +157,33 @@ struct DateHubView: View {
                         onSendComment: { await viewModel.sendDatingComment(to: profile.uid, text: $0) }
                     )
                     .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            DatingSafetyMenu(
+                                name: profile.displayName,
+                                isBlocked: viewModel.isBlockedDatingProfile(profile.uid),
+                                onReport: {
+                                    reportTarget = DatingReportTarget(uid: profile.uid, name: profile.displayName, source: .datingLoop)
+                                },
+                                onBlock: {
+                                    Task {
+                                        await viewModel.blockDatingProfile(profile)
+                                        selectedDatingMember = nil
+                                    }
+                                }
+                            )
+                        }
                         ToolbarItem(placement: .topBarTrailing) {
                             Button("Done") { selectedDatingMember = nil }
                         }
                     }
+                    .sheet(item: $reportTarget) { target in
+                        reportSheet(for: target) {
+                            await viewModel.blockDatingProfile(profile)
+                            selectedDatingMember = nil
+                        }
+                    }
                 }
+                .dateHubErrorAlert(viewModel)
             }
             .sheet(item: $selectedBlindMember) { profile in
                 NavigationStack {
@@ -163,11 +205,34 @@ struct DateHubView: View {
                         }
                     )
                     .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            DatingSafetyMenu(
+                                name: profile.displayName,
+                                isBlocked: viewModel.isBlockedDatingProfile(profile.userId),
+                                onReport: {
+                                    reportTarget = DatingReportTarget(uid: profile.userId, name: profile.displayName, source: .blindDate)
+                                },
+                                onBlock: {
+                                    Task {
+                                        await viewModel.blockBlindMember(profile)
+                                        selectedBlindMember = nil
+                                    }
+                                }
+                            )
+                        }
                         ToolbarItem(placement: .topBarTrailing) {
                             Button("Done") { selectedBlindMember = nil }
                         }
                     }
+                    .sheet(item: $reportTarget) { target in
+                        reportSheet(for: target) {
+                            await viewModel.blockBlindMember(profile)
+                            selectedBlindMember = nil
+                        }
+                    }
                 }
+                .environment(\.colorScheme, .dark)
+                .dateHubErrorAlert(viewModel)
             }
             .fullScreenCover(item: $datingPhotoGallery) { context in
                 DatePhotoGalleryView(
@@ -217,6 +282,7 @@ struct DateHubView: View {
             }
             .sheet(isPresented: $showDatingLikesYou) {
                 DatingLikesYouSheet(user: user, viewModel: viewModel)
+                    .dateHubErrorAlert(viewModel)
             }
     }
 
@@ -287,10 +353,10 @@ struct DateHubView: View {
                     guard let pendingDestination else { return }
                     switch pendingDestination {
                     case .datingLoop:
-                        showDatingLoopScreen = true
+                        present(.datingLoop)
                     case .blindDate:
                         if viewModel.hasDatingPreferences {
-                            showBlindDateScreen = true
+                            present(.blindDate)
                         } else {
                             showPreferenceDialog = true
                         }
@@ -323,10 +389,71 @@ struct DateHubView: View {
             } message: {
                 Text("This removes your Dating Loop profile.")
             }
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(Color.indigo.opacity(0.14), lineWidth: 1)
+    }
+
+    private func reportSheet(
+        for target: DatingReportTarget,
+        block: @escaping () async -> Void
+    ) -> some View {
+        DatingReportSheet(
+            target: target,
+            isAlreadyBlocked: viewModel.isBlockedDatingProfile(target.uid)
+        ) { reason, details, alsoBlock in
+            let didReport = await viewModel.reportMember(
+                uid: target.uid,
+                name: target.name,
+                reason: reason,
+                details: details,
+                source: target.source
             )
+            if didReport && alsoBlock {
+                await block()
+            }
+            return didReport
+        }
+        .dateHubErrorAlert(viewModel)
+    }
+
+    private var isShowingHubDestination: Bool {
+        showDatingLoopScreen
+            || showBlindDateScreen
+            || showDatingProfileEditor
+            || showBlindProfileEditor
+            || datingChatRoute != nil
+    }
+
+    /// Only one hub destination is pushed at a time; switching waits for the pop to finish.
+    private func present(_ destination: DateDestination) {
+        let isOtherShowing: Bool
+        switch destination {
+        case .datingLoop:
+            if showDatingLoopScreen { return }
+            isOtherShowing = showBlindDateScreen || showBlindProfileEditor
+            showBlindDateScreen = false
+            showBlindProfileEditor = false
+        case .blindDate:
+            if showBlindDateScreen { return }
+            isOtherShowing = showDatingLoopScreen || showDatingProfileEditor
+            showDatingLoopScreen = false
+            showDatingProfileEditor = false
+        }
+        guard isOtherShowing else {
+            setPresented(destination)
+            return
+        }
+        Task {
+            try? await Task.sleep(for: .milliseconds(450))
+            setPresented(destination)
+        }
+    }
+
+    private func setPresented(_ destination: DateDestination) {
+        switch destination {
+        case .datingLoop:
+            showDatingLoopScreen = true
+        case .blindDate:
+            showBlindDateScreen = true
+        }
     }
 
     private func openDestination(_ destination: DateDestination) {
@@ -345,12 +472,7 @@ struct DateHubView: View {
     private func handleDateGateResult(_ result: DateGateResult, destination: DateDestination) {
         switch result {
         case .proceed:
-            switch destination {
-            case .datingLoop:
-                showDatingLoopScreen = true
-            case .blindDate:
-                showBlindDateScreen = true
-            }
+            present(destination)
         case .requireAge:
             pendingDestination = destination
             showAgeDialog = true
@@ -364,6 +486,8 @@ struct DateHubView: View {
 
     private func handlePendingDeepLinkIfNeeded() {
         guard let request = deepLinkManager.pendingRequest else { return }
+        // Gates read access flags and the dating profile; deciding before they load would bounce valid users.
+        guard hasCompletedInitialLoad, viewModel.hasLoadedDatingProfiles else { return }
         switch request.destination {
         case .datingLoop:
             openDatingLoopFromDeepLink()
@@ -404,11 +528,6 @@ struct DateHubView: View {
                 .frame(width: 40, height: 40)
                 .background(Circle().fill(tint.opacity(0.16)))
             VStack(alignment: .leading, spacing: 4) {
-                Text("Refreshed experience")
-                    .font(.caption2.weight(.semibold))
-                    .textCase(.uppercase)
-                    .tracking(0.8)
-                    .foregroundStyle(tint)
                 Text(title)
                     .font(.headline.weight(.semibold))
                 Text(subtitle)
@@ -457,6 +576,7 @@ struct DateHubView: View {
     private var datingLoopScreen: some View {
         withSharedAlerts(
             datingLoopScreenContent
+            .refreshable { await viewModel.refresh() }
             .overlay(alignment: .bottom) {
                 if let toast = viewModel.datingLoopToastMessage {
                     DateHubSharedViews.datingLoopToast(toast)
@@ -465,14 +585,14 @@ struct DateHubView: View {
             }
             .animation(.easeInOut(duration: 0.2), value: viewModel.datingLoopToastMessage)
             .background(
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.98, green: 0.95, blue: 0.98),
-                        Color(.secondarySystemGroupedBackground).opacity(0.45)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+                ZStack {
+                    Color(.systemGroupedBackground)
+                    LinearGradient(
+                        colors: [Color.pink.opacity(0.08), .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
                 .ignoresSafeArea()
             )
             .navigationTitle("Dating Loop")
@@ -482,7 +602,7 @@ struct DateHubView: View {
                     ShareLink(item: DatingLoopShareSupport.shareMessage(referrerUid: user.uid)) {
                         Image(systemName: "square.and.arrow.up")
                     }
-                    .accessibilityLabel("Share Dating Loop Invitation")
+                    .accessibilityLabel("Share Dating Loop")
 
                     if viewModel.datingProfileCompleteness.fraction < 1 {
                         Text(viewModel.datingProfileCompleteness.percentLabel)
@@ -707,12 +827,11 @@ struct DateHubView: View {
         """
     }
 
-    private func loadPhotoData(from items: [PhotosPickerItem]) async -> [Data] {
-        var loaded: [Data] = []
+    private func loadPhotoData(from items: [PhotosPickerItem]) async -> [Data?] {
+        var loaded: [Data?] = []
         for item in items {
-            if let data = try? await item.loadTransferable(type: Data.self) {
-                loaded.append(data)
-            }
+            let data = try? await item.loadTransferable(type: Data.self)
+            loaded.append(data.flatMap { UIImage(data: $0) == nil ? nil : $0 })
         }
         return loaded
     }

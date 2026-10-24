@@ -347,9 +347,8 @@ struct DatePhotoGalleryView: View {
                 if urls.isEmpty {
                     Text("No photos")
                         .foregroundStyle(.white)
-                } else if reduceMotion {
-                    galleryPage(urls[selection])
                 } else {
+                    // Paging is user-driven, so it stays available under Reduce Motion.
                     TabView(selection: $selection) {
                         ForEach(Array(urls.enumerated()), id: \.offset) { index, url in
                             galleryPage(url)
@@ -389,19 +388,9 @@ struct DatePhotoGalleryView: View {
 
     @ViewBuilder
     private func galleryPage(_ url: String) -> some View {
-        if let resolved = DateHubPresentationSupport.resolveDisplayURL(url) {
-            AsyncImage(url: resolved) { phase in
-                switch phase {
-                case .success(let image):
-                    image
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                default:
-                    ProgressView()
-                        .tint(.white)
-                }
-            }
+        if DateHubPresentationSupport.resolveDisplayURL(url) != nil {
+            DateHubCachedRemoteImage(urlString: url, contentMode: .fit, accessibilityLabel: "\(title) photo")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             Image(systemName: "photo")
                 .foregroundStyle(.white.opacity(0.7))

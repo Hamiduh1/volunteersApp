@@ -17,7 +17,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged // Import distinctUntilChang
 import kotlinx.coroutines.flow.map // Import map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
 import java.util.Calendar
 
 class PaymentsViewModel : ViewModel() {
@@ -66,14 +65,9 @@ class PaymentsViewModel : ViewModel() {
                     return@addSnapshotListener
                 }
 
-                val list = snapshot?.documents?.mapNotNull { doc ->
-                    when (doc.getString("type")) {
-                        "BANK" -> doc.toObject(PaymentMethod.BankAccount::class.java)?.copy(id = doc.id)
-                        "MOBILE_MONEY" -> doc.toObject(PaymentMethod.MobileMoney::class.java)?.copy(id = doc.id)
-                        "CARD" -> doc.toObject(PaymentMethod.CreditCard::class.java)?.copy(id = doc.id)
-                        else -> null
-                    }
-                } ?: emptyList()
+                val list = snapshot?.documents
+                    ?.mapNotNull { PaymentMethodDocumentParser.parse(it) }
+                    ?: emptyList()
 
                 _cards.value = list
                 _isLoading.value = false
@@ -449,14 +443,16 @@ class PaymentsViewModel : ViewModel() {
     }
 
     suspend fun deletePaymentMethod(methodId: String): PaymentMethodActionResult {
-        val uid = auth.currentUser?.uid
-            ?: return PaymentMethodActionResult(success = false, message = "You must be logged in.")
+        if (auth.currentUser?.uid == null) {
+            return PaymentMethodActionResult(success = false, message = "You must be logged in.")
+        }
         val method = _cards.value.firstOrNull { it.id == methodId }
         val methodType = methodTypeOf(method)
         return try {
-            db.collection("users").document(uid)
-                .collection("payment_methods").document(methodId)
-                .delete().await()
+            FunctionsClient.callData(
+                "deletePaymentMethod",
+                mapOf("paymentMethodId" to methodId)
+            )
             PaymentMethodActionResult(success = true, message = defaultDeleteMessage(methodType))
         } catch (e: Exception) {
             Log.e("PaymentsVM", "Delete failed", e)
@@ -468,8 +464,9 @@ class PaymentsViewModel : ViewModel() {
     }
 
     suspend fun setAsDefault(methodId: String): PaymentMethodActionResult {
-        val uid = auth.currentUser?.uid
-            ?: return PaymentMethodActionResult(success = false, message = "You must be logged in.")
+        if (auth.currentUser?.uid == null) {
+            return PaymentMethodActionResult(success = false, message = "You must be logged in.")
+        }
         val selectedMethod = _cards.value.firstOrNull { it.id == methodId }
             ?: return PaymentMethodActionResult(success = false, message = "Payment method not found.")
         if (selectedMethod.isDefault) {
@@ -478,15 +475,10 @@ class PaymentsViewModel : ViewModel() {
 
         val methodType = methodTypeOf(selectedMethod)
         return try {
-            val batch = db.batch()
-            val ref = db.collection("users").document(uid).collection("payment_methods")
-
-            _cards.value.forEach { method ->
-                val docRef = ref.document(method.id)
-                batch.update(docRef, "isDefault", method.id == methodId)
-            }
-
-            batch.commit().await()
+            FunctionsClient.callData(
+                "setDefaultPaymentMethod",
+                mapOf("paymentMethodId" to methodId)
+            )
             PaymentMethodActionResult(success = true, message = defaultDefaultUpdatedMessage(methodType))
         } catch (e: Exception) {
             Log.e("PaymentsVM", "Default update failed", e)

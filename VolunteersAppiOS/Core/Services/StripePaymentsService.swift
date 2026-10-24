@@ -1,11 +1,14 @@
 import Foundation
 import StripePayments
+import UIKit
 
 enum StripePaymentsServiceError: LocalizedError {
     case missingPublishableKey
     case unexpandedBuildSetting
     case invalidCardData
     case invalidBankData
+    case authenticationPresenterUnavailable
+    case cardSetupCancelled
 
     var errorDescription: String? {
         switch self {
@@ -17,6 +20,10 @@ enum StripePaymentsServiceError: LocalizedError {
             return "Card details are incomplete."
         case .invalidBankData:
             return "Bank details are incomplete."
+        case .authenticationPresenterUnavailable:
+            return "Card verification could not be displayed. Return to the payment screen and try again."
+        case .cardSetupCancelled:
+            return "Card verification was cancelled."
         }
     }
 }
@@ -92,6 +99,59 @@ final class StripePaymentsService {
         }
     }
 
+    /// Confirms a customer-present SetupIntent so future transfer funding can use the card off session.
+    @MainActor
+    func confirmCardFundingSetup(
+        clientSecret: String,
+        cardholderName: String,
+        number: String,
+        expiryMonth: UInt,
+        expiryYear: UInt,
+        cvc: String
+    ) async throws {
+        try configureStripeIfNeeded()
+
+        let cleanNumber = number.filter(\.isNumber)
+        let cleanCVC = cvc.filter(\.isNumber)
+        guard !cleanNumber.isEmpty, expiryMonth > 0, expiryYear > 0, !cleanCVC.isEmpty else {
+            throw StripePaymentsServiceError.invalidCardData
+        }
+        guard let presenter = topPresentationViewController() else {
+            throw StripePaymentsServiceError.authenticationPresenterUnavailable
+        }
+
+        let card = STPPaymentMethodCardParams()
+        card.number = cleanNumber
+        card.expMonth = NSNumber(value: expiryMonth)
+        card.expYear = NSNumber(value: expiryYear)
+        card.cvc = cleanCVC
+
+        let billing = STPPaymentMethodBillingDetails()
+        billing.name = cardholderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let paymentMethod = STPPaymentMethodParams(card: card, billingDetails: billing, metadata: nil)
+        let setupParams = STPSetupIntentConfirmParams(clientSecret: clientSecret)
+        setupParams.paymentMethodParams = paymentMethod
+        setupParams.returnURL = "volunteersapp://stripe-redirect"
+        let authenticationContext = StripeAuthenticationContext(presenter: presenter)
+
+        try await withCheckedThrowingContinuation { continuation in
+            STPPaymentHandler.shared().confirmSetupIntent(
+                setupParams,
+                with: authenticationContext
+            ) { status, _, error in
+                DispatchQueue.main.async {
+                    if status == .succeeded {
+                        continuation.resume()
+                    } else if status == .canceled {
+                        continuation.resume(throwing: StripePaymentsServiceError.cardSetupCancelled)
+                    } else {
+                        continuation.resume(throwing: error ?? StripePaymentsServiceError.invalidCardData)
+                    }
+                }
+            }
+        }
+    }
+
     func createBankAccountToken(
         countryCode: String,
         currency: String,
@@ -140,6 +200,26 @@ final class StripePaymentsService {
         if STPAPIClient.shared.publishableKey != publishableKey {
             STPAPIClient.shared.publishableKey = publishableKey
         }
+    }
+
+    @MainActor
+    private func topPresentationViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive }
+        guard let root = scenes
+            .flatMap(\.windows)
+            .first(where: { $0.isKeyWindow })?.rootViewController else {
+            return nil
+        }
+        var presenter = root
+        while let presented = presenter.presentedViewController, !presented.isBeingDismissed {
+            presenter = presented
+        }
+        if let navigation = presenter as? UINavigationController {
+            return navigation.visibleViewController ?? navigation
+        }
+        return presenter
     }
 
     private func stripePublishableKey() throws -> String {
@@ -217,5 +297,17 @@ final class StripePaymentsService {
         }
 
         throw StripePaymentsServiceError.missingPublishableKey
+    }
+}
+
+private final class StripeAuthenticationContext: NSObject, STPAuthenticationContext {
+    private let presenter: UIViewController
+
+    init(presenter: UIViewController) {
+        self.presenter = presenter
+    }
+
+    func authenticationPresentingViewController() -> UIViewController {
+        presenter
     }
 }
