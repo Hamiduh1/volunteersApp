@@ -344,6 +344,27 @@ final class CommunityRepository {
         return snapshot.documents.map(decodeMindLoomComment)
     }
 
+    /// Rules allow the comment author, the post owner, or a platform admin to delete.
+    func deleteMindLoomComment(post: MindLoomPostRecord, commentId: String) async throws {
+        let authorId = (post.authorId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let postId = (post.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCommentId = commentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !authorId.isEmpty, !postId.isEmpty, !cleanCommentId.isEmpty else {
+            throw NSError(
+                domain: "CommunityRepository",
+                code: 9025,
+                userInfo: [NSLocalizedDescriptionKey: "Comment reference is missing."]
+            )
+        }
+        try await db.collection(FirestoreCollection.users.rawValue)
+            .document(authorId)
+            .collection(FirestoreSubcollection.jokes.rawValue)
+            .document(postId)
+            .collection(FirestoreSubcollection.comments.rawValue)
+            .document(cleanCommentId)
+            .delete()
+    }
+
     func postMindLoomComment(user: AppSessionUser, post: MindLoomPostRecord, text: String) async throws {
         let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanText.isEmpty else {

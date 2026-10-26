@@ -48,6 +48,7 @@ final class ActiveCallCoordinator: ObservableObject {
     func present(_ call: ChatCallDescriptor) -> Bool {
         let cleanCallId = call.id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanCallId.isEmpty else { return false }
+        guard !LiveRoomActivity.isHostBroadcasting else { return false }
         if let existingCall = activeCall,
            existingCall.id.trimmingCharacters(in: .whitespacesAndNewlines) != cleanCallId {
             return false

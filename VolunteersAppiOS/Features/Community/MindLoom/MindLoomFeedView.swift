@@ -17,6 +17,13 @@ private struct MindLoomCreatorThreadRoute: Hashable, Identifiable {
     var id: String { authorId }
 }
 
+struct MindLoomBlockCandidate: Identifiable {
+    let userId: String
+    let name: String
+    let profileImageUrl: String?
+    var id: String { userId }
+}
+
 private struct MindLoomFeedMediaRoute: Identifiable {
     let id = UUID()
     let posts: [MindLoomPostRecord]
@@ -63,6 +70,10 @@ struct MindLoomFeedView: View {
     @State private var activeInlineVideoPostId: String?
     @State private var activeLikeBurst: MindLoomLikeBurst?
     @State private var showLiveDestination = false
+    @State private var activeReportTarget: ContentReportTarget?
+    @State private var pendingBlockCandidate: MindLoomBlockCandidate?
+    @State private var showCommunityTerms = false
+    @State private var openComposerAfterTerms = false
 
     private var creatorItems: [MindLoomCreatorItem] {
         var seen = Set<String>()
@@ -144,7 +155,7 @@ struct MindLoomFeedView: View {
                 likingPostIds: viewModel.likingPostIds,
                 commentsForPost: { post in
                     let postId = (post.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    return viewModel.commentsByPostId[postId] ?? []
+                    return viewModel.visibleComments(forPostId: postId)
                 },
                 isLoadingCommentsForPost: { post in
                     let postId = (post.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -170,13 +181,35 @@ struct MindLoomFeedView: View {
             NavigationStack {
                 MindLoomCommentsSheet(
                     post: post,
-                    comments: viewModel.commentsByPostId[post.id ?? ""] ?? [],
+                    comments: viewModel.visibleComments(forPostId: post.id ?? ""),
                     isLoading: viewModel.commentingPostIds.contains(post.id ?? ""),
+                    currentUserId: user.uid,
+                    isUserBlocked: { viewModel.isBlocked($0) },
                     onReload: {
                         Task { await viewModel.loadComments(for: post) }
                     },
                     onPostComment: { text in
                         await viewModel.postComment(user: user, post: post, text: text)
+                    },
+                    onDeleteComment: { comment in
+                        await viewModel.deleteComment(post: post, comment: comment)
+                    },
+                    onSubmitReport: { target, reason, details, alsoBlock in
+                        await viewModel.submitReport(
+                            user: user,
+                            target: target,
+                            reason: reason,
+                            details: details,
+                            alsoBlock: alsoBlock
+                        )
+                    },
+                    onBlockUser: { candidate in
+                        await viewModel.blockUser(
+                            user: user,
+                            userId: candidate.userId,
+                            name: candidate.name,
+                            profileImageUrl: candidate.profileImageUrl
+                        )
                     }
                 )
             }
@@ -224,6 +257,53 @@ struct MindLoomFeedView: View {
             }
             Button("Cancel", role: .cancel) { pendingDeletePost = nil }
         }
+        .sheet(item: $activeReportTarget) { target in
+            ContentReportSheet(
+                target: target,
+                isAlreadyBlocked: viewModel.isBlocked(target.reportedUid)
+            ) { reason, details, alsoBlock in
+                await viewModel.submitReport(
+                    user: user,
+                    target: target,
+                    reason: reason,
+                    details: details,
+                    alsoBlock: alsoBlock
+                )
+            }
+        }
+        .sheet(isPresented: $showCommunityTerms, onDismiss: {
+            guard openComposerAfterTerms else { return }
+            openComposerAfterTerms = false
+            showComposer = CommunityTermsAcceptance.isAccepted(uid: user.uid)
+        }) {
+            CommunityTermsSheet {
+                CommunityTermsAcceptance.accept(uid: user.uid)
+            }
+        }
+        .confirmationDialog(
+            "Block \(pendingBlockCandidate?.name ?? "this user")?",
+            isPresented: Binding(
+                get: { pendingBlockCandidate != nil },
+                set: { if !$0 { pendingBlockCandidate = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Block", role: .destructive) {
+                guard let candidate = pendingBlockCandidate else { return }
+                pendingBlockCandidate = nil
+                Task {
+                    await viewModel.blockUser(
+                        user: user,
+                        userId: candidate.userId,
+                        name: candidate.name,
+                        profileImageUrl: candidate.profileImageUrl
+                    )
+                }
+            }
+            Button("Cancel", role: .cancel) { pendingBlockCandidate = nil }
+        } message: {
+            Text("You won't see their posts, comments or live streams, and they can't comment on yours.")
+        }
         .task {
             viewModel.selectedScope = storedFeedScope
             viewModel.startObservers(for: user)
@@ -263,6 +343,15 @@ struct MindLoomFeedView: View {
         .onDisappear {
             viewModel.stopObservers()
             activeInlineVideoPostId = nil
+        }
+    }
+
+    private func openComposer() {
+        if CommunityTermsAcceptance.isAccepted(uid: user.uid) {
+            showComposer = true
+        } else {
+            openComposerAfterTerms = true
+            showCommunityTerms = true
         }
     }
 
@@ -380,7 +469,7 @@ struct MindLoomFeedView: View {
 
                 HStack(spacing: 10) {
                     Button {
-                        showComposer = true
+                        openComposer()
                     } label: {
                         Image(systemName: "plus.app")
                             .font(.system(size: 18, weight: .semibold))
@@ -512,7 +601,7 @@ struct MindLoomFeedView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 16) {
                 Button {
-                    showComposer = true
+                    openComposer()
                 } label: {
                     VStack(spacing: 8) {
                         ZStack(alignment: .bottomTrailing) {
@@ -614,7 +703,7 @@ struct MindLoomFeedView: View {
             )
 
             Button {
-                showComposer = true
+                openComposer()
             } label: {
                 HStack {
                     Text("Share a thought, clip, or photo...")
@@ -721,7 +810,9 @@ struct MindLoomFeedView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(isFollowUpdating)
-                } else if isOwner {
+                }
+
+                if isOwner {
                     Menu {
                         Button {
                             editPostText = post.text ?? ""
@@ -741,6 +832,36 @@ struct MindLoomFeedView: View {
                             .foregroundStyle(.primary)
                             .frame(width: 34, height: 34)
                     }
+                } else if !authorId.isEmpty {
+                    Menu {
+                        Button {
+                            activeReportTarget = ContentReportTarget(
+                                kind: .mindLoomPost,
+                                reportedUid: authorId,
+                                reportedName: displayName,
+                                contextLabel: "MindLoom post: \(ContentReportTarget.preview(caption))",
+                                contentPath: hasStablePostId ? "users/\(authorId)/jokes/\(postId)" : nil
+                            )
+                        } label: {
+                            Label("Report Post", systemImage: "flag")
+                        }
+
+                        Button(role: .destructive) {
+                            pendingBlockCandidate = MindLoomBlockCandidate(
+                                userId: authorId,
+                                name: displayName,
+                                profileImageUrl: post.authorProfileUrl
+                            )
+                        } label: {
+                            Label("Block \(displayName)", systemImage: "hand.raised")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 34, height: 34)
+                    }
+                    .accessibilityLabel("More options for \(displayName)'s post")
                 }
             }
             .padding(.horizontal, 16)
@@ -1395,13 +1516,26 @@ struct MindLoomCommentsSheet: View {
     let post: MindLoomPostRecord
     let comments: [MindLoomCommentRecord]
     let isLoading: Bool
+    let currentUserId: String
+    let isUserBlocked: (String) -> Bool
     let onReload: () -> Void
     let onPostComment: (String) async -> Void
+    let onDeleteComment: (MindLoomCommentRecord) async -> Void
+    let onSubmitReport: (ContentReportTarget, ContentReportReason, String, Bool) async -> Bool
+    let onBlockUser: (MindLoomBlockCandidate) async -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var commentText = ""
     @State private var isSubmittingComment = false
     @State private var keyboardBottomInset: CGFloat = 0
+    @State private var reportTarget: ContentReportTarget?
+    @State private var pendingBlock: MindLoomBlockCandidate?
+    @State private var pendingDeleteComment: MindLoomCommentRecord?
+    @State private var showTerms = false
+
+    private var postAuthorId: String {
+        (post.authorId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1491,6 +1625,109 @@ struct MindLoomCommentsSheet: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboardBottomInset = 0
         }
+        .sheet(item: $reportTarget) { target in
+            ContentReportSheet(
+                target: target,
+                isAlreadyBlocked: isUserBlocked(target.reportedUid)
+            ) { reason, details, alsoBlock in
+                await onSubmitReport(target, reason, details, alsoBlock)
+            }
+        }
+        .sheet(isPresented: $showTerms) {
+            CommunityTermsSheet {
+                CommunityTermsAcceptance.accept(uid: currentUserId)
+            }
+        }
+        .confirmationDialog(
+            "Block \(pendingBlock?.name ?? "this user")?",
+            isPresented: Binding(
+                get: { pendingBlock != nil },
+                set: { if !$0 { pendingBlock = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Block", role: .destructive) {
+                guard let candidate = pendingBlock else { return }
+                pendingBlock = nil
+                Task { await onBlockUser(candidate) }
+            }
+            Button("Cancel", role: .cancel) { pendingBlock = nil }
+        } message: {
+            Text("You won't see their posts, comments or live streams, and they can't comment on yours.")
+        }
+        .confirmationDialog(
+            "Delete this comment?",
+            isPresented: Binding(
+                get: { pendingDeleteComment != nil },
+                set: { if !$0 { pendingDeleteComment = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete", role: .destructive) {
+                guard let comment = pendingDeleteComment else { return }
+                pendingDeleteComment = nil
+                Task { await onDeleteComment(comment) }
+            }
+            Button("Cancel", role: .cancel) { pendingDeleteComment = nil }
+        }
+    }
+
+    @ViewBuilder
+    private func commentActionsMenu(_ comment: MindLoomCommentRecord) -> some View {
+        let authorId = (comment.authorId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let commentId = (comment.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let isPersisted = !commentId.isEmpty && !commentId.hasPrefix("local-")
+        let isOwnComment = authorId == currentUserId
+        let canDelete = isPersisted && (isOwnComment || postAuthorId == currentUserId)
+        let canReport = isPersisted && !authorId.isEmpty && !isOwnComment
+        let authorName: String = {
+            let clean = (comment.authorName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return clean.isEmpty ? "User" : clean
+        }()
+
+        if canDelete || canReport {
+            Menu {
+                if canReport {
+                    Button {
+                        let postId = (post.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        reportTarget = ContentReportTarget(
+                            kind: .mindLoomComment,
+                            reportedUid: authorId,
+                            reportedName: authorName,
+                            contextLabel: "MindLoom comment: \(ContentReportTarget.preview(comment.text))",
+                            contentPath: "users/\(postAuthorId)/jokes/\(postId)/comments/\(commentId)"
+                        )
+                    } label: {
+                        Label("Report Comment", systemImage: "flag")
+                    }
+                    if !isUserBlocked(authorId) {
+                        Button(role: .destructive) {
+                            pendingBlock = MindLoomBlockCandidate(
+                                userId: authorId,
+                                name: authorName,
+                                profileImageUrl: comment.authorProfileUrl
+                            )
+                        } label: {
+                            Label("Block \(authorName)", systemImage: "hand.raised")
+                        }
+                    }
+                }
+                if canDelete {
+                    Button(role: .destructive) {
+                        pendingDeleteComment = comment
+                    } label: {
+                        Label("Delete Comment", systemImage: "trash")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Comment options")
+        }
     }
 
     private func mindLoomCommentsKeyboardInset(from notification: Notification) {
@@ -1521,6 +1758,7 @@ struct MindLoomCommentsSheet: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
+                commentActionsMenu(comment)
             }
 
             Text(comment.text ?? "")
@@ -1551,6 +1789,10 @@ struct MindLoomCommentsSheet: View {
                 Button {
                     let text = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !text.isEmpty else { return }
+                    guard CommunityTermsAcceptance.isAccepted(uid: currentUserId) else {
+                        showTerms = true
+                        return
+                    }
                     commentText = ""
                     Task {
                         isSubmittingComment = true

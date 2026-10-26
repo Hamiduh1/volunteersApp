@@ -1194,10 +1194,11 @@ enum LiveReplayVisibility: String, Codable, CaseIterable, Identifiable {
         self == .public || self == .followersOnly
     }
 
-    /// Replay audience that matches who could watch the stream live; the host can still change it.
+    /// Replay audience defaults to no wider than followers, since a recording outlives the moment;
+    /// the host can still opt into a public replay.
     static func defaultValue(for viewAccessMode: LiveViewAccessMode) -> LiveReplayVisibility {
         switch viewAccessMode {
-        case .public: return .public
+        case .public: return .followersOnly
         case .followersOnly: return .followersOnly
         case .inviteOnly: return .sharedLink
         case .acceptedEventVolunteers: return .ownerOnly

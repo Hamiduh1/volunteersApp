@@ -119,7 +119,10 @@ final class UserSafetyRepository {
         reason: String,
         details: String,
         eventName: String,
-        source: String
+        source: String,
+        category: String = "Dating",
+        contentType: String? = nil,
+        contentPath: String? = nil
     ) async throws {
         let cleanReporter = reporterUid.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanReported = reportedUid.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -141,7 +144,7 @@ final class UserSafetyRepository {
         }
         let cleanDetails = String(details.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_000))
 
-        try await db.collection(FirestoreCollection.userReports.rawValue).addDocument(data: [
+        var payload: [String: Any] = [
             "reportingUserId": cleanReporter,
             "reportedByUid": cleanReporter,
             "reportingUserDisplayName": reporterName,
@@ -150,13 +153,37 @@ final class UserSafetyRepository {
             "reason": cleanReason,
             "reasonForReport": cleanDetails.isEmpty ? cleanReason : "\(cleanReason): \(cleanDetails)",
             "description": cleanDetails,
-            "category": "Dating",
-            "eventName": eventName,
-            "context": eventName,
+            "category": category,
+            "eventName": String(eventName.prefix(300)),
+            "context": String(eventName.prefix(300)),
             "source": source,
             "status": "open",
             "createdAt": FieldValue.serverTimestamp(),
-        ])
+        ]
+        if let contentType, !contentType.isEmpty {
+            payload["contentType"] = contentType
+        }
+        if let contentPath, !contentPath.isEmpty {
+            payload["contentPath"] = contentPath
+        }
+        try await db.collection(FirestoreCollection.userReports.rawValue).addDocument(data: payload)
+    }
+
+    /// Unfollows in both directions so a blocked user stops seeing and receiving the blocker's posts.
+    func severFollowRelationship(currentUid: String, otherUid: String) async {
+        let cleanCurrent = currentUid.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanOther = otherUid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanCurrent.isEmpty, !cleanOther.isEmpty, cleanCurrent != cleanOther else { return }
+        let users = db.collection(FirestoreCollection.users.rawValue)
+        let refs = [
+            users.document(cleanCurrent).collection("following").document(cleanOther),
+            users.document(cleanOther).collection("followers").document(cleanCurrent),
+            users.document(cleanCurrent).collection("followers").document(cleanOther),
+            users.document(cleanOther).collection("following").document(cleanCurrent),
+        ]
+        for ref in refs {
+            try? await ref.delete()
+        }
     }
 
     func unblockUser(blockerUid: String, blockedUid: String) async throws {

@@ -131,6 +131,11 @@ final class IncomingCallPushRouter: ObservableObject {
 
         guard !chatId.isEmpty, !callId.isEmpty else { return }
 
+        if LiveRoomActivity.isHostBroadcasting {
+            Task { await CallKitIncomingCallCoordinator.declineIncomingCallIfRinging(callId: callId) }
+            return
+        }
+
         let resolvedType = callType.isEmpty ? "audio" : callType
         let resolvedName = callerName.isEmpty ? "Incoming call" : callerName
         let presented = PresentedCall(

@@ -78,6 +78,7 @@ final class VoipPushRegistryCoordinator: NSObject, PKPushRegistryDelegate {
         // Apple requires reporting to CallKit before calling completion.
         IncomingPushDispatchCoordinator.handleRemotePayload(
             payload.dictionaryPayload,
+            isVoipPush: true,
             completion: completion
         )
     }

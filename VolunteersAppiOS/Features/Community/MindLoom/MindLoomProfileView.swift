@@ -80,6 +80,8 @@ struct MindLoomProfileView: View {
     @StateObject private var viewModel = MindLoomProfileViewModel()
     @State private var activeMediaStartIndex: Int?
     @State private var activeProfileRoute: MindLoomProfileNavigationRoute?
+    @State private var profileReportTarget: ContentReportTarget?
+    @State private var confirmBlockProfile = false
     @AppStorage("mindloom.profile.thread_mode") private var storedThreadModeRawValue = MindLoomProfileThreadMode.grid.rawValue
 
     init(authorId: String, currentUserId: String, currentUser: AppSessionUser? = nil) {
@@ -202,6 +204,70 @@ struct MindLoomProfileView: View {
                 }
                 .accessibilityLabel("Back")
             }
+            if !isSelf, currentUser != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button {
+                            profileReportTarget = ContentReportTarget(
+                                kind: .mindLoomProfile,
+                                reportedUid: authorId,
+                                reportedName: profileTitle,
+                                contextLabel: "MindLoom profile: \(profileTitle)",
+                                contentPath: "users/\(authorId)"
+                            )
+                        } label: {
+                            Label("Report \(profileTitle)", systemImage: "flag")
+                        }
+                        if !viewModel.isBlocked(authorId) {
+                            Button(role: .destructive) {
+                                confirmBlockProfile = true
+                            } label: {
+                                Label("Block \(profileTitle)", systemImage: "hand.raised")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .foregroundStyle(.white)
+                    }
+                    .accessibilityLabel("Safety options for \(profileTitle)")
+                }
+            }
+        }
+        .sheet(item: $profileReportTarget) { target in
+            ContentReportSheet(
+                target: target,
+                isAlreadyBlocked: viewModel.isBlocked(authorId)
+            ) { reason, details, alsoBlock in
+                guard let currentUser else { return false }
+                return await viewModel.submitReport(
+                    user: currentUser,
+                    target: target,
+                    reason: reason,
+                    details: details,
+                    alsoBlock: alsoBlock,
+                    profileImageUrl: viewModel.summary?.authorProfileUrl
+                )
+            }
+        }
+        .confirmationDialog(
+            "Block \(profileTitle)?",
+            isPresented: $confirmBlockProfile,
+            titleVisibility: .visible
+        ) {
+            Button("Block", role: .destructive) {
+                guard let currentUser else { return }
+                Task {
+                    let didBlock = await viewModel.blockUser(
+                        user: currentUser,
+                        userId: authorId,
+                        name: profileTitle,
+                        profileImageUrl: viewModel.summary?.authorProfileUrl
+                    )
+                    if didBlock { dismiss() }
+                }
+            }
+        } message: {
+            Text("You won't see their posts, comments or live streams, and they can't comment on yours.")
         }
         .preferredColorScheme(.dark)
         .task {
@@ -246,7 +312,7 @@ struct MindLoomProfileView: View {
                     likingPostIds: viewModel.likingPostIds,
                     commentsForPost: { post in
                         let postId = (post.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        return viewModel.commentsByPostId[postId] ?? []
+                        return viewModel.visibleComments(forPostId: postId)
                     },
                     isLoadingCommentsForPost: { post in
                         let postId = (post.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

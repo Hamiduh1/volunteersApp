@@ -849,6 +849,10 @@ final class ConversationDetailViewModel: ObservableObject {
             errorMessage = "Finish the current chat action before starting a call."
             return false
         }
+        guard !LiveRoomActivity.isHostBroadcasting else {
+            errorMessage = "End your live stream before starting a call."
+            return false
+        }
 
         initiatingCallKeys.insert(key)
         defer { initiatingCallKeys.remove(key) }

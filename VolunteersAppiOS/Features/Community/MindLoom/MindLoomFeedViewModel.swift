@@ -31,6 +31,8 @@ final class MindLoomFeedViewModel: ObservableObject {
     @Published var statusMessage: String?
     @Published var errorMessage: String?
 
+    static let termsRequiredMessage = "Agree to the Community Guidelines before posting or commenting. Tap + to review them."
+
     private let repository = CommunityRepository()
     private let safetyRepository = UserSafetyRepository()
     private var postsListener: ListenerRegistration?
@@ -207,6 +209,10 @@ final class MindLoomFeedViewModel: ObservableObject {
     func createPost(user: AppSessionUser, attachment: CommunityAttachmentDraft?) async -> Bool {
         let text = postText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || attachment != nil else { return false }
+        guard CommunityTermsAcceptance.isAccepted(uid: user.uid) else {
+            errorMessage = Self.termsRequiredMessage
+            return false
+        }
 
         isPosting = true
         errorMessage = nil
@@ -264,11 +270,87 @@ final class MindLoomFeedViewModel: ObservableObject {
         }
     }
 
+    func visibleComments(forPostId postId: String) -> [MindLoomCommentRecord] {
+        (commentsByPostId[postId] ?? []).filter { comment in
+            let authorId = (comment.authorId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return authorId.isEmpty || !blockedUserIds.contains(authorId)
+        }
+    }
+
+    func isBlocked(_ userId: String) -> Bool {
+        blockedUserIds.contains(userId.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    func submitReport(
+        user: AppSessionUser,
+        target: ContentReportTarget,
+        reason: ContentReportReason,
+        details: String,
+        alsoBlock: Bool,
+        profileImageUrl: String? = nil
+    ) async -> Bool {
+        do {
+            try await ContentSafetyActions.submitReport(target: target, reporter: user, reason: reason, details: details)
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+            return false
+        }
+        if alsoBlock {
+            _ = await blockUser(
+                user: user,
+                userId: target.reportedUid,
+                name: target.reportedName,
+                profileImageUrl: profileImageUrl
+            )
+        }
+        statusMessage = "Thanks for reporting. We review reports within 24 hours."
+        return true
+    }
+
+    @discardableResult
+    func blockUser(user: AppSessionUser, userId: String, name: String, profileImageUrl: String?) async -> Bool {
+        let cleanUserId = userId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUserId.isEmpty, cleanUserId != user.uid else { return false }
+        do {
+            try await ContentSafetyActions.block(
+                blocker: user,
+                blockedUid: cleanUserId,
+                blockedName: name,
+                profileImageUrl: profileImageUrl
+            )
+            blockedUserIds.insert(cleanUserId)
+            followingIds.remove(cleanUserId)
+            statusMessage = "\(name) is blocked. You won't see their posts or comments."
+            return true
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+            return false
+        }
+    }
+
+    func deleteComment(post: MindLoomPostRecord, comment: MindLoomCommentRecord) async {
+        let postId = (post.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let commentId = (comment.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !postId.isEmpty, !commentId.isEmpty, !commentId.hasPrefix("local-") else { return }
+        do {
+            try await repository.deleteMindLoomComment(post: post, commentId: commentId)
+            commentsByPostId[postId]?.removeAll { $0.id == commentId }
+            incrementCommentsCount(for: postId, by: -1)
+            statusMessage = "Comment deleted."
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
     func postComment(user: AppSessionUser, post: MindLoomPostRecord, text: String) async {
         let postId = (post.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !postId.isEmpty else { return }
         let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanText.isEmpty else { return }
+        guard CommunityTermsAcceptance.isAccepted(uid: user.uid) else {
+            errorMessage = Self.termsRequiredMessage
+            return
+        }
 
         let optimisticCommentId = "local-\(UUID().uuidString)"
         let optimisticComment = MindLoomCommentRecord(

@@ -44,6 +44,7 @@ enum IncomingPushDispatchCoordinator {
     /// Handles VoIP / silent / background FCM payloads. Returns when CallKit work is finished (for PushKit completion).
     static func handleRemotePayload(
         _ userInfo: [AnyHashable: Any],
+        isVoipPush: Bool = false,
         completion: (() -> Void)? = nil
     ) {
         let flat = flattenedStringFields(userInfo)
@@ -55,7 +56,7 @@ enum IncomingPushDispatchCoordinator {
 
         switch type {
         case "incoming_call":
-            handleIncomingCall(flat: flat, completion: completion)
+            handleIncomingCall(flat: flat, isVoipPush: isVoipPush, completion: completion)
         case "call_cancelled", "call_ended", "call_declined", "call_missed":
             handleCallCancelled(flat: flat, completion: completion)
         case "chat_message":
@@ -92,6 +93,7 @@ enum IncomingPushDispatchCoordinator {
 
     private static func handleIncomingCall(
         flat: [String: String],
+        isVoipPush: Bool,
         completion: (() -> Void)?
     ) {
         guard isPayloadForCurrentUser(flat, allowMissingReceiver: true) else {
@@ -116,6 +118,21 @@ enum IncomingPushDispatchCoordinator {
 
         if let uid = currentUserId(), callerId == uid {
             completion?()
+            return
+        }
+
+        // A call would take over the shared Agora engine and the mic of a live broadcast.
+        if LiveRoomActivity.isHostBroadcasting {
+            if !shouldSkipDuplicateIncomingCall(callId) {
+                Task { await CallKitIncomingCallCoordinator.declineIncomingCallIfRinging(callId: callId) }
+            }
+            if isVoipPush {
+                CallKitIncomingCallCoordinator.shared.reportIncomingAsBusy(callerName: callerName) {
+                    completion?()
+                }
+            } else {
+                completion?()
+            }
             return
         }
 

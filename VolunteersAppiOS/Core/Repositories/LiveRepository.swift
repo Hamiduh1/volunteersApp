@@ -831,6 +831,18 @@ final class LiveRepository {
             }
     }
 
+    /// Rules allow the comment author, the session host, or a platform admin to delete.
+    func deleteLiveComment(sessionId: String, commentId: String) async throws {
+        let cleanSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCommentId = commentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSessionId.isEmpty, !cleanCommentId.isEmpty else { return }
+        try await db.collection(FirestoreCollection.liveSessions.rawValue)
+            .document(cleanSessionId)
+            .collection("comments")
+            .document(cleanCommentId)
+            .delete()
+    }
+
     /// One-shot chat history for replays; replays don't need a live listener.
     func fetchLiveComments(sessionId: String, limit: Int = 500) async throws -> [LiveRoomCommentRecord] {
         let cleanSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)

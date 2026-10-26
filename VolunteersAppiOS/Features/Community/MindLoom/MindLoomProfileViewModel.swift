@@ -15,8 +15,10 @@ final class MindLoomProfileViewModel: ObservableObject {
     @Published var statusMessage: String?
     @Published var isLoading = false
     @Published var errorMessage: String?
+    @Published private(set) var blockedUserIds: Set<String> = []
 
     private let repository = CommunityRepository()
+    private let safetyRepository = UserSafetyRepository()
     private var sentInvitationsListener: ListenerRegistration?
     private var currentUserId: String?
 
@@ -93,6 +95,10 @@ final class MindLoomProfileViewModel: ObservableObject {
             if !isPermissionDenied(error) {
                 encounteredErrors.append("Invitations: \(AppErrorMapper.message(from: error))")
             }
+        }
+
+        if let blocked = try? await safetyRepository.fetchBlockedUserIds(uid: currentUserId) {
+            blockedUserIds = blocked
         }
 
         summary = refreshedSummary
@@ -190,11 +196,68 @@ final class MindLoomProfileViewModel: ObservableObject {
         }
     }
 
+    func visibleComments(forPostId postId: String) -> [MindLoomCommentRecord] {
+        (commentsByPostId[postId] ?? []).filter { comment in
+            let authorId = (comment.authorId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return authorId.isEmpty || !blockedUserIds.contains(authorId)
+        }
+    }
+
+    func isBlocked(_ userId: String) -> Bool {
+        blockedUserIds.contains(userId.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    func submitReport(
+        user: AppSessionUser,
+        target: ContentReportTarget,
+        reason: ContentReportReason,
+        details: String,
+        alsoBlock: Bool,
+        profileImageUrl: String?
+    ) async -> Bool {
+        do {
+            try await ContentSafetyActions.submitReport(target: target, reporter: user, reason: reason, details: details)
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+            return false
+        }
+        if alsoBlock {
+            await blockUser(user: user, userId: target.reportedUid, name: target.reportedName, profileImageUrl: profileImageUrl)
+        }
+        statusMessage = "Thanks for reporting. We review reports within 24 hours."
+        return true
+    }
+
+    @discardableResult
+    func blockUser(user: AppSessionUser, userId: String, name: String, profileImageUrl: String?) async -> Bool {
+        let cleanUserId = userId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUserId.isEmpty, cleanUserId != user.uid else { return false }
+        do {
+            try await ContentSafetyActions.block(
+                blocker: user,
+                blockedUid: cleanUserId,
+                blockedName: name,
+                profileImageUrl: profileImageUrl
+            )
+            blockedUserIds.insert(cleanUserId)
+            isFollowing = false
+            statusMessage = "\(name) is blocked."
+            return true
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+            return false
+        }
+    }
+
     func postComment(user: AppSessionUser, post: MindLoomPostRecord, text: String) async {
         let postId = (post.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !postId.isEmpty else { return }
         let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanText.isEmpty else { return }
+        guard CommunityTermsAcceptance.isAccepted(uid: user.uid) else {
+            errorMessage = MindLoomFeedViewModel.termsRequiredMessage
+            return
+        }
 
         let optimisticCommentId = "local-\(UUID().uuidString)"
         let optimisticComment = MindLoomCommentRecord(

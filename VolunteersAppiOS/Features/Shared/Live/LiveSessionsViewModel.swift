@@ -29,7 +29,7 @@ final class LiveSessionsViewModel: ObservableObject {
     @Published var hostSessionTitle = ""
     @Published var hostViewAccessMode: LiveViewAccessMode = .public
     @Published var hostStageAccessMode: LiveStageAccessMode = .requestToJoin
-    @Published var hostReplayVisibility: LiveReplayVisibility = .public
+    @Published var hostReplayVisibility: LiveReplayVisibility = .followersOnly
     @Published var hostNotifyFollowers = true
     /// Organizer event the next broadcast is linked to; empty for a standalone stream.
     @Published private(set) var hostLinkedEventId = ""
@@ -572,7 +572,7 @@ final class LiveSessionsViewModel: ObservableObject {
             hostLinkedEventId = ""
             hostViewAccessMode = .public
             hostStageAccessMode = .requestToJoin
-            hostReplayVisibility = .public
+            hostReplayVisibility = .followersOnly
             hostNotifyFollowers = true
             statusMessage = "Live session started: \(created.title ?? "Untitled Session")."
             await refresh(user: user)

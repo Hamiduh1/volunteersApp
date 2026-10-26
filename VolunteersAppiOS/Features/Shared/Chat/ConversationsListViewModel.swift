@@ -352,6 +352,10 @@ final class ConversationsListViewModel: ObservableObject {
             errorMessage = "Finish the current call before starting another one."
             return
         }
+        guard !LiveRoomActivity.isHostBroadcasting else {
+            errorMessage = "End your live stream before starting a call."
+            return
+        }
 
         let key = "\(conversationId):\(isVideo ? "video" : "audio")"
         guard !initiatingCallKeys.contains(key) else { return }
@@ -395,6 +399,10 @@ final class ConversationsListViewModel: ObservableObject {
     ) async {
         guard !ActiveCallCoordinator.shared.hasActiveCall else {
             errorMessage = "Finish the current call before redialing."
+            return
+        }
+        guard !LiveRoomActivity.isHostBroadcasting else {
+            errorMessage = "End your live stream before starting a call."
             return
         }
 

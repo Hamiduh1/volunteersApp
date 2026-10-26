@@ -239,6 +239,7 @@ struct LiveSessionsView: View {
     @State private var showHostStudioExpanded = false
     @State private var showHostedBroadcastsExpanded = true
     @State private var showBroadcastPrecheck = false
+    @State private var showHostCommunityTerms = false
     @State private var heroPulse = false
     @State private var lastKnownLiveCount = 0
     @State private var mindLoomActionToast: String?
@@ -386,6 +387,13 @@ struct LiveSessionsView: View {
             let title = (pendingBroadcastDeletion?.title ?? "this broadcast")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             Text("This permanently removes \(title.isEmpty ? "this broadcast" : title), its replay, live chat, audience data, and its MindLoom post.")
+        }
+        .sheet(isPresented: $showHostCommunityTerms, onDismiss: {
+            showBroadcastPrecheck = CommunityTermsAcceptance.isAccepted(uid: user.uid)
+        }) {
+            CommunityTermsSheet {
+                CommunityTermsAcceptance.accept(uid: user.uid)
+            }
         }
         .sheet(isPresented: $showBroadcastPrecheck) {
             LiveBroadcastPrecheckSheet(
@@ -1032,7 +1040,11 @@ struct LiveSessionsView: View {
                             tint: LivePalette.accent,
                             isLoading: viewModel.isHostOperationInProgress
                         ) {
-                            showBroadcastPrecheck = true
+                            if CommunityTermsAcceptance.isAccepted(uid: user.uid) {
+                                showBroadcastPrecheck = true
+                            } else {
+                                showHostCommunityTerms = true
+                            }
                         }
                     }
                 }
@@ -1725,6 +1737,7 @@ private struct MindLoomLiveRoomView: View {
     }
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var liveRoomViewModel = LiveRoomRealtimeViewModel()
     @StateObject private var agoraViewModel = LiveAgoraRoomViewModel()
     @State private var showComments = false
@@ -1751,9 +1764,78 @@ private struct MindLoomLiveRoomView: View {
     @State private var showFullScreenChat = true
     @State private var pendingReplayVisibilityPrompt: LiveReplayVisibilityPrompt?
     @State private var isRegisteredAsOpenRoom = false
+    @State private var pendingSafetyAction: LiveRoomSafetyAction?
+    @State private var liveReportTarget: ContentReportTarget?
+    @State private var confirmBlockHost = false
+    @State private var blockedUserIds: Set<String> = []
+    @State private var showCommunityTerms = false
 
     private let liveRepository = LiveRepository()
     private let communityRepository = CommunityRepository()
+
+    private var visibleLiveComments: [LiveRoomCommentRecord] {
+        guard !blockedUserIds.isEmpty else { return liveRoomViewModel.comments }
+        return liveRoomViewModel.comments.filter { !blockedUserIds.contains($0.authorId) }
+    }
+
+    private func submitLiveReport(
+        target: ContentReportTarget,
+        reason: ContentReportReason,
+        details: String,
+        alsoBlock: Bool
+    ) async -> Bool {
+        do {
+            try await ContentSafetyActions.submitReport(target: target, reporter: currentUser, reason: reason, details: details)
+        } catch {
+            liveRoomViewModel.errorMessage = AppErrorMapper.message(from: error)
+            return false
+        }
+        if alsoBlock {
+            await blockLiveUser(
+                userId: target.reportedUid,
+                name: target.reportedName,
+                leaveRoom: target.reportedUid == sessionHostUid
+            )
+        }
+        showMindLoomActionToast("Thanks for reporting. We review reports within 24 hours.")
+        return true
+    }
+
+    private func blockLiveUser(userId: String, name: String, leaveRoom: Bool) async {
+        let cleanUserId = userId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUserId.isEmpty, cleanUserId != currentUser.uid else { return }
+        do {
+            try await ContentSafetyActions.block(
+                blocker: currentUser,
+                blockedUid: cleanUserId,
+                blockedName: name,
+                profileImageUrl: nil
+            )
+            blockedUserIds.insert(cleanUserId)
+            if leaveRoom {
+                dismiss()
+            }
+        } catch {
+            liveRoomViewModel.errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    private func sendLiveComment(_ text: String) {
+        guard CommunityTermsAcceptance.isAccepted(uid: currentUser.uid) else {
+            showCommunityTerms = true
+            return
+        }
+        liveRoomViewModel.sendComment(text: text)
+    }
+
+    private func deleteLiveComment(_ comment: LiveRoomCommentRecord) async {
+        guard !resolvedSessionId.isEmpty else { return }
+        do {
+            try await liveRepository.deleteLiveComment(sessionId: resolvedSessionId, commentId: comment.id)
+        } catch {
+            liveRoomViewModel.errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
 
     private var usesViewerWatchLayout: Bool {
         !isCurrentUserSessionHost && !agoraViewModel.isHost && !agoraViewModel.isStageParticipant
@@ -1787,7 +1869,107 @@ private struct MindLoomLiveRoomView: View {
         return (session.agoraChannelName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var reportStreamAction: (() -> Void)? {
+        guard !isCurrentUserSessionHost else { return nil }
+        return { pendingSafetyAction = .reportStream }
+    }
+
+    private var blockHostAction: (() -> Void)? {
+        guard !isCurrentUserSessionHost, !sessionHostUid.isEmpty else { return nil }
+        return { pendingSafetyAction = .blockHost }
+    }
+
     var body: some View {
+        safetyLayer(roomBody)
+    }
+
+    private func safetyLayer<Content: View>(_ content: Content) -> some View {
+        content
+            .onChange(of: scenePhase) { _, phase in
+                switch phase {
+                case .background:
+                    agoraViewModel.pausePublishingForBackground()
+                case .active:
+                    agoraViewModel.resumePublishingAfterBackground()
+                default:
+                    break
+                }
+            }
+            .onChange(of: showTools) { _, isShowing in
+                guard !isShowing, let action = pendingSafetyAction else { return }
+                pendingSafetyAction = nil
+                switch action {
+                case .reportStream:
+                    liveReportTarget = ContentReportTarget(
+                        kind: .liveStream,
+                        reportedUid: sessionHostUid,
+                        reportedName: displayHostName,
+                        contextLabel: "Live stream: \(displaySessionTitle)",
+                        contentPath: resolvedSessionId.isEmpty ? nil : "live_sessions/\(resolvedSessionId)"
+                    )
+                case .blockHost:
+                    confirmBlockHost = true
+                }
+            }
+            .sheet(item: $liveReportTarget) { target in
+                ContentReportSheet(
+                    target: target,
+                    isAlreadyBlocked: blockedUserIds.contains(target.reportedUid)
+                ) { reason, details, alsoBlock in
+                    await submitLiveReport(target: target, reason: reason, details: details, alsoBlock: alsoBlock)
+                }
+            }
+            .confirmationDialog(
+                "Block \(displayHostName)?",
+                isPresented: $confirmBlockHost,
+                titleVisibility: .visible
+            ) {
+                Button("Block and Leave", role: .destructive) {
+                    Task { await blockLiveUser(userId: sessionHostUid, name: displayHostName, leaveRoom: true) }
+                }
+            } message: {
+                Text("You'll leave this stream and won't see their posts, comments or live streams.")
+            }
+            .task {
+                if let blocked = try? await UserSafetyRepository().fetchBlockedUserIds(uid: currentUser.uid) {
+                    blockedUserIds = blocked
+                }
+            }
+            .sheet(isPresented: $showCommunityTerms) {
+                CommunityTermsSheet {
+                    CommunityTermsAcceptance.accept(uid: currentUser.uid)
+                }
+            }
+    }
+
+    private var liveCommentsSheet: some View {
+        LiveRoomCommentsSheet(
+            comments: visibleLiveComments,
+            canSend: liveRoomViewModel.canComment,
+            composerPlaceholder: liveRoomViewModel.commentComposerPlaceholder,
+            statusMessage: liveRoomViewModel.commentComposerStatus,
+            hostDisplayName: session.hostName ?? "Host",
+            hostUserId: session.hostId ?? session.hostUid ?? "",
+            isSessionActive: liveRoomViewModel.isSessionActive,
+            onSend: { text in
+                sendLiveComment(text)
+            },
+            currentUserId: currentUser.uid,
+            blockedUserIds: blockedUserIds,
+            sessionPath: resolvedSessionId.isEmpty ? "" : "live_sessions/\(resolvedSessionId)",
+            onDeleteComment: { comment in
+                await deleteLiveComment(comment)
+            },
+            onSubmitReport: { target, reason, details, alsoBlock in
+                await submitLiveReport(target: target, reason: reason, details: details, alsoBlock: alsoBlock)
+            },
+            onBlockUser: { userId, name in
+                await blockLiveUser(userId: userId, name: name, leaveRoom: userId == sessionHostUid)
+            }
+        )
+    }
+
+    private var roomBody: some View {
         GeometryReader { proxy in
             Group {
                 if usesViewerWatchLayout {
@@ -1889,18 +2071,7 @@ private struct MindLoomLiveRoomView: View {
         }
         .sheet(isPresented: $showComments) {
             NavigationStack {
-                LiveRoomCommentsSheet(
-                    comments: liveRoomViewModel.comments,
-                    canSend: liveRoomViewModel.canComment,
-                    composerPlaceholder: liveRoomViewModel.commentComposerPlaceholder,
-                    statusMessage: liveRoomViewModel.commentComposerStatus,
-                    hostDisplayName: session.hostName ?? "Host",
-                    hostUserId: session.hostId ?? session.hostUid ?? "",
-                    isSessionActive: liveRoomViewModel.isSessionActive,
-                    onSend: { text in
-                        liveRoomViewModel.sendComment(text: text)
-                    }
-                )
+                liveCommentsSheet
             }
             .presentationDetents([.fraction(0.45), .large])
             .presentationDragIndicator(.visible)
@@ -1977,7 +2148,9 @@ private struct MindLoomLiveRoomView: View {
                     },
                     onSetCurrentUserVisibleInAudience: { isVisible in
                         liveRoomViewModel.setCurrentUserVisibleInAudience(isVisible)
-                    }
+                    },
+                    onReportStream: reportStreamAction,
+                    onBlockHost: blockHostAction
                 )
             }
             .presentationDetents([.medium, .large])
@@ -2084,7 +2257,7 @@ private struct MindLoomLiveRoomView: View {
                 Divider()
 
                 LiveWatchChatPanel(
-                    comments: liveRoomViewModel.comments,
+                    comments: visibleLiveComments,
                     canSend: liveRoomViewModel.canComment,
                     composerPlaceholder: liveRoomViewModel.commentComposerPlaceholder,
                     statusMessage: liveRoomViewModel.commentComposerStatus,
@@ -2093,7 +2266,7 @@ private struct MindLoomLiveRoomView: View {
                     isSessionActive: liveRoomViewModel.isSessionActive,
                     isComposerFocused: $isChatComposerFocused,
                     onSend: { text in
-                        liveRoomViewModel.sendComment(text: text)
+                        sendLiveComment(text)
                     }
                 )
             }
@@ -2132,13 +2305,13 @@ private struct MindLoomLiveRoomView: View {
                showFullScreenChat,
                liveRoomViewModel.chatEnabled || !liveRoomViewModel.comments.isEmpty {
                 LiveRoomInlineChatOverlay(
-                    comments: liveRoomViewModel.comments,
+                    comments: visibleLiveComments,
                     canSend: liveRoomViewModel.canComment,
                     composerPlaceholder: liveRoomViewModel.commentComposerPlaceholder,
                     hostDisplayName: displayHostName,
                     hostUserId: session.hostId ?? session.hostUid ?? "",
                     onSend: { text in
-                        liveRoomViewModel.sendComment(text: text)
+                        sendLiveComment(text)
                     },
                     onExpand: {
                         showComments = true
@@ -2643,13 +2816,13 @@ private struct MindLoomLiveRoomView: View {
                             VStack(alignment: .leading, spacing: 10) {
                                 if liveRoomViewModel.chatEnabled || !liveRoomViewModel.comments.isEmpty {
                                     LiveRoomInlineChatOverlay(
-                                        comments: liveRoomViewModel.comments,
+                                        comments: visibleLiveComments,
                                         canSend: liveRoomViewModel.canComment,
                                         composerPlaceholder: liveRoomViewModel.commentComposerPlaceholder,
                                         hostDisplayName: session.hostName ?? "Host",
                                         hostUserId: sessionHostUid,
                                         onSend: { text in
-                                            liveRoomViewModel.sendComment(text: text)
+                                            sendLiveComment(text)
                                         },
                                         onExpand: {
                                             showComments = true
@@ -2677,13 +2850,13 @@ private struct MindLoomLiveRoomView: View {
                             VStack(alignment: .leading, spacing: 10) {
                                 if liveRoomViewModel.chatEnabled || !liveRoomViewModel.comments.isEmpty {
                                     LiveRoomInlineChatOverlay(
-                                        comments: liveRoomViewModel.comments,
+                                        comments: visibleLiveComments,
                                         canSend: liveRoomViewModel.canComment,
                                         composerPlaceholder: liveRoomViewModel.commentComposerPlaceholder,
                                         hostDisplayName: session.hostName ?? "Host",
                                         hostUserId: sessionHostUid,
                                         onSend: { text in
-                                            liveRoomViewModel.sendComment(text: text)
+                                            sendLiveComment(text)
                                         },
                                         onExpand: {
                                             showComments = true
@@ -3952,6 +4125,8 @@ private final class LiveAgoraRoomViewModel: NSObject, ObservableObject {
     private let maxReconnectAttempts = 2
     private var shareAccessToken: String?
     private var suppressReconnect = false
+    private var hasJoinedChannel = false
+    private var isPausedForBackground = false
 
 #if canImport(AgoraRtcKit)
     private var engine: AgoraRtcEngineKit?
@@ -4026,6 +4201,34 @@ private final class LiveAgoraRoomViewModel: NSObject, ObservableObject {
         errorMessage = nil
         networkHealth = .unknown
         suppressReconnect = false
+        hasJoinedChannel = false
+        isPausedForBackground = false
+    }
+
+    /// Background audio keeps the engine running, so a publisher's mic and camera would stay live
+    /// after they leave the app.
+    func pausePublishingForBackground() {
+#if canImport(AgoraRtcKit)
+        guard let engine, isBroadcaster, !isPausedForBackground else { return }
+        isPausedForBackground = true
+        engine.muteLocalAudioStream(true)
+        engine.muteLocalVideoStream(true)
+        engine.stopPreview()
+#endif
+    }
+
+    func resumePublishingAfterBackground() {
+        guard isPausedForBackground else { return }
+        isPausedForBackground = false
+#if canImport(AgoraRtcKit)
+        guard let engine, isBroadcaster else { return }
+        if cameraEnabled {
+            configureLocalVideo(engine: engine)
+            engine.startPreview()
+        }
+        engine.muteLocalAudioStream(!micEnabled)
+        engine.muteLocalVideoStream(!cameraEnabled)
+#endif
     }
 
     func primaryButtonTapped() async {
@@ -4059,6 +4262,7 @@ private final class LiveAgoraRoomViewModel: NSObject, ObservableObject {
         isJoined = false
         isBusy = false
         isEndingStream = false
+        isPausedForBackground = false
         micEnabled = isCurrentUserHost
         cameraEnabled = isCurrentUserHost
         speakerRouteEnabled = true
@@ -4137,8 +4341,11 @@ private final class LiveAgoraRoomViewModel: NSObject, ObservableObject {
             )
             let appId = resolveAgoraAppId(serverProvidedAppId: rtc.appId)
             guard !appId.isEmpty else {
-                errorMessage = "Missing Agora App ID. Set AGORA_APP_ID in VolunteersAppiOS/Config/ClientKeys.xcconfig or include appId in getAgoraRtcToken response."
-                return
+                throw NSError(
+                    domain: "agora.join",
+                    code: -1,
+                    userInfo: [NSLocalizedDescriptionKey: "Missing Agora App ID. Set AGORA_APP_ID in VolunteersAppiOS/Config/ClientKeys.xcconfig or include appId in getAgoraRtcToken response."]
+                )
             }
 
             let engine = setupEngine(appId: appId)
@@ -4171,6 +4378,7 @@ private final class LiveAgoraRoomViewModel: NSObject, ObservableObject {
             let joinCode = engine.joinChannel(byToken: rtc.token, channelId: channel, info: nil, uid: rtc.agoraUid) { [weak self] _, _, _ in
                 Task { @MainActor in
                     self?.isJoined = true
+                    self?.hasJoinedChannel = true
                     self?.statusMessage = shouldPublish ? "Connected on stage." : "Connected to \(channel)."
                 }
             }
@@ -4189,8 +4397,25 @@ private final class LiveAgoraRoomViewModel: NSObject, ObservableObject {
             errorMessage = AppErrorMapper.message(from: error)
             statusMessage = nil
             leaveChannel()
+            await endSessionAfterFailedHostStart()
         }
 #endif
+    }
+
+    /// The session doc goes live (and followers are notified) before the host's first join, so a
+    /// host who never got on air must not leave a dead room listed as live.
+    private func endSessionAfterFailedHostStart() async {
+        guard isCurrentUserHost, !hasJoinedChannel, let user = currentUser, let currentSession else { return }
+        let sessionId = resolvedMindLoomSessionId(session: currentSession, overrideSessionId: currentSession.id)
+        guard !sessionId.isEmpty else { return }
+        do {
+            try await repository.endLiveSession(sessionId: sessionId, hostUid: user.uid)
+            errorMessage = "We couldn't connect your broadcast, so this live session was ended. Please try going live again."
+        } catch {
+            #if DEBUG
+            print("Ending unstarted live session failed: \(error.localizedDescription)")
+            #endif
+        }
     }
 
     func toggleMic() async {
@@ -5773,9 +5998,19 @@ private struct LiveRoomCommentsSheet: View {
     let hostUserId: String
     let isSessionActive: Bool
     let onSend: (String) -> Void
+    let currentUserId: String
+    let blockedUserIds: Set<String>
+    let sessionPath: String
+    let onDeleteComment: (LiveRoomCommentRecord) async -> Void
+    let onSubmitReport: (ContentReportTarget, ContentReportReason, String, Bool) async -> Bool
+    let onBlockUser: (String, String) async -> Void
 
     @State private var text = ""
     @State private var chatMode: ChatMode
+    @State private var reportTarget: ContentReportTarget?
+    @State private var pendingDeleteComment: LiveRoomCommentRecord?
+    @State private var pendingBlockComment: LiveRoomCommentRecord?
+    @State private var showTerms = false
     @Environment(\.dismiss) private var dismiss
 
     init(
@@ -5786,8 +6021,20 @@ private struct LiveRoomCommentsSheet: View {
         hostDisplayName: String,
         hostUserId: String,
         isSessionActive: Bool,
-        onSend: @escaping (String) -> Void
+        onSend: @escaping (String) -> Void,
+        currentUserId: String,
+        blockedUserIds: Set<String>,
+        sessionPath: String,
+        onDeleteComment: @escaping (LiveRoomCommentRecord) async -> Void,
+        onSubmitReport: @escaping (ContentReportTarget, ContentReportReason, String, Bool) async -> Bool,
+        onBlockUser: @escaping (String, String) async -> Void
     ) {
+        self.currentUserId = currentUserId
+        self.blockedUserIds = blockedUserIds
+        self.sessionPath = sessionPath
+        self.onDeleteComment = onDeleteComment
+        self.onSubmitReport = onSubmitReport
+        self.onBlockUser = onBlockUser
         self.comments = comments
         self.canSend = canSend
         self.composerPlaceholder = composerPlaceholder
@@ -5918,6 +6165,7 @@ private struct LiveRoomCommentsSheet: View {
                                             Text((comment.createdAt ?? Date()).formatted(date: .omitted, time: .shortened))
                                                 .font(.caption2)
                                                 .foregroundStyle(.secondary)
+                                            liveCommentActionsMenu(comment)
                                         }
                                         Text(comment.text)
                                             .font(.subheadline)
@@ -5978,6 +6226,10 @@ private struct LiveRoomCommentsSheet: View {
                         Button("Send") {
                             let clean = trimmedText
                             guard !clean.isEmpty else { return }
+                            guard CommunityTermsAcceptance.isAccepted(uid: currentUserId) else {
+                                showTerms = true
+                                return
+                            }
                             onSend(clean)
                             text = ""
                         }
@@ -6006,6 +6258,99 @@ private struct LiveRoomCommentsSheet: View {
                 Button("Done") { dismiss() }
             }
         }
+        .sheet(item: $reportTarget) { target in
+            ContentReportSheet(
+                target: target,
+                isAlreadyBlocked: blockedUserIds.contains(target.reportedUid)
+            ) { reason, details, alsoBlock in
+                await onSubmitReport(target, reason, details, alsoBlock)
+            }
+        }
+        .sheet(isPresented: $showTerms) {
+            CommunityTermsSheet {
+                CommunityTermsAcceptance.accept(uid: currentUserId)
+            }
+        }
+        .confirmationDialog(
+            "Delete this comment?",
+            isPresented: Binding(
+                get: { pendingDeleteComment != nil },
+                set: { if !$0 { pendingDeleteComment = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete", role: .destructive) {
+                guard let comment = pendingDeleteComment else { return }
+                pendingDeleteComment = nil
+                Task { await onDeleteComment(comment) }
+            }
+            Button("Cancel", role: .cancel) { pendingDeleteComment = nil }
+        }
+        .confirmationDialog(
+            "Block \(pendingBlockComment?.authorName ?? "this user")?",
+            isPresented: Binding(
+                get: { pendingBlockComment != nil },
+                set: { if !$0 { pendingBlockComment = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Block", role: .destructive) {
+                guard let comment = pendingBlockComment else { return }
+                pendingBlockComment = nil
+                Task { await onBlockUser(comment.authorId, comment.authorName) }
+            }
+            Button("Cancel", role: .cancel) { pendingBlockComment = nil }
+        } message: {
+            Text("You won't see their comments, posts or live streams.")
+        }
+    }
+
+    @ViewBuilder
+    private func liveCommentActionsMenu(_ comment: LiveRoomCommentRecord) -> some View {
+        let authorId = comment.authorId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isOwnComment = !authorId.isEmpty && authorId == currentUserId
+        let isHost = !normalizedHostUserId.isEmpty && normalizedHostUserId == currentUserId
+        let canDelete = isOwnComment || isHost
+        let canReport = !authorId.isEmpty && !isOwnComment
+
+        if canDelete || canReport {
+            Menu {
+                if canReport {
+                    Button {
+                        reportTarget = ContentReportTarget(
+                            kind: .liveComment,
+                            reportedUid: authorId,
+                            reportedName: comment.authorName,
+                            contextLabel: "Live comment: \(ContentReportTarget.preview(comment.text))",
+                            contentPath: sessionPath.isEmpty ? nil : "\(sessionPath)/comments/\(comment.id)"
+                        )
+                    } label: {
+                        Label("Report Comment", systemImage: "flag")
+                    }
+                    if !blockedUserIds.contains(authorId) {
+                        Button(role: .destructive) {
+                            pendingBlockComment = comment
+                        } label: {
+                            Label("Block \(comment.authorName)", systemImage: "hand.raised")
+                        }
+                    }
+                }
+                if canDelete {
+                    Button(role: .destructive) {
+                        pendingDeleteComment = comment
+                    } label: {
+                        Label("Delete Comment", systemImage: "trash")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Comment options")
+        }
     }
 
     private func scrollToLatestIfNeeded(_ proxy: ScrollViewProxy, animated: Bool) {
@@ -6020,6 +6365,11 @@ private struct LiveRoomCommentsSheet: View {
             }
         }
     }
+}
+
+private enum LiveRoomSafetyAction {
+    case reportStream
+    case blockHost
 }
 
 private struct LiveRoomToolsSheet: View {
@@ -6060,6 +6410,8 @@ private struct LiveRoomToolsSheet: View {
     let onPostReplayToMindLoom: () -> Void
     let onShareLiveToMindLoom: () -> Void
     let onSetCurrentUserVisibleInAudience: (Bool) -> Void
+    let onReportStream: (() -> Void)?
+    let onBlockHost: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
@@ -6138,8 +6490,12 @@ private struct LiveRoomToolsSheet: View {
         onShareReplay: @escaping () -> Void,
         onPostReplayToMindLoom: @escaping () -> Void,
         onShareLiveToMindLoom: @escaping () -> Void,
-        onSetCurrentUserVisibleInAudience: @escaping (Bool) -> Void
+        onSetCurrentUserVisibleInAudience: @escaping (Bool) -> Void,
+        onReportStream: (() -> Void)? = nil,
+        onBlockHost: (() -> Void)? = nil
     ) {
+        self.onReportStream = onReportStream
+        self.onBlockHost = onBlockHost
         self.sessionTitle = sessionTitle
         self.hostName = hostName
         self.shareURL = shareURL
@@ -6182,6 +6538,27 @@ private struct LiveRoomToolsSheet: View {
 
     var body: some View {
         List {
+            if !isHost, onReportStream != nil || onBlockHost != nil {
+                Section("Safety") {
+                    if let onReportStream {
+                        Button(role: .destructive) {
+                            onReportStream()
+                            dismiss()
+                        } label: {
+                            Label("Report this live stream", systemImage: "flag")
+                        }
+                    }
+                    if let onBlockHost {
+                        Button(role: .destructive) {
+                            onBlockHost()
+                            dismiss()
+                        } label: {
+                            Label("Block \(hostName)", systemImage: "hand.raised")
+                        }
+                    }
+                }
+            }
+
             Section("Stream") {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(sessionTitle)

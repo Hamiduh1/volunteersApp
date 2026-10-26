@@ -117,6 +117,22 @@ final class CallKitIncomingCallCoordinator: NSObject, CXProviderDelegate {
         }
     }
 
+    /// PushKit requires every VoIP push to report a call, so a device that can't take calls reports
+    /// one and ends it immediately instead of ringing.
+    func reportIncomingAsBusy(callerName: String, completion: @escaping () -> Void) {
+        let uuid = UUID()
+        let update = CXCallUpdate()
+        let displayName = callerName.isEmpty ? "Incoming call" : callerName
+        update.remoteHandle = CXHandle(type: .generic, value: displayName)
+        update.localizedCallerName = displayName
+        provider.reportNewIncomingCall(with: uuid, update: update) { [weak self] error in
+            if error == nil {
+                self?.provider.reportCall(with: uuid, endedAt: nil, reason: .unanswered)
+            }
+            DispatchQueue.main.async { completion() }
+        }
+    }
+
     /// Ends the system call UI when the in-app call screen finishes (user hung up or error).
     func reportCallEnded(sessionId: String) {
         let clean = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
