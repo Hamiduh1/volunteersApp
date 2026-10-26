@@ -303,39 +303,67 @@ struct MindLoomProfileView: View {
             )
         ) {
             if let activeMediaStartIndex {
-                MindLoomCreatorMediaViewer(
-                    posts: viewModel.mediaThreadPosts,
-                    startIndex: activeMediaStartIndex,
-                    creatorName: profileTitle,
-                    currentUserId: currentUserId,
-                    currentUser: currentUser,
-                    likingPostIds: viewModel.likingPostIds,
-                    commentsForPost: { post in
-                        let postId = (post.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        return viewModel.visibleComments(forPostId: postId)
-                    },
-                    isLoadingCommentsForPost: { post in
-                        let postId = (post.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        return viewModel.commentingPostIds.contains(postId)
-                    },
-                    onLoadComments: { post in
-                        await viewModel.loadComments(for: post)
-                    },
-                    onToggleLike: { post in
-                        viewModel.toggleLike(post: post, uid: currentUserId)
-                    },
-                    onSubmitComment: { post, text in
-                        guard let currentUser else { return }
-                        await viewModel.postComment(user: currentUser, post: post, text: text)
-                    },
-                    onOpenProfile: { selectedAuthorId in
-                        let cleanAuthorId = selectedAuthorId.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !cleanAuthorId.isEmpty, cleanAuthorId != authorId else { return }
-                        activeProfileRoute = MindLoomProfileNavigationRoute(authorId: cleanAuthorId)
-                    }
-                )
+                profileMediaViewer(startIndex: activeMediaStartIndex)
             }
         }
+    }
+
+    private func profileMediaViewer(startIndex: Int) -> some View {
+        MindLoomCreatorMediaViewer(
+            posts: viewModel.mediaThreadPosts,
+            startIndex: startIndex,
+            creatorName: profileTitle,
+            currentUserId: currentUserId,
+            currentUser: currentUser,
+            likingPostIds: viewModel.likingPostIds,
+            commentsForPost: { post in
+                let postId = (post.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return viewModel.visibleComments(forPostId: postId)
+            },
+            isLoadingCommentsForPost: { post in
+                let postId = (post.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return viewModel.commentingPostIds.contains(postId)
+            },
+            onLoadComments: { post in
+                await viewModel.loadComments(for: post)
+            },
+            onToggleLike: { post in
+                viewModel.toggleLike(post: post, uid: currentUserId)
+            },
+            onSubmitComment: { post, text in
+                guard let currentUser else { return }
+                await viewModel.postComment(user: currentUser, post: post, text: text)
+            },
+            onOpenProfile: { selectedAuthorId in
+                let cleanAuthorId = selectedAuthorId.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleanAuthorId.isEmpty, cleanAuthorId != authorId else { return }
+                activeProfileRoute = MindLoomProfileNavigationRoute(authorId: cleanAuthorId)
+            },
+            isUserBlocked: { viewModel.isBlocked($0) },
+            onDeleteComment: { post, comment in
+                await viewModel.deleteComment(post: post, comment: comment)
+            },
+            onSubmitReport: { target, reason, details, alsoBlock in
+                guard let currentUser else { return false }
+                return await viewModel.submitReport(
+                    user: currentUser,
+                    target: target,
+                    reason: reason,
+                    details: details,
+                    alsoBlock: alsoBlock,
+                    profileImageUrl: nil
+                )
+            },
+            onBlockUser: { candidate in
+                guard let currentUser else { return }
+                await viewModel.blockUser(
+                    user: currentUser,
+                    userId: candidate.userId,
+                    name: candidate.name,
+                    profileImageUrl: candidate.profileImageUrl
+                )
+            }
+        )
     }
 
     @ViewBuilder
@@ -791,12 +819,18 @@ struct MindLoomCreatorMediaViewer: View {
     let onToggleLike: ((MindLoomPostRecord) -> Void)?
     let onSubmitComment: ((MindLoomPostRecord, String) async -> Void)?
     let onOpenProfile: ((String) -> Void)?
+    let isUserBlocked: ((String) -> Bool)?
+    let onDeleteComment: ((MindLoomPostRecord, MindLoomCommentRecord) async -> Void)?
+    let onSubmitReport: ((ContentReportTarget, ContentReportReason, String, Bool) async -> Bool)?
+    let onBlockUser: ((MindLoomBlockCandidate) async -> Void)?
     @Environment(\.dismiss) private var dismiss
+    @StateObject private var mediaSharer = MindLoomMediaShareController()
     @State private var selection: Int
     @State private var viewerChromeVisible = true
     @State private var activeLinkedMedia: MindLoomLinkedMediaRoute?
     @State private var activeLikeBurst: MindLoomLikeBurst?
     @State private var fullscreenVideoMuted = false
+    @State private var activeCommentsPost: MindLoomPostRecord?
 
     init(
         posts: [MindLoomPostRecord],
@@ -810,7 +844,11 @@ struct MindLoomCreatorMediaViewer: View {
         onLoadComments: ((MindLoomPostRecord) async -> Void)? = nil,
         onToggleLike: ((MindLoomPostRecord) -> Void)? = nil,
         onSubmitComment: ((MindLoomPostRecord, String) async -> Void)? = nil,
-        onOpenProfile: ((String) -> Void)? = nil
+        onOpenProfile: ((String) -> Void)? = nil,
+        isUserBlocked: ((String) -> Bool)? = nil,
+        onDeleteComment: ((MindLoomPostRecord, MindLoomCommentRecord) async -> Void)? = nil,
+        onSubmitReport: ((ContentReportTarget, ContentReportReason, String, Bool) async -> Bool)? = nil,
+        onBlockUser: ((MindLoomBlockCandidate) async -> Void)? = nil
     ) {
         self.posts = posts
         self.creatorName = creatorName
@@ -823,6 +861,10 @@ struct MindLoomCreatorMediaViewer: View {
         self.onToggleLike = onToggleLike
         self.onSubmitComment = onSubmitComment
         self.onOpenProfile = onOpenProfile
+        self.isUserBlocked = isUserBlocked
+        self.onDeleteComment = onDeleteComment
+        self.onSubmitReport = onSubmitReport
+        self.onBlockUser = onBlockUser
         let clamped = max(0, min(startIndex, max(0, posts.count - 1)))
         _selection = State(initialValue: clamped)
     }
@@ -952,6 +994,10 @@ struct MindLoomCreatorMediaViewer: View {
                 }
                 .preferredColorScheme(.dark)
             }
+            .sheet(item: $activeCommentsPost) { post in
+                viewerCommentsSheet(post)
+            }
+            .modifier(MindLoomMediaShareAlertModifier(controller: mediaSharer))
         }
     }
 
@@ -1210,22 +1256,20 @@ struct MindLoomCreatorMediaViewer: View {
             .buttonStyle(.plain)
             .disabled(isLiking || currentUserId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-            viewerRailItem(
-                systemImage: "bubble.right.fill",
-                countText: compactCountText(commentCount),
-                tint: .white
-            )
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(commentCount) comments")
-
-            ShareLink(item: shareText(for: post)) {
+            Button {
+                openComments(for: post)
+            } label: {
                 viewerRailItem(
-                    systemImage: "paperplane.fill",
-                    countText: "Share",
+                    systemImage: "bubble.right.fill",
+                    countText: compactCountText(commentCount),
                     tint: .white
                 )
             }
             .buttonStyle(.plain)
+            .disabled(!canOpenComments(for: post))
+            .accessibilityLabel("\(commentCount) comments, reply")
+
+            viewerShareButton(for: post, postKey: postId)
 
             if mediaType == "VIDEO" {
                 Button {
@@ -1253,6 +1297,78 @@ struct MindLoomCreatorMediaViewer: View {
                 .buttonStyle(.plain)
             }
         }
+    }
+
+    @ViewBuilder
+    private func viewerShareButton(for post: MindLoomPostRecord, postKey: String) -> some View {
+        if MindLoomMediaShareController.canShareMedia(post) {
+            let isPreparing = mediaSharer.isPreparing(postKey)
+            Button {
+                mediaSharer.share(post: post, postKey: postKey, authorName: postDisplayName(for: post))
+            } label: {
+                if isPreparing {
+                    VStack(spacing: 6) {
+                        ProgressView()
+                            .tint(.white)
+                            .frame(width: 32, height: 32)
+                        Text("Preparing")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                    }
+                } else {
+                    viewerRailItem(systemImage: "paperplane.fill", countText: "Share", tint: .white)
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(mediaSharer.isBusy)
+            .accessibilityLabel(isPreparing ? "Preparing to share" : "Share")
+        } else {
+            ShareLink(item: shareText(for: post)) {
+                viewerRailItem(systemImage: "paperplane.fill", countText: "Share", tint: .white)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func canOpenComments(for post: MindLoomPostRecord) -> Bool {
+        let postId = (post.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return !postId.isEmpty && (onSubmitComment != nil || onLoadComments != nil)
+    }
+
+    private func openComments(for post: MindLoomPostRecord) {
+        guard canOpenComments(for: post) else { return }
+        activeCommentsPost = post
+        Task { await onLoadComments?(post) }
+    }
+
+    private func viewerCommentsSheet(_ post: MindLoomPostRecord) -> some View {
+        NavigationStack {
+            MindLoomCommentsSheet(
+                post: post,
+                comments: commentsForPost?(post) ?? [],
+                isLoading: isLoadingCommentsForPost?(post) ?? false,
+                currentUserId: currentUserId,
+                isUserBlocked: { isUserBlocked?($0) ?? false },
+                onReload: {
+                    Task { await onLoadComments?(post) }
+                },
+                onPostComment: { text in
+                    await onSubmitComment?(post, text)
+                },
+                onDeleteComment: { comment in
+                    await onDeleteComment?(post, comment)
+                },
+                onSubmitReport: { target, reason, details, alsoBlock in
+                    guard let onSubmitReport else { return false }
+                    return await onSubmitReport(target, reason, details, alsoBlock)
+                },
+                onBlockUser: { candidate in
+                    await onBlockUser?(candidate)
+                }
+            )
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
     }
 
     @ViewBuilder

@@ -57,6 +57,7 @@ struct MindLoomFeedView: View {
     @EnvironmentObject private var deepLinkManager: DeepLinkManager
     @Environment(\.liveDeepLinksRoutedByShell) private var liveDeepLinksRoutedByShell
     @StateObject private var viewModel = MindLoomFeedViewModel()
+    @StateObject private var mediaSharer = MindLoomMediaShareController()
     @AppStorage("mindloom.feed.scope") private var storedFeedScopeRawValue = MindLoomFeedScope.forYou.rawValue
     @State private var showComposer = false
     @State private var showSearch = false
@@ -122,6 +123,7 @@ struct MindLoomFeedView: View {
                 .padding(.bottom, 28)
             }
             .scrollIndicators(.hidden)
+            .modifier(MindLoomMediaShareAlertModifier(controller: mediaSharer))
         }
         .toolbar(.hidden, for: .navigationBar)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -146,36 +148,7 @@ struct MindLoomFeedView: View {
             }
         }
         .fullScreenCover(item: $activeMediaRoute) { route in
-            MindLoomCreatorMediaViewer(
-                posts: route.posts,
-                startIndex: route.startIndex,
-                creatorName: route.title,
-                currentUserId: user.uid,
-                currentUser: user,
-                likingPostIds: viewModel.likingPostIds,
-                commentsForPost: { post in
-                    let postId = (post.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    return viewModel.visibleComments(forPostId: postId)
-                },
-                isLoadingCommentsForPost: { post in
-                    let postId = (post.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    return viewModel.commentingPostIds.contains(postId)
-                },
-                onLoadComments: { post in
-                    await viewModel.loadComments(for: post)
-                },
-                onToggleLike: { post in
-                    viewModel.toggleLike(post: post, uid: user.uid)
-                },
-                onSubmitComment: { post, text in
-                    await viewModel.postComment(user: user, post: post, text: text)
-                },
-                onOpenProfile: { selectedAuthorId in
-                    let cleanAuthorId = selectedAuthorId.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !cleanAuthorId.isEmpty else { return }
-                    activeCreatorThread = MindLoomCreatorThreadRoute(authorId: cleanAuthorId)
-                }
-            )
+            feedMediaViewer(route)
         }
         .sheet(item: $activeCommentsPost) { post in
             NavigationStack {
@@ -344,6 +317,60 @@ struct MindLoomFeedView: View {
             viewModel.stopObservers()
             activeInlineVideoPostId = nil
         }
+    }
+
+    private func feedMediaViewer(_ route: MindLoomFeedMediaRoute) -> some View {
+        MindLoomCreatorMediaViewer(
+            posts: route.posts,
+            startIndex: route.startIndex,
+            creatorName: route.title,
+            currentUserId: user.uid,
+            currentUser: user,
+            likingPostIds: viewModel.likingPostIds,
+            commentsForPost: { post in
+                let postId = (post.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return viewModel.visibleComments(forPostId: postId)
+            },
+            isLoadingCommentsForPost: { post in
+                let postId = (post.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return viewModel.commentingPostIds.contains(postId)
+            },
+            onLoadComments: { post in
+                await viewModel.loadComments(for: post)
+            },
+            onToggleLike: { post in
+                viewModel.toggleLike(post: post, uid: user.uid)
+            },
+            onSubmitComment: { post, text in
+                await viewModel.postComment(user: user, post: post, text: text)
+            },
+            onOpenProfile: { selectedAuthorId in
+                let cleanAuthorId = selectedAuthorId.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleanAuthorId.isEmpty else { return }
+                activeCreatorThread = MindLoomCreatorThreadRoute(authorId: cleanAuthorId)
+            },
+            isUserBlocked: { viewModel.isBlocked($0) },
+            onDeleteComment: { post, comment in
+                await viewModel.deleteComment(post: post, comment: comment)
+            },
+            onSubmitReport: { target, reason, details, alsoBlock in
+                await viewModel.submitReport(
+                    user: user,
+                    target: target,
+                    reason: reason,
+                    details: details,
+                    alsoBlock: alsoBlock
+                )
+            },
+            onBlockUser: { candidate in
+                await viewModel.blockUser(
+                    user: user,
+                    userId: candidate.userId,
+                    name: candidate.name,
+                    profileImageUrl: candidate.profileImageUrl
+                )
+            }
+        )
     }
 
     private func openComposer() {
@@ -902,10 +929,7 @@ struct MindLoomFeedView: View {
                 .buttonStyle(.plain)
                 .disabled(!hasStablePostId)
 
-                ShareLink(item: shareText(for: post)) {
-                    instagramFeedActionIcon(systemImage: "paperplane", tint: .primary)
-                }
-                .buttonStyle(.plain)
+                feedShareButton(for: post, postKey: inlineVideoPostId, authorName: displayName)
 
                 Spacer(minLength: 0)
 
@@ -1134,6 +1158,32 @@ struct MindLoomFeedView: View {
         .frame(height: 220)
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .padding(.horizontal, 16)
+    }
+
+    @ViewBuilder
+    private func feedShareButton(for post: MindLoomPostRecord, postKey: String, authorName: String) -> some View {
+        if MindLoomMediaShareController.canShareMedia(post) {
+            let isPreparing = mediaSharer.isPreparing(postKey)
+            Button {
+                mediaSharer.share(post: post, postKey: postKey, authorName: authorName)
+            } label: {
+                if isPreparing {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(width: 24, height: 24)
+                } else {
+                    instagramFeedActionIcon(systemImage: "paperplane", tint: .primary)
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(mediaSharer.isBusy)
+            .accessibilityLabel(isPreparing ? "Preparing to share" : "Share")
+        } else {
+            ShareLink(item: shareText(for: post)) {
+                instagramFeedActionIcon(systemImage: "paperplane", tint: .primary)
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     @ViewBuilder
@@ -1527,7 +1577,6 @@ struct MindLoomCommentsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var commentText = ""
     @State private var isSubmittingComment = false
-    @State private var keyboardBottomInset: CGFloat = 0
     @State private var reportTarget: ContentReportTarget?
     @State private var pendingBlock: MindLoomBlockCandidate?
     @State private var pendingDeleteComment: MindLoomCommentRecord?
@@ -1535,6 +1584,16 @@ struct MindLoomCommentsSheet: View {
 
     private var postAuthorId: String {
         (post.authorId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var postMediaSummary: (title: String, systemImage: String) {
+        switch (post.mediaType ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "IMAGE": return ("Photo post", "photo")
+        case "VIDEO": return ("Video post", "video")
+        case "DOCUMENT": return ("Document post", "doc.text")
+        case "LIVE_REPLAY", "LIVE_SESSION": return ("Live video post", "dot.radiowaves.left.and.right")
+        default: return ("No caption", "text.bubble")
+        }
     }
 
     var body: some View {
@@ -1546,11 +1605,11 @@ struct MindLoomCommentsSheet: View {
                             Text("Post")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
-                            if let text = post.text, !text.isEmpty {
+                            if let text = post.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
                                 Text(text)
                                     .font(.body)
                             } else {
-                                Text("No post text.")
+                                Label(postMediaSummary.title, systemImage: postMediaSummary.systemImage)
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                             }
@@ -1618,12 +1677,6 @@ struct MindLoomCommentsSheet: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Reload") { onReload() }
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
-            mindLoomCommentsKeyboardInset(from: note)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            keyboardBottomInset = 0
         }
         .sheet(item: $reportTarget) { target in
             ContentReportSheet(
@@ -1730,22 +1783,6 @@ struct MindLoomCommentsSheet: View {
         }
     }
 
-    private func mindLoomCommentsKeyboardInset(from notification: Notification) {
-        guard
-            let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
-            let window = UIApplication.shared.connectedScenes
-                .compactMap({ $0 as? UIWindowScene })
-                .flatMap(\.windows)
-                .first(where: { $0.isKeyWindow })
-        else {
-            keyboardBottomInset = 0
-            return
-        }
-        let endFrame = window.convert(frame, from: nil)
-        let overlap = max(0, window.bounds.maxY - endFrame.minY)
-        keyboardBottomInset = overlap
-    }
-
     @ViewBuilder
     private func commentRow(_ comment: MindLoomCommentRecord) -> some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -1817,7 +1854,7 @@ struct MindLoomCommentsSheet: View {
                 .disabled(commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSubmittingComment)
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 10 + keyboardBottomInset)
+            .padding(.bottom, 10)
         }
         .background(
             ZStack {
@@ -1876,13 +1913,36 @@ private struct MindLoomComposerSheet: View {
             && !viewModel.isPosting
     }
 
+    private var composerFieldTitle: String {
+        selectedAttachment == nil ? "What's on your mind?" : "Caption"
+    }
+
+    private var composerFieldPlaceholder: String {
+        switch selectedAttachment?.type {
+        case .image: return "Say something about this photo..."
+        case .video: return "Say something about this video..."
+        case .document: return "Tell people what this document is about..."
+        case nil: return "Share a thought..."
+        }
+    }
+
+    private var postingProgressText: String {
+        switch selectedAttachment?.type {
+        case .image: return "Uploading photo..."
+        case .video: return "Uploading video..."
+        case .document: return "Uploading document..."
+        case nil: return "Posting..."
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 MindLoomCard {
                     OutlinedFieldLike(
                         text: $viewModel.postText,
-                        title: "What's on your mind?"
+                        title: composerFieldTitle,
+                        placeholder: composerFieldPlaceholder
                     )
                 }
 
@@ -1908,10 +1968,15 @@ private struct MindLoomComposerSheet: View {
                     }
                 } label: {
                     if viewModel.isPosting {
-                        ProgressView()
-                            .tint(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .tint(.white)
+                            Text(postingProgressText)
+                                .fontWeight(.semibold)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
                     } else {
                         Text("Post")
                             .fontWeight(.bold)
@@ -1986,7 +2051,7 @@ private struct MindLoomComposerSheet: View {
         }
         .fileImporter(
             isPresented: $showDocumentPicker,
-            allowedContentTypes: [.pdf, .item],
+            allowedContentTypes: [.pdf],
             allowsMultipleSelection: false
         ) { result in
             guard case .success(let urls) = result, let url = urls.first else { return }
@@ -2013,33 +2078,52 @@ private struct MindLoomComposerSheet: View {
 
     @ViewBuilder
     private var mediaButtons: some View {
-        HStack(spacing: 10) {
-            PhotosPicker(selection: $selectedImageItem, matching: .images) {
-                Label("Image", systemImage: "photo")
-            }
-            .buttonStyle(.bordered)
+        VStack(alignment: .leading, spacing: 10) {
+            Text(selectedAttachment == nil ? "Add to your post" : "Replace attachment")
+                .font(.subheadline.weight(.semibold))
 
-            PhotosPicker(selection: $selectedVideoItem, matching: .videos) {
-                Label("Video", systemImage: "video")
-            }
-            .buttonStyle(.bordered)
-
-            Button {
-                showDocumentPicker = true
-            } label: {
-                Label("Document", systemImage: "doc")
-            }
-            .buttonStyle(.bordered)
-
-            if selectedAttachment != nil {
-                Button("Clear", role: .destructive) {
-                    selectedAttachment = nil
-                    selectedImageItem = nil
-                    selectedVideoItem = nil
+            HStack(spacing: 10) {
+                PhotosPicker(selection: $selectedImageItem, matching: .images) {
+                    mediaPickerTile(title: "Photo", systemImage: "photo", isSelected: selectedAttachment?.type == .image)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.plain)
+
+                PhotosPicker(selection: $selectedVideoItem, matching: .videos) {
+                    mediaPickerTile(title: "Video", systemImage: "video", isSelected: selectedAttachment?.type == .video)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    showDocumentPicker = true
+                } label: {
+                    mediaPickerTile(title: "Document", systemImage: "doc.text", isSelected: selectedAttachment?.type == .document)
+                }
+                .buttonStyle(.plain)
             }
+            .disabled(viewModel.isPosting)
         }
+    }
+
+    private func mediaPickerTile(title: String, systemImage: String, isSelected: Bool) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: systemImage)
+                .font(.title3.weight(.semibold))
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .foregroundStyle(isSelected ? Color.white : Color.accentColor)
+        .frame(maxWidth: .infinity, minHeight: 64)
+        .padding(.horizontal, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(isSelected ? Color.accentColor : Color.accentColor.opacity(0.12))
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Attach \(title)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -2080,14 +2164,65 @@ private struct MindLoomComposerSheet: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12))
             }
         case .video:
-            Label(attachment.fileName, systemImage: "video.fill")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 10) {
+                MindLoomComposerVideoThumbnail(fileURL: attachment.uploadSourceFileURL)
+                attachmentInfoRow(
+                    title: "Video",
+                    systemImage: "video.fill",
+                    detail: attachmentSizeText(attachment)
+                )
+            }
         case .document:
-            Label(attachment.fileName, systemImage: "doc.fill")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                Image(systemName: "doc.richtext.fill")
+                    .font(.system(size: 30))
+                    .foregroundStyle(.red)
+                    .frame(width: 52, height: 64)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.red.opacity(0.12))
+                    )
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(attachment.fileName)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                    Text(["PDF", attachmentSizeText(attachment)].compactMap { $0 }.joined(separator: " • "))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 28)
+            }
         }
+    }
+
+    private func attachmentInfoRow(title: String, systemImage: String, detail: String?) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: systemImage)
+                .foregroundStyle(.secondary)
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+            if let detail {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func attachmentSizeText(_ attachment: CommunityAttachmentDraft) -> String? {
+        let bytes: Int
+        if let url = attachment.uploadSourceFileURL,
+           let fileSize = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+            bytes = fileSize
+        } else {
+            bytes = attachment.data.count
+        }
+        guard bytes > 0 else { return nil }
+        return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 
     private func makeComposerImageAttachment(data: Data, fileName: String) -> CommunityAttachmentDraft {
@@ -2108,15 +2243,51 @@ private struct MindLoomComposerSheet: View {
     }
 }
 
+private struct MindLoomComposerVideoThumbnail: View {
+    let fileURL: URL?
+    @State private var thumbnail: UIImage?
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let thumbnail {
+                Image(uiImage: thumbnail)
+                    .resizable()
+                    .scaledToFill()
+            }
+            Image(systemName: "play.circle.fill")
+                .font(.system(size: 44))
+                .foregroundStyle(.white.opacity(0.92))
+                .shadow(color: .black.opacity(0.35), radius: 8)
+        }
+        .frame(height: 200)
+        .frame(maxWidth: .infinity)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .task(id: fileURL) {
+            thumbnail = await Self.makeThumbnail(fileURL)
+        }
+    }
+
+    private static func makeThumbnail(_ fileURL: URL?) async -> UIImage? {
+        guard let fileURL else { return nil }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: fileURL))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 900, height: 900)
+        guard let frame = try? await generator.image(at: .zero) else { return nil }
+        return UIImage(cgImage: frame.image)
+    }
+}
+
 private struct OutlinedFieldLike: View {
     @Binding var text: String
     let title: String
+    var placeholder: String = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.subheadline.weight(.semibold))
-            TextField("", text: $text, axis: .vertical)
+            TextField(placeholder, text: $text, axis: .vertical)
                 .lineLimit(6...10)
                 .padding(12)
                 .background(

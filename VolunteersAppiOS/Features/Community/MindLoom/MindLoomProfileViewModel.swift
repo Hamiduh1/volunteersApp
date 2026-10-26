@@ -10,6 +10,7 @@ final class MindLoomProfileViewModel: ObservableObject {
     @Published private(set) var likingPostIds: Set<String> = []
     @Published private(set) var commentsByPostId: [String: [MindLoomCommentRecord]] = [:]
     @Published private(set) var commentingPostIds: Set<String> = []
+    private var commentLoadGenerations: [String: Int] = [:]
     @Published var isFollowing = false
     @Published var isFollowUpdating = false
     @Published var statusMessage: String?
@@ -185,12 +186,47 @@ final class MindLoomProfileViewModel: ObservableObject {
     func loadComments(for post: MindLoomPostRecord) async {
         guard let postId = post.id, !postId.isEmpty else { return }
         guard !commentingPostIds.contains(postId) else { return }
+        await refreshComments(for: post, postId: postId)
+    }
+
+    /// A newer refresh supersedes older in-flight loads so a just-posted reply is never overwritten by a stale fetch.
+    private func refreshComments(
+        for post: MindLoomPostRecord,
+        postId: String,
+        excludingLocalCommentId: String? = nil
+    ) async {
+        let generation = (commentLoadGenerations[postId] ?? 0) + 1
+        commentLoadGenerations[postId] = generation
         commentingPostIds.insert(postId)
-        defer { commentingPostIds.remove(postId) }
+        defer {
+            if commentLoadGenerations[postId] == generation {
+                commentingPostIds.remove(postId)
+            }
+        }
 
         do {
             let comments = try await repository.fetchMindLoomComments(post: post)
-            commentsByPostId[postId] = comments
+            guard commentLoadGenerations[postId] == generation else { return }
+            let pendingLocal = (commentsByPostId[postId] ?? []).filter { comment in
+                let id = comment.id ?? ""
+                return id.hasPrefix("local-") && id != excludingLocalCommentId
+            }
+            commentsByPostId[postId] = comments + pendingLocal
+        } catch {
+            guard commentLoadGenerations[postId] == generation else { return }
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    func deleteComment(post: MindLoomPostRecord, comment: MindLoomCommentRecord) async {
+        let postId = (post.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let commentId = (comment.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !postId.isEmpty, !commentId.isEmpty, !commentId.hasPrefix("local-") else { return }
+        do {
+            try await repository.deleteMindLoomComment(post: post, commentId: commentId)
+            commentsByPostId[postId]?.removeAll { $0.id == commentId }
+            incrementCommentsCount(for: postId, by: -1)
+            statusMessage = "Comment deleted."
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }
@@ -277,8 +313,8 @@ final class MindLoomProfileViewModel: ObservableObject {
 
         do {
             try await repository.postMindLoomComment(user: user, post: post, text: cleanText)
-            await loadComments(for: post)
             statusMessage = "Comment posted."
+            await refreshComments(for: post, postId: postId, excludingLocalCommentId: optimisticCommentId)
         } catch {
             commentsByPostId[postId] = commentsByPostId[postId]?.filter { $0.id != optimisticCommentId }
             incrementCommentsCount(for: postId, by: -1)
