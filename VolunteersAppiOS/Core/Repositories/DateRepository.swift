@@ -613,6 +613,7 @@ final class DateRepository {
         name: String,
         bio: String,
         gender: DatingGender,
+        lookingFor: DatingLookingFor? = nil,
         existingMediaUrls: [String],
         newMedia: [DateMediaUpload],
         onUploadProgress: ((Int, Int) -> Void)? = nil
@@ -644,9 +645,12 @@ final class DateRepository {
             payload["name"] = cleanName
         }
 
-        try await db.collection(FirestoreCollection.blindDateProfiles.rawValue)
-            .document(uid)
-            .setData(payload, merge: true)
+        let profileRef = db.collection(FirestoreCollection.blindDateProfiles.rawValue).document(uid)
+        try await profileRef.setData(payload, merge: true)
+        // Separate write so a backend without the `lookingFor` rule never blocks the profile save.
+        if let lookingFor {
+            try? await profileRef.updateData(["lookingFor": lookingFor.rawValue])
+        }
     }
 
     func updateDatingLookingFor(uid: String, lookingFor: DatingLookingFor) async throws {
@@ -817,6 +821,10 @@ final class DateRepository {
                 userInfo: [NSLocalizedDescriptionKey: "Cloud function did not return a valid chat ID."]
             )
         }
+        // Older backends create this chat without `updatedAt`, which keeps it out of the inbox query.
+        try? await db.collection(FirestoreCollection.chats.rawValue)
+            .document(chatId)
+            .updateData(["updatedAt": FieldValue.serverTimestamp()])
         return chatId
     }
 
@@ -1284,6 +1292,7 @@ final class DateRepository {
             userId: userId,
             name: (data["name"] as? String) ?? "Unknown",
             gender: (data["gender"] as? String) ?? "OTHER",
+            lookingFor: (data["lookingFor"] as? String)?.nonEmpty ?? DatingLookingFor.everyone.rawValue,
             profilePictureUrl: ((data["profilePictureUrl"] as? String) ?? (data["profileImageUrl"] as? String) ?? ""),
             media: media,
             bio: (data["bio"] as? String) ?? "",

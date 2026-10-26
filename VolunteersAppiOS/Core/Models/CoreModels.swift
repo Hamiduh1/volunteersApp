@@ -1782,6 +1782,7 @@ struct BlindDateProfileRecord: Identifiable {
     let userId: String
     let name: String
     let gender: String
+    let lookingFor: String
     let profilePictureUrl: String
     let media: [String]
     let bio: String

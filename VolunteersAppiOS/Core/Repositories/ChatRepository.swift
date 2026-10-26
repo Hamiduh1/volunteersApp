@@ -583,11 +583,19 @@ final class ChatRepository {
         let collection = db.collection(FirestoreCollection.chats.rawValue)
             .whereField("participants", arrayContains: cleanUid)
         do {
-            return try await collection
+            let byUpdatedAt = try await collection
                 .order(by: "updatedAt", descending: true)
                 .limit(to: limit)
                 .getDocuments()
                 .documents
+            // Ordering by `updatedAt` drops chats that never had it set (e.g. server-created Blind Date chats).
+            let byLastMessage = (try? await collection
+                .order(by: "lastMessageTimestamp", descending: true)
+                .limit(to: limit)
+                .getDocuments()
+                .documents) ?? []
+            var seenIds = Set(byUpdatedAt.map(\.documentID))
+            return byUpdatedAt + byLastMessage.filter { seenIds.insert($0.documentID).inserted }
         } catch {
             // Fallback when the composite index is still building.
             return try await collection

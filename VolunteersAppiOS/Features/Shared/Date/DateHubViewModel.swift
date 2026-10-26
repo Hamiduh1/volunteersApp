@@ -937,6 +937,7 @@ final class DateHubViewModel {
                 name: cleanName,
                 bio: cleanBio,
                 gender: profileGender,
+                lookingFor: profileLookingFor,
                 existingMediaUrls: existingBlindMediaUrls,
                 newMedia: newMedia
             ) { completed, total in
@@ -1096,6 +1097,7 @@ final class DateHubViewModel {
                     name: profileName,
                     bio: profileBio,
                     gender: profileGender,
+                    lookingFor: profileLookingFor,
                     existingMediaUrls: existingBlindMediaUrls,
                     newMedia: []
                 )
@@ -1578,14 +1580,19 @@ final class DateHubViewModel {
     private func applyBlindFilters() {
         let query = blindSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let genderRaw = blindGenderFilter.targetRawValue
+        // Accepting checks both stored Blind Date profiles, so filter on those to avoid invites that can't connect.
+        let viewerGender = myBlindProfile.flatMap { DatingGender(rawValue: $0.gender.uppercased()) } ?? profileGender
+        let viewerLookingFor = myBlindProfile.flatMap { DatingLookingFor(rawValue: $0.lookingFor.uppercased()) } ?? profileLookingFor
 
         filteredBlindProfiles = blindProfiles.filter { profile in
             guard profile.userId != user.uid, !blockedUserIds.contains(profile.userId) else { return false }
             let matchesQuery = query.isEmpty || profile.name.lowercased().contains(query)
             let matchesGender = genderRaw == nil || profile.gender.uppercased() == genderRaw
-            let matchesPreference = DatingPreferenceMatcher.isBlindDateCompatible(
-                viewerLookingFor: profileLookingFor,
-                profileGender: profile.gender
+            let matchesPreference = DatingPreferenceMatcher.isDatingLoopCompatible(
+                viewerGender: viewerGender,
+                viewerLookingFor: viewerLookingFor,
+                profileGender: profile.gender,
+                profileLookingFor: profile.lookingFor
             )
             return matchesQuery && matchesGender && matchesPreference
         }
