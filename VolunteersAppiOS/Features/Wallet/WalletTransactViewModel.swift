@@ -1,6 +1,7 @@
  import Foundation
 import Combine
 import FirebaseFirestore
+import FirebaseFunctions
 
 enum WalletDestinationType: String, CaseIterable, Identifiable {
     case wallet
@@ -247,6 +248,10 @@ final class WalletTransactViewModel: ObservableObject {
     @Published private(set) var isLoadingRecipientMethods = false
     @Published private(set) var quote: WalletQuoteRecord?
     @Published private(set) var lastSubmittedQuote: WalletQuoteRecord?
+    /// Idempotency key for the send currently being attempted. Retries of the same
+    /// send (same recipient, amount and funding) must reuse it so the server returns
+    /// the original transfer instead of paying out twice after a lost response.
+    private var pendingTransferRequest: (fingerprint: String, id: String)?
     /// When the sender enters a local currency (e.g. UGX), this holds the entry→wallet ledger FX used to price the debit.
     @Published private(set) var amountEntryConversionQuote: WalletQuoteRecord?
     @Published var isLoading = false
@@ -2770,6 +2775,16 @@ final class WalletTransactViewModel: ObservableObject {
             // Always submit in wallet ledger currency; local entry is converted before quote.
             let submitAmount = lockedQuote.sourceAmount
             let submitCurrency = lockedQuote.sourceCurrency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let clientRequestId = transferRequestId(fingerprint: [
+                destinationType.rawValue,
+                recipientUserId.trimmingCharacters(in: .whitespacesAndNewlines),
+                selectedRecipientMethodId,
+                selectedBeneficiaryId,
+                amountText.trimmingCharacters(in: .whitespacesAndNewlines),
+                submitCurrency,
+                fundingType,
+                selectedFundingMethodIdentifierForTransfer ?? ""
+            ].joined(separator: "|"))
             switch destinationType {
             case .wallet:
                 result = try await repository.sendToAppUser(
@@ -2780,7 +2795,8 @@ final class WalletTransactViewModel: ObservableObject {
                     note: note,
                     fundingSourceType: fundingType,
                     fundingPaymentMethodId: selectedFundingMethodIdentifierForTransfer,
-                    localQuote: lockedQuote
+                    localQuote: lockedQuote,
+                    clientRequestId: clientRequestId
                 )
             case .beneficiary:
                 guard let recipient = selectedRecipient else {
@@ -2795,7 +2811,8 @@ final class WalletTransactViewModel: ObservableObject {
                     note: note,
                     fundingSourceType: fundingType,
                     fundingPaymentMethodId: fundingMethodId,
-                    localQuote: lockedQuote
+                    localQuote: lockedQuote,
+                    clientRequestId: clientRequestId
                 )
             case .card:
                 errorMessage = "Cards cannot receive Send Money. Choose the member's mobile money, local bank, or SWIFT receive route."
@@ -2814,10 +2831,12 @@ final class WalletTransactViewModel: ObservableObject {
                     note: note,
                     fundingSourceType: fundingType,
                     fundingPaymentMethodId: selectedFundingMethodIdentifierForTransfer,
-                    localQuote: lockedQuote
+                    localQuote: lockedQuote,
+                    clientRequestId: clientRequestId
                 )
             }
 
+            pendingTransferRequest = nil
             statusMessage = result.message
             lastSubmittedPayoutRequestId = result.payoutRequestId
             currentTransferLane = submittedTransferLane
@@ -2873,9 +2892,37 @@ final class WalletTransactViewModel: ObservableObject {
                 errorMessage = nil
                 return
             }
+            if isTransferOutcomeUnknown(error) {
+                // The request may have reached the server and paid out even though no
+                // response arrived. Never invite a blind retry here.
+                lastSubmittedQuote = nil
+                errorMessage = "We couldn't confirm whether this transfer went through. Check Activity for its status before sending again."
+                Task { [weak self] in
+                    await self?.refreshAfterSubmittedTransfer()
+                }
+                return
+            }
             errorMessage = mapped
             await refreshActiveTransferStateIfBlocked(mapped)
         }
+    }
+
+    private func transferRequestId(fingerprint: String) -> String {
+        if let pending = pendingTransferRequest, pending.fingerprint == fingerprint {
+            return pending.id
+        }
+        let id = UUID().uuidString
+        pendingTransferRequest = (fingerprint, id)
+        return id
+    }
+
+    private func isTransferOutcomeUnknown(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == FunctionsErrorDomain,
+           let code = FunctionsErrorCode(rawValue: nsError.code) {
+            return code == .deadlineExceeded || code == .unavailable
+        }
+        return nsError.domain == NSURLErrorDomain
     }
 
     private func refreshActiveTransferStateIfBlocked(_ message: String?) async {

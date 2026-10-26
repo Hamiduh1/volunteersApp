@@ -2146,7 +2146,8 @@ final class GlobalWalletRepository {
         note: String,
         fundingSourceType: String = "",
         fundingPaymentMethodId: String? = nil,
-        localQuote: WalletQuoteRecord? = nil
+        localQuote: WalletQuoteRecord? = nil,
+        clientRequestId: String? = nil
     ) async throws -> WalletTransferSubmissionResult {
         let recipientId = recipientUserId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !recipientId.isEmpty else {
@@ -2188,6 +2189,9 @@ final class GlobalWalletRepository {
             payload["currency"] = currency.uppercased()
         }
         attachLocalQuote(to: &payload, quote: localQuote)
+        if let clientRequestId = clientRequestId?.trimmedNonEmpty {
+            payload["clientRequestId"] = clientRequestId
+        }
         // Card-funded sends still use the Afriex payout queue for MM/bank/SWIFT delivery.
         // EXTERNAL_CARD is collection only; destination is never CARD here.
         let provider: TransferSubmissionProvider = .afriexMobileMoney
@@ -2248,7 +2252,8 @@ final class GlobalWalletRepository {
         note: String,
         fundingSourceType: String = "",
         fundingPaymentMethodId: String? = nil,
-        localQuote: WalletQuoteRecord? = nil
+        localQuote: WalletQuoteRecord? = nil,
+        clientRequestId: String? = nil
     ) async throws -> WalletTransferSubmissionResult {
         let beneficiaryPayload = try buildBeneficiaryPayload(from: beneficiary)
         let deliveryRoute: String
@@ -2314,6 +2319,9 @@ final class GlobalWalletRepository {
             payload["currency"] = currency.uppercased()
         }
         attachLocalQuote(to: &payload, quote: localQuote)
+        if let clientRequestId = clientRequestId?.trimmedNonEmpty {
+            payload["clientRequestId"] = clientRequestId
+        }
         return try await submitTransfer(
             payload: payload,
             defaultMessage: "Transfer submitted.",
@@ -2349,7 +2357,8 @@ final class GlobalWalletRepository {
         note: String,
         fundingSourceType: String = "",
         fundingPaymentMethodId: String? = nil,
-        localQuote: WalletQuoteRecord? = nil
+        localQuote: WalletQuoteRecord? = nil,
+        clientRequestId: String? = nil
     ) async throws -> WalletTransferSubmissionResult {
         let recipientId = recipientUserId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !recipientId.isEmpty else {
@@ -2438,6 +2447,9 @@ final class GlobalWalletRepository {
             payload["currency"] = currency.uppercased()
         }
         attachLocalQuote(to: &payload, quote: localQuote)
+        if let clientRequestId = clientRequestId?.trimmedNonEmpty {
+            payload["clientRequestId"] = clientRequestId
+        }
         let usesHostedOrExternalAfriexQueue =
             resolvedFundingSourceType == "PROVIDER_HOSTED_WALLET" ||
             resolvedFundingSourceType == "EXTERNAL_BANK" ||
