@@ -113,7 +113,7 @@ final class CallsRepository {
         let isGroup = isGroupFlag || participantIds.count > 2
         if isGroup { return nil }
 
-        let peerNameFromPayload = data.firstNonEmptyString(keys: ["peerName", "calleeName", "callerName"])
+        let peerNameFromPayload = payloadPeerName(data: data, currentUid: currentUid)
         if let peerNameFromPayload, !peerNameFromPayload.isEmpty { return nil }
 
         let callerId = data.firstNonEmptyString(keys: ["callerId", "fromUid", "initiatorUid"])
@@ -230,6 +230,15 @@ final class CallsRepository {
         return "incoming"
     }
 
+    /// `callerName` is the peer only when someone else placed the call.
+    private func payloadPeerName(data: [String: Any], currentUid: String) -> String? {
+        let callerId = data.firstNonEmptyString(keys: ["callerId", "fromUid", "initiatorUid"])
+        let keys = callerId == currentUid
+            ? ["peerName", "calleeName", "receiverName"]
+            : ["peerName", "callerName"]
+        return data.firstNonEmptyString(keys: keys)
+    }
+
     private func resolvePeerUid(currentUid: String, callerId: String?, receiverId: String?) -> String? {
         if callerId == currentUid { return receiverId }
         if receiverId == currentUid { return callerId }
@@ -283,7 +292,7 @@ final class CallsRepository {
             receiverId: receiverId
         )
 
-        let peerNameFromPayload = data.firstNonEmptyString(keys: ["peerName", "calleeName", "callerName"])
+        let peerNameFromPayload = payloadPeerName(data: data, currentUid: currentUid)
         let peerName: String
         if isGroup {
             peerName = groupName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false

@@ -18,7 +18,26 @@ final class ActiveCallCoordinator: ObservableObject {
     @Published private(set) var isConnectingIncomingCall = false
     @Published private(set) var callKitRingingCallId: String?
 
+    /// Sessions this device already hung up. A stale `ringing`/`accepted` document (for example
+    /// when the end write was rejected) must never pull the user back into that call.
+    private var endedCallIds: [String: Date] = [:]
+    private let endedCallMemory: TimeInterval = 6 * 60 * 60
+
     private init() {}
+
+    func recordCallEnded(callId: String) {
+        let clean = callId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        let now = Date()
+        endedCallIds = endedCallIds.filter { now.timeIntervalSince($0.value) < endedCallMemory }
+        endedCallIds[clean] = now
+    }
+
+    func hasEnded(callId: String) -> Bool {
+        let clean = callId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let endedAt = endedCallIds[clean] else { return false }
+        return Date().timeIntervalSince(endedAt) < endedCallMemory
+    }
 
     func markIncomingCallConnecting() {
         isConnectingIncomingCall = true
@@ -48,6 +67,7 @@ final class ActiveCallCoordinator: ObservableObject {
     func present(_ call: ChatCallDescriptor) -> Bool {
         let cleanCallId = call.id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanCallId.isEmpty else { return false }
+        guard !hasEnded(callId: cleanCallId) else { return false }
         guard !LiveRoomActivity.isHostBroadcasting else { return false }
         if let existingCall = activeCall,
            existingCall.id.trimmingCharacters(in: .whitespacesAndNewlines) != cleanCallId {

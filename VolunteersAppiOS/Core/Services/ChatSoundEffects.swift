@@ -5,27 +5,51 @@ import Foundation
 final class ChatSoundEffects {
     static let shared = ChatSoundEffects()
 
+    enum CallTone: Equatable {
+        /// Recipient side: the phone is ringing.
+        case incoming
+        /// Caller side, recipient not reachable yet: short pulses while the invite is delivered.
+        case outgoingCalling
+        /// Caller side, recipient's device is reachable/ringing: classic ringback.
+        case outgoingRingback
+    }
+
     private let lock = NSLock()
     private var ringPlayer: AVAudioPlayer?
+    private var currentTone: CallTone?
 
     private init() {}
 
     // MARK: - Call ring (loops until `stopCallRing`)
 
     func startCallRing(isOutgoing: Bool) {
-        stopCallRing()
+        startCallTone(isOutgoing ? .outgoingRingback : .incoming, forceRestart: true)
+    }
+
+    /// Keeps the caller hearing a tone for the whole wait; switches between "Calling" and
+    /// "Ringing" without restarting when the tone is already playing.
+    func playOutgoingWaitingTone(recipientReachable: Bool, forceRestart: Bool = false) {
+        startCallTone(recipientReachable ? .outgoingRingback : .outgoingCalling, forceRestart: forceRestart)
+    }
+
+    func startCallTone(_ tone: CallTone, forceRestart: Bool = false) {
         lock.lock()
         defer { lock.unlock() }
 
+        if !forceRestart, currentTone == tone, ringPlayer?.isPlaying == true { return }
+        ringPlayer?.stop()
+        ringPlayer = nil
+        currentTone = nil
+
         activateCallRingSessionIfPossible()
 
-        let data = isOutgoing ? Self.buildOutgoingRingbackWav() : Self.buildIncomingRingWav()
-        guard let player = try? AVAudioPlayer(data: data) else { return }
+        guard let player = try? AVAudioPlayer(data: Self.wavData(for: tone)) else { return }
         player.numberOfLoops = -1
-        player.volume = isOutgoing ? 0.58 : 0.72
+        player.volume = tone == .incoming ? 0.72 : 0.6
         player.prepareToPlay()
         player.play()
         ringPlayer = player
+        currentTone = tone
     }
 
     /// Call after Agora (or another subsystem) reconfigures `AVAudioSession`, while still waiting on the remote party.
@@ -39,8 +63,12 @@ final class ChatSoundEffects {
             stopCallRing()
             return
         }
-        if !forceRestart, ringPlayer?.isPlaying == true { return }
-        startCallRing(isOutgoing: isOutgoing)
+        lock.lock()
+        let tone = currentTone ?? (isOutgoing ? .outgoingRingback : .incoming)
+        let isPlaying = ringPlayer?.isPlaying == true
+        lock.unlock()
+        if !forceRestart, isPlaying { return }
+        startCallTone(tone, forceRestart: true)
     }
 
     func stopCallRing() {
@@ -48,6 +76,7 @@ final class ChatSoundEffects {
         defer { lock.unlock() }
         ringPlayer?.stop()
         ringPlayer = nil
+        currentTone = nil
     }
 
     // MARK: - Message beep
@@ -90,11 +119,21 @@ final class ChatSoundEffects {
 
     // MARK: - WAV builders (mono 16-bit PCM)
 
+    private static func wavData(for tone: CallTone) -> Data {
+        switch tone {
+        case .incoming: return buildIncomingRingWav()
+        case .outgoingCalling: return buildOutgoingCallingWav()
+        case .outgoingRingback: return buildOutgoingRingbackWav()
+        }
+    }
+
+    // Each WAV is exactly one cadence cycle so `numberOfLoops = -1` repeats it without a gap or a cut-off tone.
+
     private static func buildOutgoingRingbackWav() -> Data {
-        // US-style ringback: ~2s dual-tone (440+480 Hz), ~2s silence, repeat.
+        // Ringback: 2 s dual-tone (440+480 Hz), 2 s silence.
         let pattern = Self.dualToneCadence(
             sampleRate: 44_100,
-            totalSeconds: 5.5,
+            totalSeconds: 4.0,
             onSeconds: 2.0,
             offSeconds: 2.0,
             freqA: 440,
@@ -104,11 +143,27 @@ final class ChatSoundEffects {
         return makeWavData(samples: pattern, sampleRate: 44_100)
     }
 
+    private static func buildOutgoingCallingWav() -> Data {
+        // Connecting tone: two short 425 Hz pulses, then a pause, so it is distinct from ringback.
+        let sampleRate = 44_100.0
+        let pulse = Self.dualToneCadence(
+            sampleRate: sampleRate,
+            totalSeconds: 0.55,
+            onSeconds: 0.35,
+            offSeconds: 0.20,
+            freqA: 425,
+            freqB: 425,
+            amplitude: 0.34
+        )
+        let pause = [Int16](repeating: 0, count: Int(1.9 * sampleRate))
+        return makeWavData(samples: pulse + pulse + pause, sampleRate: 44_100)
+    }
+
     private static func buildIncomingRingWav() -> Data {
         // Slightly faster cadence so it feels like an “incoming handset” ring.
         let pattern = Self.dualToneCadence(
             sampleRate: 44_100,
-            totalSeconds: 4.8,
+            totalSeconds: 2.8,
             onSeconds: 1.25,
             offSeconds: 1.55,
             freqA: 425,
@@ -157,14 +212,16 @@ final class ChatSoundEffects {
         var out = [Int16]()
         out.reserveCapacity(totalSamples)
         let twoPi = 2.0 * Double.pi
+        let ramp = 0.012
         for i in 0..<totalSamples {
             let t = Double(i) / sampleRate
             let phaseInCycle = t.truncatingRemainder(dividingBy: cycle)
             if phaseInCycle < onSeconds {
                 let localT = phaseInCycle
+                let envelope = min(1.0, localT / ramp, (onSeconds - localT) / ramp)
                 let a = sin(twoPi * freqA * localT) * 0.5
                 let b = sin(twoPi * freqB * localT) * 0.5
-                let s = (a + b) * amplitude
+                let s = (a + b) * amplitude * envelope
                 out.append(clipToInt16(s))
             } else {
                 out.append(0)

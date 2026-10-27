@@ -78,14 +78,11 @@ final class CallHistoryViewModel: ObservableObject {
         case .all:
             byType = callLogs
         case .audio:
-            byType = callLogs.filter { (($0.type ?? $0.callType ?? "").lowercased() != "video") }
+            byType = callLogs.filter { !$0.isVideoCall }
         case .video:
-            byType = callLogs.filter { (($0.type ?? $0.callType ?? "").lowercased() == "video") }
+            byType = callLogs.filter { $0.isVideoCall }
         case .missed:
-            byType = callLogs.filter {
-                ($0.status ?? "").lowercased() == "missed" ||
-                ($0.direction ?? "").lowercased() == "missed"
-            }
+            byType = callLogs.filter { $0.isMissedIncoming }
         }
 
         let byDirection: [CallLogRecord]
@@ -93,11 +90,11 @@ final class CallHistoryViewModel: ObservableObject {
         case .all:
             byDirection = byType
         case .incoming:
-            byDirection = byType.filter { ($0.direction ?? "").lowercased() == "incoming" }
+            byDirection = byType.filter { !$0.isOutgoingCall }
         case .outgoing:
-            byDirection = byType.filter { ($0.direction ?? "").lowercased() == "outgoing" }
+            byDirection = byType.filter { $0.isOutgoingCall }
         case .missed:
-            byDirection = byType.filter { ($0.status ?? "").lowercased() == "missed" || ($0.direction ?? "").lowercased() == "missed" }
+            byDirection = byType.filter { $0.isMissedIncoming }
         }
 
         let cleanQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -161,7 +158,7 @@ final class CallHistoryViewModel: ObservableObject {
     }
 
     var missedCount: Int {
-        callLogs.filter { ($0.status ?? "").lowercased() == "missed" || ($0.direction ?? "").lowercased() == "missed" }.count
+        callLogs.filter { $0.isMissedIncoming }.count
     }
 
     func showMoreCalls() {
@@ -243,10 +240,7 @@ final class CallHistoryViewModel: ObservableObject {
     }
 
     private func missedCallGroupingKey(for call: CallLogRecord) -> String? {
-        let status = (call.status ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let direction = (call.direction ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let isGroup = call.isGroupCall ?? call.isGroup ?? false
-        guard !isGroup, (status == "missed" || direction == "missed") else { return nil }
+        guard !call.isGroupCallRecord, call.isMissedIncoming else { return nil }
 
         let conversationKey = (call.chatId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let peerKey = (call.peerUid ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

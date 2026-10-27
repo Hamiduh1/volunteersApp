@@ -64,10 +64,14 @@ struct ConversationsListView: View {
 
     @ViewBuilder
     private var inboxListContent: some View {
-        inboxHeroListSection
+        if selectedTab != .calls {
+            inboxHeroListSection
+        }
         inboxControlsListSection
         inboxStatusListSections
-        inboxSpotlightListSection
+        if selectedTab != .calls {
+            inboxSpotlightListSection
+        }
         selectedTabListSection
     }
 
@@ -154,7 +158,11 @@ struct ConversationsListView: View {
         }
         if selectedTab == .calls {
             SocialInboxCallTypeFilterBar(selection: $callsViewModel.selectedFilter, accent: inboxAccentColor)
-            SocialInboxCallDirectionFilterBar(selection: $callsViewModel.directionFilter, accent: .indigo)
+                .onAppear {
+                    if callsViewModel.directionFilter != .all {
+                        callsViewModel.directionFilter = .all
+                    }
+                }
         }
     }
 
@@ -684,17 +692,7 @@ struct ConversationsListView: View {
 
     @ViewBuilder
     private var callsSection: some View {
-        Section("Calls") {
-            SocialInboxSectionIntroCard(
-                title: "Call Timeline",
-                subtitle: "Missed callbacks, recent voice sessions, and video follow-ups stay bundled with a fast route back to the chat.",
-                iconName: "phone.arrow.up.right.fill",
-                accent: .red,
-                secondaryAccent: .indigo
-            )
-            .listRowSeparator(.hidden)
-            .listRowBackground(Color.clear)
-
+        Section("Recent") {
             if callsViewModel.isLoading && callsViewModel.filteredCallLogs.isEmpty {
                 SocialInboxSkeletonList()
                     .listRowSeparator(.hidden)
@@ -710,8 +708,11 @@ struct ConversationsListView: View {
             } else {
                 ForEach(callsViewModel.displayedCallGroups) { group in
                     callRow(group)
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
+                        .listRowBackground(Color(.secondarySystemGroupedBackground))
+                        .listRowInsets(EdgeInsets(top: 4, leading: 14, bottom: 4, trailing: 8))
+                        .alignmentGuide(.listRowSeparatorLeading) { dimensions in
+                            dimensions[.leading] + 61
+                        }
                 }
 
                 if callsViewModel.hasMoreCallLogs {
@@ -842,15 +843,18 @@ struct ConversationsListView: View {
         isCallStarting: Bool
     ) -> some View {
         let hasUnread = isUnread(preview)
+        let callLine = newerCallLine(conversation: conversation, preview: preview)
+        let highlightsActivity = hasUnread || (callLine?.isMissedIncoming ?? false)
+        let activityTint: Color = callLine?.isMissedIncoming == true ? .red : ChatPalette.brand
 
-        HStack(spacing: 12) {
+        HStack(spacing: 13) {
             ZStack(alignment: .bottomTrailing) {
                 avatarBadge(
                     name: name,
                     urlString: isGroup ? conversation.groupPhotoUrl : conversation.otherParticipantProfilePicUrl,
                     fallbackSystemImage: isGroup ? "person.3.fill" : "person.circle.fill",
                     accent: isGroup ? .indigo : ChatPalette.brand,
-                    size: 52
+                    size: 54
                 )
                 if isOtherOnline {
                     ChatOnlineDot(size: 14, ringColor: Color(.secondarySystemGroupedBackground))
@@ -858,17 +862,18 @@ struct ConversationsListView: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(name)
-                        .font(.body.weight(.semibold))
+                        .font(.body.weight(hasUnread ? .bold : .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    if let timestamp = conversation.lastMessageTimestamp?.dateValue() {
+                    if let timestamp = latestActivityDate(conversation: conversation, preview: preview) {
                         Text(ChatDateLabel.listTimestamp(for: timestamp))
-                            .font(.caption.weight(hasUnread ? .semibold : .regular))
-                            .foregroundStyle(hasUnread ? ChatPalette.brand : Color.secondary)
+                            .font(.caption.weight(highlightsActivity ? .semibold : .regular))
+                            .foregroundStyle(highlightsActivity ? activityTint : Color.secondary)
+                            .monospacedDigit()
                     }
                 }
 
@@ -877,22 +882,26 @@ struct ConversationsListView: View {
                         conversation: conversation,
                         isGroup: isGroup,
                         preview: preview,
-                        lastSeen: lastSeen
+                        lastSeen: lastSeen,
+                        callLine: callLine
                     )
                     Spacer(minLength: 4)
                     if isCallStarting {
                         ProgressView()
                             .controlSize(.mini)
                     } else if hasUnread {
-                        Circle()
-                            .fill(ChatPalette.brand)
-                            .frame(width: 10, height: 10)
+                        Text("New")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(ChatPalette.brand))
                             .accessibilityLabel("Unread")
                     }
                 }
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
         .contentShape(Rectangle())
     }
 
@@ -901,19 +910,19 @@ struct ConversationsListView: View {
         conversation: ChatConversationRecord,
         isGroup: Bool,
         preview: ChatMessageRecord?,
-        lastSeen: String?
+        lastSeen: String?,
+        callLine: ChatRowCallLine?
     ) -> some View {
-        if let lastCall = formattedLastCall(conversation) {
-            let callStyle = callStatusStyle(conversation.lastCallStatus)
+        if let callLine {
             HStack(spacing: 5) {
-                Image(systemName: callStyle.iconName)
+                Image(systemName: callLine.iconName)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(callStyle.tint)
-                Text(lastCall)
+                    .foregroundStyle(callLine.tint)
+                Text(callLine.text)
+                    .foregroundStyle(callLine.isMissedIncoming ? Color.red : Color.secondary)
                     .lineLimit(1)
             }
             .font(.subheadline)
-            .foregroundStyle(.secondary)
         } else if let preview {
             let isMine = preview.senderId == user.uid
             let deleted = preview.isDeleted == true
@@ -1001,10 +1010,17 @@ struct ConversationsListView: View {
             redialSourceId: group.id
         )
         let isDeleting = callsViewModel.isDeletingCallGroup(group)
+        let matchingConversation = hasChatId
+            ? viewModel.conversations.first { $0.id?.trimmingCharacters(in: .whitespacesAndNewlines) == chatId }
+            : nil
+        let photoUrl = isGroup
+            ? matchingConversation?.groupPhotoUrl
+            : matchingConversation?.otherParticipantProfilePicUrl
 
         CallActivityCard(
             call: call,
             missedCallCount: group.missedCallCount,
+            photoUrl: photoUrl,
             canRedial: canRedial,
             isRedialLoading: isRedialLoading,
             isDeleting: isDeleting,
@@ -1027,7 +1043,23 @@ struct ConversationsListView: View {
                 Task { await callsViewModel.deleteCallGroup(group, user: user) }
             }
         )
-        .padding(.vertical, 4)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                Task { await callsViewModel.deleteCallGroup(group, user: user) }
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+            .disabled(isDeleting)
+
+            if hasChatId {
+                Button {
+                    viewModel.routeToConversation = ConversationRoute(id: chatId)
+                } label: {
+                    Label("Message", systemImage: "message.fill")
+                }
+                .tint(.indigo)
+            }
+        }
     }
 
     @ViewBuilder
@@ -1904,8 +1936,8 @@ struct ConversationsListView: View {
         lastSeen: String?
     ) -> String {
         var pieces: [String] = [name]
-        if let callLine = formattedLastCall(conversation) {
-            pieces.append(callLine)
+        if let callLine = newerCallLine(conversation: conversation, preview: preview) {
+            pieces.append(callLine.text)
         } else if let preview {
             let raw = (preview.messageText ?? preview.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !raw.isEmpty {
@@ -1918,23 +1950,32 @@ struct ConversationsListView: View {
         } else {
             pieces.append("Open conversation")
         }
-        if let ts = conversation.lastMessageTimestamp?.dateValue() {
+        if let ts = latestActivityDate(conversation: conversation, preview: preview) {
             pieces.append(ts.formatted(date: .omitted, time: .shortened))
         }
         return pieces.joined(separator: ". ")
     }
 
-    private func formattedLastCall(_ conversation: ChatConversationRecord) -> String? {
-        let status = (conversation.lastCallStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let type = (conversation.lastCallType ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !status.isEmpty || !type.isEmpty else { return nil }
+    private func lastMessageDate(conversation: ChatConversationRecord, preview: ChatMessageRecord?) -> Date? {
+        let candidates = [conversation.lastMessageTimestamp?.dateValue(), preview?.timestamp?.dateValue()]
+        return candidates.compactMap { $0 }.max()
+    }
 
-        let normalizedType = type.isEmpty ? "call" : type
-        let scopePrefix = conversation.isGroupChat ? "Group " : ""
-        if let timestamp = conversation.lastCallTimestamp?.dateValue() {
-            return "\(scopePrefix)\(normalizedType.capitalized) \(status.capitalized) - \(timestamp.formatted(date: .omitted, time: .shortened))"
+    private func latestActivityDate(conversation: ChatConversationRecord, preview: ChatMessageRecord?) -> Date? {
+        let candidates = [
+            lastMessageDate(conversation: conversation, preview: preview),
+            conversation.lastCallTimestamp?.dateValue()
+        ]
+        return candidates.compactMap { $0 }.max()
+    }
+
+    /// The row previews the last call only when it happened after the last message.
+    private func newerCallLine(conversation: ChatConversationRecord, preview: ChatMessageRecord?) -> ChatRowCallLine? {
+        guard let callDate = conversation.lastCallTimestamp?.dateValue() else { return nil }
+        if let messageDate = lastMessageDate(conversation: conversation, preview: preview), messageDate >= callDate {
+            return nil
         }
-        return "\(scopePrefix)\(normalizedType.capitalized) \(status.capitalized)"
+        return ChatRowCallLine(conversation: conversation, currentUid: user.uid, callDate: callDate)
     }
 
     private func callSummary(_ call: CallLogRecord) -> String {

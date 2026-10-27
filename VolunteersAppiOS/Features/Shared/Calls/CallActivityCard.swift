@@ -1,9 +1,12 @@
 import SwiftUI
 import FirebaseCore
 
+/// WhatsApp-style call history row: avatar, name (red when missed), direction arrow with
+/// outcome and duration, time, and a one-tap call-back button.
 struct CallActivityCard: View {
     let call: CallLogRecord
     var missedCallCount: Int = 1
+    var photoUrl: String? = nil
     var canRedial: Bool = false
     var isRedialLoading: Bool = false
     var isDeleting: Bool = false
@@ -17,28 +20,46 @@ struct CallActivityCard: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            callIdentity
-
-            Spacer(minLength: 8)
-
-            VStack(alignment: .trailing, spacing: 7) {
-                if let timestamp = presentation.timestampText {
-                    Text(timestamp)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+            if let onOpenChat {
+                Button(action: onOpenChat) {
+                    rowContent
                 }
+                .buttonStyle(.plain)
+                .disabled(isDeleting)
+                .accessibilityHint("Opens the related conversation")
+            } else {
+                rowContent
+            }
 
-                quickActions
+            if let onRedial {
+                Button(action: onRedial) {
+                    Group {
+                        if isRedialLoading {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: presentation.redialIcon)
+                                .font(.system(size: 19, weight: .regular))
+                        }
+                    }
+                    .foregroundStyle(ChatPalette.brand)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Circle())
+                }
+                .buttonStyle(.borderless)
+                .disabled(!canRedial || isRedialLoading || isDeleting)
+                .accessibilityLabel(
+                    isRedialLoading
+                        ? "Starting \(presentation.callTypeLabel.lowercased()) call"
+                        : "\(presentation.redialTitle) \(presentation.title)"
+                )
             }
         }
-        .padding(12)
-        .background(cardBackground)
-        .overlay(cardBorder)
-        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(.vertical, 6)
+        .opacity(isDeleting ? 0.5 : 1)
         .contextMenu {
             if let onOpenChat {
-                Button("Message", systemImage: "message.fill") {
+                Button("Message", systemImage: "message") {
                     onOpenChat()
                 }
             }
@@ -49,7 +70,7 @@ struct CallActivityCard: View {
                 .disabled(!canRedial || isRedialLoading || isDeleting)
             }
             if let onDelete {
-                Button("Delete", systemImage: "trash", role: .destructive) {
+                Button("Delete from call history", systemImage: "trash", role: .destructive) {
                     onDelete()
                 }
                 .disabled(isDeleting)
@@ -57,134 +78,84 @@ struct CallActivityCard: View {
         }
     }
 
-    @ViewBuilder
-    private var callIdentity: some View {
-        if let onOpenChat {
-            Button(action: onOpenChat) {
-                callIdentityContent
-            }
-            .buttonStyle(.plain)
-            .disabled(isDeleting)
-            .accessibilityHint("Opens the related conversation")
-        } else {
-            callIdentityContent
-        }
-    }
-
-    private var callIdentityContent: some View {
-        HStack(alignment: .center, spacing: 11) {
-            iconBadge
+    private var rowContent: some View {
+        HStack(spacing: 13) {
+            avatar
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(presentation.title)
+                Text(presentation.titleWithCount)
                     .font(.body.weight(.semibold))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(presentation.isMissed ? Color.red : Color.primary)
                     .lineLimit(1)
 
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     Image(systemName: presentation.directionIcon)
-                        .font(.caption2.weight(.bold))
-                    Text(compactMetadata)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(presentation.directionTint)
+                    Text(presentation.subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                .font(.caption)
-                .foregroundStyle(presentation.accent)
+            }
+
+            Spacer(minLength: 8)
+
+            if let timestamp = presentation.timestampText {
+                Text(timestamp)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
             }
         }
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(presentation.accessibilityLabel)
     }
 
     @ViewBuilder
-    private var quickActions: some View {
-        HStack(spacing: 8) {
-            if let onOpenChat {
-                Button(action: onOpenChat) {
-                    actionIcon(icon: "message.fill", tint: .indigo)
+    private var avatar: some View {
+        let size: CGFloat = 48
+        if let photoUrl, let url = URL(string: photoUrl), !photoUrl.isEmpty {
+            AsyncImage(url: url) { phase in
+                if case .success(let image) = phase {
+                    image
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    initialsAvatar(size: size)
                 }
-                .buttonStyle(.plain)
-                .disabled(isDeleting)
-                .accessibilityLabel("Message \(presentation.title)")
-                .accessibilityHint("Opens the related conversation")
             }
-
-            if let onRedial {
-                Button(action: onRedial) {
-                    actionIcon(
-                        icon: presentation.redialIcon,
-                        tint: presentation.accent,
-                        isLoading: isRedialLoading
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(!canRedial || isRedialLoading || isDeleting)
-                .accessibilityLabel(isRedialLoading ? "Starting \(presentation.callTypeLabel.lowercased()) call" : "\(presentation.redialTitle) \(presentation.title)")
-            }
+            .frame(width: size, height: size)
+            .clipShape(Circle())
+        } else {
+            initialsAvatar(size: size)
         }
     }
 
-    private func actionIcon(icon: String, tint: Color, isLoading: Bool = false) -> some View {
-        Group {
-            if isLoading {
-                ProgressView()
-                    .controlSize(.mini)
-            } else {
-                Image(systemName: icon)
-                    .font(.caption.weight(.bold))
-            }
-        }
-        .foregroundStyle(tint)
-        .frame(width: 34, height: 34)
-        .background(Circle().fill(tint.opacity(0.12)))
-    }
-
-    private var cardBackground: some View {
-        RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .fill(Color(.secondarySystemBackground))
-            .overlay(alignment: .topTrailing) {
-                Circle()
-                    .fill(presentation.accent.opacity(0.08))
-                    .frame(width: 74, height: 74)
-                    .offset(x: 22, y: -26)
-            }
-    }
-
-    private var cardBorder: some View {
-        RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .stroke(presentation.accent.opacity(0.16), lineWidth: 1)
-    }
-
-    @ViewBuilder
-    private var iconBadge: some View {
-        HStack(alignment: .bottom, spacing: 4) {
+    private func initialsAvatar(size: CGFloat) -> some View {
+        let accent: Color = presentation.isGroup ? .indigo : ChatPalette.brand
+        return ZStack {
             Circle()
-                .fill(presentation.accent.opacity(0.14))
-                .frame(width: 44, height: 44)
-                .overlay {
-                    Text(avatarInitials)
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(presentation.accent)
-                }
-
-            Image(systemName: presentation.primaryIcon)
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(presentation.accent)
-                .frame(width: 22, height: 22)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(presentation.accent.opacity(0.12))
+                .fill(
+                    LinearGradient(
+                        colors: [accent.opacity(0.82), accent.opacity(0.42)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
                 )
-                .accessibilityHidden(true)
+            if presentation.isGroup {
+                Image(systemName: "person.3.fill")
+                    .font(.system(size: size * 0.3, weight: .semibold))
+                    .foregroundStyle(.white)
+            } else {
+                Text(avatarInitials)
+                    .font(.system(size: size * 0.34, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+            }
         }
-        .fixedSize()
-        .accessibilityLabel("\(presentation.title), \(presentation.callTypeLabel) call, \(presentation.statusLabel)")
-    }
-
-    private var compactMetadata: String {
-        var parts = [presentation.summary]
-        if let duration = presentation.durationLabel {
-            parts.append(duration)
-        }
-        return parts.joined(separator: " · ")
+        .frame(width: size, height: size)
     }
 
     private var avatarInitials: String {
@@ -199,85 +170,72 @@ struct CallActivityCard: View {
 
 private struct CallActivityPresentation {
     let title: String
-    let summary: String
-    let statusLabel: String
+    let titleWithCount: String
+    let subtitle: String
     let callTypeLabel: String
-    let durationLabel: String?
     let timestampText: String?
-    let primaryIcon: String
     let directionIcon: String
-    let accent: Color
+    let directionTint: Color
+    let isMissed: Bool
+    let isGroup: Bool
     let redialTitle: String
     let redialIcon: String
+    let accessibilityLabel: String
 
     init(call: CallLogRecord, missedCallCount: Int) {
-        let isVideo = ((call.type ?? call.callType ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "video")
-        let isGroup = call.isGroupCall ?? call.isGroup ?? false
-        let status = (call.status ?? "unknown").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let direction = (call.direction ?? "unknown").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let isMissed = status == "missed" || direction == "missed"
+        let isVideo = call.isVideoCall
+        isGroup = call.isGroupCallRecord
+        isMissed = call.isMissedIncoming
+        let outcome = call.outcome
+        let isOutgoing = call.isOutgoingCall
 
-        let resolvedTitle = (call.peerName ?? call.groupName ?? (isGroup ? "Group Call" : "Unknown user"))
+        let resolvedTitle = (call.peerName ?? call.groupName ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        title = resolvedTitle.isEmpty ? (isGroup ? "Group Call" : "Unknown user") : resolvedTitle
+        title = resolvedTitle.isEmpty ? (isGroup ? "Group call" : "Unknown user") : resolvedTitle
+        let count = isMissed ? max(1, missedCallCount) : 1
+        titleWithCount = count > 1 ? "\(title) (\(count))" : title
 
         callTypeLabel = isVideo ? "Video" : "Voice"
-        let groupedMissedCallCount = isMissed ? max(1, missedCallCount) : 1
-        statusLabel = groupedMissedCallCount > 1
-            ? "\(groupedMissedCallCount) missed"
-            : Self.statusLabel(for: status, direction: direction)
-        summary = groupedMissedCallCount > 1
-            ? "\(groupedMissedCallCount) missed calls"
-            : Self.summary(for: status, direction: direction, isVideo: isVideo)
-        durationLabel = Self.durationLabel(for: call)
-        timestampText = Self.timestampText(for: call.startedAt?.dateValue())
-        primaryIcon = Self.primaryIcon(isVideo: isVideo, isMissed: isMissed)
-        directionIcon = Self.directionIcon(direction: direction, isMissed: isMissed)
+        redialTitle = isVideo ? "Video call" : "Voice call"
+        redialIcon = isVideo ? "video" : "phone"
 
-        accent = Self.accent(isVideo: isVideo, isMissed: isMissed, direction: direction)
-        redialTitle = isVideo ? "Video Again" : "Call Again"
-        redialIcon = isVideo ? "video.fill" : "phone.fill"
-    }
+        if isOutgoing {
+            directionIcon = "arrow.up.right"
+        } else {
+            directionIcon = "arrow.down.left"
+        }
+        directionTint = isMissed ? .red : (outcome == .inProgress ? ChatPalette.brand : Color(.systemGreen))
 
-    private static func statusLabel(for status: String, direction: String) -> String {
-        if status == "missed" || direction == "missed" { return "Missed" }
-        switch status {
-        case "received", "connected", "answered", "accepted", "ended":
-            return direction == "outgoing" ? "Outgoing" : "Incoming"
-        case "dialed", "outgoing":
-            return "Outgoing"
-        case "rejected", "declined", "failed":
-            return "Declined"
-        case "pending", "ringing":
-            return "Ringing"
-        default:
-            switch direction {
-            case "incoming":
-                return "Incoming"
-            case "outgoing":
-                return "Outgoing"
-            default:
-                return "Recent"
-            }
+        var parts: [String] = []
+        if isGroup { parts.append("Group") }
+        switch (isOutgoing, outcome) {
+        case (_, .inProgress):
+            parts.append(isOutgoing ? "Calling…" : "Incoming…")
+        case (true, .unanswered), (true, .declined):
+            parts.append("Outgoing · No answer")
+        case (true, _):
+            parts.append("Outgoing")
+        case (false, .declined):
+            parts.append("Declined")
+        case (false, _) where isMissed:
+            parts.append("Missed")
+        case (false, _):
+            parts.append("Incoming")
         }
-    }
+        if isVideo { parts.append("Video") }
+        if let duration = Self.durationLabel(for: call) {
+            parts.append(duration)
+        }
+        subtitle = parts.joined(separator: " · ")
 
-    private static func summary(for status: String, direction: String, isVideo: Bool) -> String {
-        let medium = isVideo ? "Video" : "Voice"
-        if status == "missed" || direction == "missed" {
-            return "Missed \(medium.lowercased()) call"
+        let date = call.startedAt?.dateValue()
+        timestampText = date.map { ChatDateLabel.listTimestamp(for: $0) }
+
+        var spoken = [titleWithCount, subtitle]
+        if let date {
+            spoken.append(date.formatted(date: .abbreviated, time: .shortened))
         }
-        if status == "rejected" || status == "declined" || status == "failed" {
-            return "\(medium) call wasn’t completed"
-        }
-        switch direction {
-        case "outgoing":
-            return "Outgoing \(medium.lowercased()) call"
-        case "incoming":
-            return "Incoming \(medium.lowercased()) call"
-        default:
-            return "\(medium) call"
-        }
+        accessibilityLabel = spoken.joined(separator: ", ")
     }
 
     private static func durationLabel(for call: CallLogRecord) -> String? {
@@ -289,39 +247,5 @@ private struct CallActivityPresentation {
         formatter.unitsStyle = .abbreviated
         formatter.zeroFormattingBehavior = [.dropLeading]
         return formatter.string(from: TimeInterval(seconds))
-    }
-
-    private static func timestampText(for date: Date?) -> String? {
-        guard let date else { return nil }
-        if Calendar.current.isDateInToday(date) {
-            return date.formatted(date: .omitted, time: .shortened)
-        }
-        if Calendar.current.isDateInYesterday(date) {
-            return "Yesterday"
-        }
-        return date.formatted(date: .abbreviated, time: .shortened)
-    }
-
-    private static func primaryIcon(isVideo: Bool, isMissed: Bool) -> String {
-        if isVideo { return isMissed ? "video.slash.fill" : "video.fill" }
-        return isMissed ? "phone.down.fill" : "phone.fill"
-    }
-
-    private static func directionIcon(direction: String, isMissed: Bool) -> String {
-        if isMissed { return "phone.down.fill" }
-        switch direction {
-        case "outgoing":
-            return "arrow.up.right"
-        case "incoming":
-            return "arrow.down.left"
-        default:
-            return "waveform"
-        }
-    }
-
-    private static func accent(isVideo: Bool, isMissed: Bool, direction: String) -> Color {
-        if isMissed { return .red }
-        if isVideo { return .indigo }
-        return direction == "incoming" ? .green : .blue
     }
 }

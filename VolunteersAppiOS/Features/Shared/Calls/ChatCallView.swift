@@ -755,6 +755,13 @@ final class ChatCallViewModel: NSObject, ObservableObject {
     private var joiningSessionId: String?
     private var isJoining = false
     private var isKeepingDeviceAwake = false
+    private var recipientPresenceListener: ListenerRegistration?
+    private var recipientPresenceRecheckTask: Task<Void, Never>?
+    private var receiverDeviceAcknowledgedRing = false
+    private var receiverPresenceState = "offline"
+    private var receiverLastActiveAt: Date?
+    /// Presence heartbeats arrive every ~30 s; anything older means the recipient's app is not reachable.
+    private let receiverPresenceFreshness: TimeInterval = 75
 
     private struct CallSessionContext {
         let chatId: String
@@ -793,17 +800,10 @@ final class ChatCallViewModel: NSObject, ObservableObject {
         }
         if isOutgoingCall {
             return isOutboundRinging
-                ? "Ringing…"
-                : "Calling… They may see a missed call when they're back."
+                ? "Their phone is ringing…"
+                : "Reaching their phone… They'll see a missed call if they're offline."
         }
         return "Connecting to \(joinedCall?.peerName ?? "caller")…"
-    }
-
-    private func ringIsOutgoingForJoinedSession() -> Bool {
-        guard let call = joinedCall, let user = joinedUser else { return true }
-        let u = user.uid.trimmingCharacters(in: .whitespacesAndNewlines)
-        let c = call.callerId.trimmingCharacters(in: .whitespacesAndNewlines)
-        return u == c && receiverAppearsOnline
     }
 
     func join(call: ChatCallDescriptor, user: AppSessionUser) async {
@@ -839,13 +839,17 @@ final class ChatCallViewModel: NSObject, ObservableObject {
         // Reaching an FCM/APNs route is not proof that the recipient is currently ringing.
         // The Firestore session listener changes this only when their device acknowledges it.
         receiverAppearsOnline = outgoing ? false : call.receiverAppearsOnline
+        receiverDeviceAcknowledgedRing = false
+        receiverPresenceState = "offline"
+        receiverLastActiveAt = nil
         statusText = outgoing ? "Calling…" : "Connecting…"
-        if let context = await loadCallSessionContext(callId: cleanSessionId) {
-            isGroupCall = context.isGroup
-        } else {
-            isGroupCall = false
-        }
+        let sessionContext = await loadCallSessionContext(callId: cleanSessionId)
+        guard isStillJoining(cleanSessionId) else { return }
+        isGroupCall = sessionContext?.isGroup ?? false
         startSessionStateListener(call: call)
+        if outgoing, let sessionContext, !sessionContext.isGroup {
+            startRecipientPresenceListener(receiverId: sessionContext.receiverId)
+        }
         if outgoing {
             refreshOutgoingRingingPresentation()
             startOutgoingRingTimeoutIfNeeded()
@@ -866,6 +870,9 @@ final class ChatCallViewModel: NSObject, ObservableObject {
                 ],
                 requiresAppCheck: true
             )
+            // Hanging up while the token was in flight must not join Agora behind a closed screen;
+            // that leaves the shared engine in the channel and blocks the next call.
+            guard isStillJoining(cleanSessionId) else { return }
 
             let token = parseToken(from: result) ?? ""
             let appId = resolveAgoraAppId(serverProvidedAppId: parseAppId(from: result))
@@ -916,19 +923,20 @@ final class ChatCallViewModel: NSObject, ObservableObject {
             }
 
             if outgoing {
-                ChatSoundEffects.shared.restartCallRingIfWaiting(
-                    isOutgoing: true,
-                    remoteStillMissing: currentRemoteUid == nil,
-                    forceRestart: true
-                )
+                refreshOutgoingRingingPresentation(forceToneRestart: true)
             }
 
             await markCallJoined(call: call, user: user)
+            guard isStillJoining(cleanSessionId) else {
+                cleanupEngine()
+                return
+            }
             micEnabled = true
             applySessionMediaMode(call.isVideo, localCameraEnabled: call.isVideo)
             speakerRouteEnabled = engine.isSpeakerphoneEnabled()
         } catch {
             ChatSoundEffects.shared.stopCallRing()
+            guard isStillJoining(cleanSessionId) else { return }
             errorMessage = AppErrorMapper.message(from: error)
         }
 #else
@@ -937,6 +945,12 @@ final class ChatCallViewModel: NSObject, ObservableObject {
         errorMessage = "Agora SDK is not linked."
         statusText = "Unavailable"
 #endif
+    }
+
+    private func isStillJoining(_ sessionId: String) -> Bool {
+        !didMarkEnded
+            && joiningSessionId == sessionId
+            && joinedCall?.id.trimmingCharacters(in: .whitespacesAndNewlines) == sessionId
     }
 
     func leave() {
@@ -966,7 +980,8 @@ final class ChatCallViewModel: NSObject, ObservableObject {
         sessionListener = nil
         if !didMarkEnded, let joinedCall, let joinedUser {
             didMarkEnded = true
-            await markCallEnded(call: joinedCall, user: joinedUser)
+            // Firestore only completes once the server acks; offline that would freeze the hang-up.
+            Task { await markCallEnded(call: joinedCall, user: joinedUser) }
         }
         cleanupEngine()
         joinedCall = nil
@@ -978,6 +993,10 @@ final class ChatCallViewModel: NSObject, ObservableObject {
     }
 
     private func cleanupEngine() {
+        if let endedCallId = joinedCall?.id {
+            ActiveCallCoordinator.shared.recordCallEnded(callId: endedCallId)
+        }
+        stopRecipientPresenceListener()
         ChatSoundEffects.shared.stopCallRing()
 #if canImport(AgoraRtcKit)
         if let engine {
@@ -1048,8 +1067,8 @@ final class ChatCallViewModel: NSObject, ObservableObject {
                        let localUid = self.joinedUser?.uid.trimmingCharacters(in: .whitespacesAndNewlines),
                        !localUid.isEmpty {
                         self.isGroupCall = false
-                        self.receiverAppearsOnline = ringingParticipantIds.contains { $0 != localUid }
-                        self.refreshOutgoingRingingPresentation()
+                        self.receiverDeviceAcknowledgedRing = ringingParticipantIds.contains { $0 != localUid }
+                        self.updateReceiverReachability()
                     }
                     guard ["ended", "declined", "missed"].contains(status) else { return }
                     guard !self.didMarkEnded else { return }
@@ -1061,15 +1080,68 @@ final class ChatCallViewModel: NSObject, ObservableObject {
             }
     }
 
-    /// "Ringing" is a recipient-device acknowledgement, not a best-effort push result.
-    private func refreshOutgoingRingingPresentation() {
-        guard isOutgoingCall, !isGroupCall, currentRemoteUid == nil else { return }
-        statusText = receiverAppearsOnline ? "Ringing…" : "Calling…"
-        if receiverAppearsOnline {
-            ChatSoundEffects.shared.startCallRing(isOutgoing: true)
-        } else {
-            ChatSoundEffects.shared.stopCallRing()
+    /// "Ringing" when the recipient's device acknowledged the invite or their app is online;
+    /// "Calling" otherwise. The caller hears a tone in both states until someone answers or hangs up.
+    private func refreshOutgoingRingingPresentation(forceToneRestart: Bool = false) {
+        guard isOutgoingCall, currentRemoteUid == nil, joinedCall != nil else { return }
+        if isGroupCall {
+            ChatSoundEffects.shared.playOutgoingWaitingTone(recipientReachable: true, forceRestart: forceToneRestart)
+            return
         }
+        statusText = receiverAppearsOnline ? "Ringing…" : "Calling…"
+        ChatSoundEffects.shared.playOutgoingWaitingTone(
+            recipientReachable: receiverAppearsOnline,
+            forceRestart: forceToneRestart
+        )
+    }
+
+    private func updateReceiverReachability() {
+        let presenceIsFresh = receiverLastActiveAt.map {
+            Date().timeIntervalSince($0) <= receiverPresenceFreshness
+        } ?? false
+        let reachable = receiverDeviceAcknowledgedRing
+            || (receiverPresenceState == "online" && presenceIsFresh)
+        if reachable != receiverAppearsOnline {
+            receiverAppearsOnline = reachable
+        }
+        refreshOutgoingRingingPresentation()
+    }
+
+    private func startRecipientPresenceListener(receiverId: String) {
+        let cleanReceiverId = receiverId.trimmingCharacters(in: .whitespacesAndNewlines)
+        stopRecipientPresenceListener()
+        guard !cleanReceiverId.isEmpty else { return }
+        recipientPresenceListener = Firestore.firestore()
+            .collection(FirestoreCollection.users.rawValue)
+            .document(cleanReceiverId)
+            .addSnapshotListener { [weak self] snapshot, _ in
+                guard let self, let data = snapshot?.data() else { return }
+                let state = (data["presenceState"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased() ?? "offline"
+                let lastActiveAt = (data["lastActiveAt"] as? Timestamp)?.dateValue()
+                Task { @MainActor in
+                    self.receiverPresenceState = state
+                    self.receiverLastActiveAt = lastActiveAt
+                    self.updateReceiverReachability()
+                }
+            }
+        // Heartbeats stop silently when the recipient's app is killed, so re-check freshness.
+        recipientPresenceRecheckTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                guard !Task.isCancelled, let self else { return }
+                guard !self.isRemotelyConnected else { return }
+                self.updateReceiverReachability()
+            }
+        }
+    }
+
+    private func stopRecipientPresenceListener() {
+        recipientPresenceListener?.remove()
+        recipientPresenceListener = nil
+        recipientPresenceRecheckTask?.cancel()
+        recipientPresenceRecheckTask = nil
     }
 
     private func markCallJoined(call: ChatCallDescriptor, user: AppSessionUser) async {
@@ -1086,7 +1158,6 @@ final class ChatCallViewModel: NSObject, ObservableObject {
 
         if let context, !context.isGroup, !cleanCallerId.isEmpty, cleanUid != cleanCallerId {
             update["status"] = "accepted"
-            update["answeredAt"] = FieldValue.serverTimestamp()
         }
 
         try? await Firestore.firestore()
@@ -1106,32 +1177,9 @@ final class ChatCallViewModel: NSObject, ObservableObject {
             return cleanUid == context.callerId
         }()
 
-        let ref = Firestore.firestore()
-            .collection(FirestoreCollection.callSessions.rawValue)
-            .document(cleanCallId)
-        let snap = try? await ref.getDocument()
-        let currentStatus = ((snap?.data()?["status"] as? String) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-
-        var update: [String: Any] = [
-            "endedParticipantIds": FieldValue.arrayUnion([cleanUid]),
-            "updatedAt": FieldValue.serverTimestamp()
-        ]
-        if shouldEndWholeCall {
-            let callerId = context?.callerId ?? call.callerId.trimmingCharacters(in: .whitespacesAndNewlines)
-            let isCaller = !callerId.isEmpty && cleanUid == callerId
-            let unansweredOutgoing = isCaller
-                && currentStatus == "ringing"
-                && currentRemoteUid == nil
-                && context?.isGroup != true
-            update["status"] = unansweredOutgoing ? "missed" : "ended"
-            update["endedAt"] = FieldValue.serverTimestamp()
-        }
-
-        try? await ref.updateData(update)
-
-        guard shouldEndWholeCall else { return }
+        // Server history only finalizes `ended`/`declined` (an unanswered `ended` becomes a missed call);
+        // a client-written `missed` left the chat preview and call log stuck on "ringing".
+        await CallSessionWriter.end(callId: cleanCallId, uid: cleanUid, endWholeCall: shouldEndWholeCall)
     }
 
     private func markCallMissed(call: ChatCallDescriptor, user: AppSessionUser) async {
@@ -1150,12 +1198,7 @@ final class ChatCallViewModel: NSObject, ObservableObject {
             .lowercased()
         guard currentStatus == "ringing" else { return }
 
-        try? await ref.updateData([
-            "status": "missed",
-            "endedParticipantIds": FieldValue.arrayUnion([cleanUid]),
-            "endedAt": FieldValue.serverTimestamp(),
-            "updatedAt": FieldValue.serverTimestamp(),
-        ])
+        await CallSessionWriter.end(callId: cleanCallId, uid: cleanUid, endWholeCall: true)
     }
 
     private func startOutgoingRingTimeoutIfNeeded() {
@@ -1391,12 +1434,9 @@ extension ChatCallViewModel: AgoraRtcEngineDelegate {
                     ? (self.receiverAppearsOnline ? "Ringing…" : "Calling…")
                     : "Connecting…"
             }
-            if self.ringIsOutgoingForJoinedSession() {
-                ChatSoundEffects.shared.restartCallRingIfWaiting(
-                    isOutgoing: true,
-                    remoteStillMissing: self.currentRemoteUid == nil,
-                    forceRestart: true
-                )
+            if self.isOutgoingCall, self.currentRemoteUid == nil {
+                // Agora reconfigures the audio session on join; reattach the waiting tone.
+                self.refreshOutgoingRingingPresentation(forceToneRestart: true)
             } else {
                 ChatSoundEffects.shared.stopCallRing()
             }
@@ -1406,6 +1446,7 @@ extension ChatCallViewModel: AgoraRtcEngineDelegate {
     nonisolated func rtcEngine(_ engine: AgoraRtcEngineKit, didJoinedOfUid uid: UInt, elapsed: Int) {
         Task { @MainActor in
             ChatSoundEffects.shared.stopCallRing()
+            self.stopRecipientPresenceListener()
             self.outgoingRingTimeoutTask?.cancel()
             self.outgoingRingTimeoutTask = nil
             self.currentRemoteUid = uid

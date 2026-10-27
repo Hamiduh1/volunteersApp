@@ -345,18 +345,9 @@ final class CallKitIncomingCallCoordinator: NSObject, CXProviderDelegate {
                 .filter { !$0.isEmpty }
             let isGroupFlag = data["isGroup"] as? Bool ?? false
             let isGroup = isGroupFlag || participantIds.count > 2
+            guard !currentUid.isEmpty else { return }
 
-            var update: [String: Any] = [
-                "updatedAt": FieldValue.serverTimestamp(),
-            ]
-            if !currentUid.isEmpty {
-                update["declinedParticipantIds"] = FieldValue.arrayUnion([currentUid])
-            }
-            if !isGroup {
-                update["status"] = "declined"
-            }
-
-            try await ref.updateData(update)
+            await CallSessionWriter.decline(callId: callId, uid: currentUid, isGroup: isGroup)
         } catch {
             #if DEBUG
             print("CallKit decline Firestore update skipped: \(error.localizedDescription)")

@@ -425,7 +425,11 @@ final class ConversationsListViewModel: ObservableObject {
         let cleanRedialSourceId = redialSourceId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !cleanRedialSourceId.isEmpty {
             initiatingCallRedialSourceIds.insert(cleanRedialSourceId)
-            defer { initiatingCallRedialSourceIds.remove(cleanRedialSourceId) }
+        }
+        defer {
+            if !cleanRedialSourceId.isEmpty {
+                initiatingCallRedialSourceIds.remove(cleanRedialSourceId)
+            }
         }
 
         var resolvedConversationId = cleanConversationId

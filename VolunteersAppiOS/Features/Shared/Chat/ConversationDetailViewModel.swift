@@ -455,10 +455,15 @@ final class ConversationDetailViewModel: ObservableObject {
                 // Take the newest active call if any. Keep accepted calls visible so the
                 // caller's sheet is not dismissed as soon as the receiver answers.
                 let doc = snapshot.documents.first(where: { doc in
-                    if self.shouldSuppressLocallyDismissedCallSession(doc.documentID) {
+                    if self.shouldSuppressLocallyDismissedCallSession(doc.documentID)
+                        || ActiveCallCoordinator.shared.hasEnded(callId: doc.documentID) {
                         return false
                     }
                     let data = doc.data()
+                    let endedParticipants = (data["endedParticipantIds"] as? [String]) ?? []
+                    if endedParticipants.contains(cleanUid) {
+                        return false
+                    }
                     let status = (data["status"] as? String)?
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                         .lowercased() ?? ""
@@ -472,11 +477,13 @@ final class ConversationDetailViewModel: ObservableObject {
                     // An unanswered call is no longer live after the same 90-second window
                     // used by CallKit and the server cleanup. Accepted calls stay visible.
                     let hasFreshRingingInvite = createdAt.map { Date().timeIntervalSince($0) <= 90.0 } ?? false
+                    let lastTouchedAt = (data["updatedAt"] as? Timestamp)?.dateValue() ?? createdAt
+                    let hasLiveAcceptedCall = lastTouchedAt.map { Date().timeIntervalSince($0) <= 30 * 60 } ?? false
                     // Inbound calls must enter through the global incoming-call flow (CallKit / answer prompt).
                     // Auto-presenting ChatCallView from the conversation screen let receivers "join" without
                     // answering, which effectively auto-accepted the call on their behalf.
                     let shouldAutoPresentFromConversation = callerId == cleanUid
-                    return (status == "accepted" || (status == "ringing" && hasFreshRingingInvite))
+                    return ((status == "accepted" && hasLiveAcceptedCall) || (status == "ringing" && hasFreshRingingInvite))
                         && inSession
                         && shouldAutoPresentFromConversation
                 })
