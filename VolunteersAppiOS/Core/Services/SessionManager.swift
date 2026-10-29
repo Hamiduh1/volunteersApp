@@ -505,6 +505,11 @@ final class SessionManager: ObservableObject {
         }
         guard let snapshot else { return }
 
+        // Both listeners query status == "ringing", so a removal means the call stopped ringing.
+        for change in snapshot.documentChanges where change.type == .removed {
+            endCallKitRingIfSessionFinished(sessionId: change.document.documentID)
+        }
+
         let surfaceableDocs = snapshot.documents
             .compactMap { doc -> (QueryDocumentSnapshot, Date)? in
                 guard let sessionId = incomingCallSessionIdToSurface(from: doc, currentUid: currentUid),
@@ -583,6 +588,25 @@ final class SessionManager: ObservableObject {
 
         if incomingReceiverCallSessionIds.union(incomingParticipantCallSessionIds).isEmpty {
             ChatSoundEffects.shared.stopCallRing()
+        }
+    }
+
+    /// The cancel push can be dropped or arrive late; the session document is the source of truth
+    /// for a caller who hung up while this phone was still ringing.
+    private func endCallKitRingIfSessionFinished(sessionId: String) {
+        guard CallKitIncomingCallCoordinator.shared.isTrackingIncomingCall(callId: sessionId),
+              ActiveCallCoordinator.shared.activeCall?.id != sessionId else { return }
+        Task { @MainActor in
+            guard let snapshot = try? await Firestore.firestore()
+                .collection(FirestoreCollection.callSessions.rawValue)
+                .document(sessionId)
+                .getDocument(source: .server) else { return }
+            let status = ((snapshot.data()?["status"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            guard !snapshot.exists || ["ended", "declined", "missed"].contains(status),
+                  ActiveCallCoordinator.shared.activeCall?.id != sessionId else { return }
+            CallKitIncomingCallCoordinator.shared.reportCallEnded(sessionId: sessionId)
         }
     }
 

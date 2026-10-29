@@ -377,7 +377,9 @@ final class ConversationDetailViewModel: ObservableObject {
         receiptMarkTask?.cancel()
         receiptMarkTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 400_000_000)
-            guard let self, !Task.isCancelled else { return }
+            // Rules reject receipts in a blocked/unavailable chat; each rejected write rolls back,
+            // fires another snapshot and would retry forever.
+            guard let self, !Task.isCancelled, self.isConversationMessagingAvailable else { return }
             // Use latest messages after the quiet window (not the snapshot from when the task was scheduled).
             let latest = self.messages
             let otherMessages = latest.filter { ($0.senderId ?? "") != user.uid }
@@ -541,7 +543,16 @@ final class ConversationDetailViewModel: ObservableObject {
     func send(user: AppSessionUser, conversationId: String) async {
         let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedConversationId = activeConversationId(fallback: conversationId)
-        guard !resolvedConversationId.isEmpty else { return }
+        guard !resolvedConversationId.isEmpty, !isSending else { return }
+        // Firestore rules reject messageText over 2000 characters.
+        guard text.unicodeScalars.count <= 2000 else {
+            errorMessage = "Messages can be up to 2,000 characters. Shorten it or split it into two messages."
+            return
+        }
+
+        // Claim the send before the availability round trip so a second tap can't send it again.
+        isSending = true
+        defer { isSending = false }
 
         await refreshMessagingAvailabilityIfNeeded(
             user: user,
@@ -552,9 +563,6 @@ final class ConversationDetailViewModel: ObservableObject {
             errorMessage = conversationMessagingRestrictionMessage ?? "Messaging is unavailable in this conversation right now."
             return
         }
-
-        isSending = true
-        defer { isSending = false }
 
         do {
             if let draft = pendingMedia {

@@ -1,4 +1,5 @@
 import AVFoundation
+import CallKit
 import Foundation
 
 /// In-app tones for chat/calls (no bundled mp3 — generates PCM WAV at runtime).
@@ -17,6 +18,8 @@ final class ChatSoundEffects {
     private let lock = NSLock()
     private var ringPlayer: AVAudioPlayer?
     private var currentTone: CallTone?
+    private var beepPlayer: AVAudioPlayer?
+    private let callObserver = CXCallObserver()
 
     private init() {}
 
@@ -83,12 +86,17 @@ final class ChatSoundEffects {
 
     func playIncomingMessageBeep() {
         DispatchQueue.main.async {
+            // Switching the shared session to ambient mid-call cuts the call's microphone and route.
+            let isInCall = ActiveCallCoordinator.shared.hasActiveCall
+                || self.callObserver.calls.contains { !$0.hasEnded }
+            guard !isInCall else { return }
             self.activateAmbientSessionIfPossible()
             let data = Self.buildMessageBeepWav()
             guard let player = try? AVAudioPlayer(data: data) else { return }
             player.volume = 0.42
             player.prepareToPlay()
             player.play()
+            self.beepPlayer = player
         }
     }
 

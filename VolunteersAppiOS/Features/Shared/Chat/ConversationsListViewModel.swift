@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import FirebaseCore
+import FirebaseFirestore
 
 struct ConversationRoute: Identifiable, Hashable {
     let id: String
@@ -40,6 +41,33 @@ final class ConversationsListViewModel: ObservableObject {
 
     private let repository = ChatRepository()
     private var previewRefreshTask: Task<Void, Never>?
+    private var liveUpdatesListener: ListenerRegistration?
+    private var liveUpdatesUid: String?
+    private var liveRefreshTask: Task<Void, Never>?
+
+    deinit {
+        liveUpdatesListener?.remove()
+        liveRefreshTask?.cancel()
+    }
+
+    /// Keeps the inbox current while it is on screen (new messages, calls, deletions).
+    func startLiveUpdates(user: AppSessionUser) {
+        guard liveUpdatesUid != user.uid || liveUpdatesListener == nil else { return }
+        liveUpdatesListener?.remove()
+        liveUpdatesUid = user.uid
+        liveUpdatesListener = repository.observeConversationChanges(uid: user.uid) { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                // A burst of writes (message + receipts) should cost one refresh, not several.
+                self.liveRefreshTask?.cancel()
+                self.liveRefreshTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 700_000_000)
+                    guard let self, !Task.isCancelled else { return }
+                    await self.refresh(user: user, silently: true)
+                }
+            }
+        }
+    }
 
     var filteredConversations: [ChatConversationRecord] {
         let cleanQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -118,27 +146,35 @@ final class ConversationsListViewModel: ObservableObject {
         return !cleanName.isEmpty && selectedGroupMemberIds.count >= 2 && !isCreatingGroup
     }
 
-    func refresh(user: AppSessionUser) async {
-        isLoading = true
-        errorMessage = nil
-        statusMessage = nil
+    func refresh(user: AppSessionUser, silently: Bool = false) async {
+        if !silently {
+            isLoading = true
+            errorMessage = nil
+            statusMessage = nil
+        }
         previewRefreshTask?.cancel()
-        defer { isLoading = false }
+        defer { if !silently { isLoading = false } }
 
         do {
             async let conv = repository.fetchConversations(uid: user.uid)
             async let invites = repository.fetchInvitations(uid: user.uid)
             conversations = try await conv
             invitations = try await invites
-            seedConversationPreviewPlaceholders()
-            statusMessage = "Loaded \(conversations.count) conversations and \(pendingInvitationCount) pending invitations."
+            // Re-seeding would briefly replace fetched rows (with receipts) by placeholders.
+            if !silently {
+                seedConversationPreviewPlaceholders()
+                statusMessage = "Loaded \(conversations.count) conversations and \(pendingInvitationCount) pending invitations."
+            }
             let currentUid = user.uid
             previewRefreshTask = Task { [weak self] in
                 guard let self else { return }
                 await self.refreshConversationPreviews(currentUid: currentUid)
             }
         } catch {
-            errorMessage = AppErrorMapper.message(from: error)
+            // A background refresh keeps the last good list instead of raising an alert.
+            if !silently {
+                errorMessage = AppErrorMapper.message(from: error)
+            }
         }
     }
 
@@ -167,15 +203,15 @@ final class ConversationsListViewModel: ObservableObject {
             let convSnapshot = self.conversations
             for id in conversationIds {
                 group.addTask { [repository] in
+                    // The placeholder has no receipts: an incoming message would stay "New" forever
+                    // and an outgoing one would show no ticks, so it is only a fallback.
+                    if let latest = try? await repository.fetchLatestMessage(conversationId: id) {
+                        return (id, latest)
+                    }
                     let conv = convSnapshot.first {
                         ($0.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == id
                     }
-                    if let conv,
-                       await !Self.shouldFetchLatestMessageRow(conversation: conv, currentUid: cleanUid),
-                       let placeholder = ChatRepository.inboxPreviewPlaceholder(from: conv) {
-                        return (id, placeholder)
-                    }
-                    return (id, try? await  repository.fetchLatestMessage(conversationId: id))
+                    return (id, conv.flatMap { ChatRepository.inboxPreviewPlaceholder(from: $0) })
                 }
             }
             for await (id, message) in group {
@@ -211,15 +247,6 @@ final class ConversationsListViewModel: ObservableObject {
     }
 
     /// When `lastMessageSenderId` is the other party, inbox preview text comes from the chat doc only (no `messages` query). When it is you, we load the latest message for receipt fields (ticks).
-    private static func shouldFetchLatestMessageRow(conversation: ChatConversationRecord, currentUid: String) -> Bool {
-        let clean = currentUid.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let sender = conversation.lastMessageSenderId?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !sender.isEmpty else {
-            return true
-        }
-        return sender == clean
-    }
-
     func previewMessage(for conversation: ChatConversationRecord) -> ChatMessageRecord? {
         let id = conversation.id?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !id.isEmpty else { return nil }

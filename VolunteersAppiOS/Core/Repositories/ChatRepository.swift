@@ -605,6 +605,28 @@ final class ChatRepository {
         }
     }
 
+    /// Fires (after the initial snapshot) whenever one of the user's most recent chats changes:
+    /// a new message bumps `updatedAt`, and call summary fields change documents already in range.
+    func observeConversationChanges(
+        uid: String,
+        limit: Int = 50,
+        onChange: @escaping () -> Void
+    ) -> ListenerRegistration {
+        var isInitialSnapshot = true
+        return db.collection(FirestoreCollection.chats.rawValue)
+            .whereField("participants", arrayContains: uid.trimmingCharacters(in: .whitespacesAndNewlines))
+            .order(by: "updatedAt", descending: true)
+            .limit(to: limit)
+            .addSnapshotListener { snapshot, _ in
+                guard let snapshot, !snapshot.metadata.hasPendingWrites else { return }
+                if isInitialSnapshot {
+                    isInitialSnapshot = false
+                    return
+                }
+                onChange()
+            }
+    }
+
     private func touchConversationActivity(conversationId: String) async {
         let cleanConversationId = conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanConversationId.isEmpty else { return }
@@ -835,6 +857,14 @@ final class ChatRepository {
         }
     }
 
+    /// A just-sent message has no server timestamp until the write is acknowledged (indefinitely
+    /// offline); sorting it as `.distantPast` would pin it to the top of the thread.
+    private static func threadSortDate(_ message: ChatMessageRecord) -> Date {
+        if let timestamp = message.timestamp { return timestamp.dateValue() }
+        if let sentAtMs = message.clientSentAtMs { return Date(timeIntervalSince1970: Double(sentAtMs) / 1000) }
+        return .distantFuture
+    }
+
     func observeMessages(
         conversationId: String,
         limit: Int = 150,
@@ -857,11 +887,7 @@ final class ChatRepository {
                 }
                 let messages = snapshot.documents
                     .compactMap(self.parseMessage)
-                    .sorted {
-                        let left = $0.timestamp?.dateValue() ?? .distantPast
-                        let right = $1.timestamp?.dateValue() ?? .distantPast
-                        return left < right
-                    }
+                    .sorted { Self.threadSortDate($0) < Self.threadSortDate($1) }
                 onChange(messages)
             }
     }
@@ -1640,6 +1666,18 @@ final class ChatRepository {
             "messageType": NSNull(),
             "updatedAt": FieldValue.serverTimestamp(),
         ])
+
+        // Otherwise every inbox and push preview keeps showing the deleted text.
+        let chatRef = db.collection(FirestoreCollection.chats.rawValue).document(cleanConversationId)
+        if let chatData = (try? await chatRef.getDocument())?.data(),
+           (chatData["lastMessageId"] as? String) == cleanMessageId,
+           (chatData["lastMessageSenderId"] as? String) == cleanUid {
+            try? await chatRef.updateData([
+                "lastMessage": "Message deleted",
+                "lastMessageText": "Message deleted",
+                "lastMessageType": "TEXT",
+            ])
+        }
 
         if let storagePath = storagePath?.trimmingCharacters(in: .whitespacesAndNewlines),
            !storagePath.isEmpty {
@@ -2704,6 +2742,10 @@ final class ChatRepository {
         let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
         if let cached = userSummaryCache[cleanUid] {
             return cached
+        }
+        // The profile name is what recipients see (and the push title); the auth email is a last resort.
+        if let snap = try? await loadUserInboxSnapshot(uid: cleanUid), snap.name != "Unknown user" {
+            return (snap.name, snap.photoUrl)
         }
         if let fastSelfSummary = authBackedCurrentUserSummary(uid: cleanUid) {
             userSummaryCache[cleanUid] = fastSelfSummary

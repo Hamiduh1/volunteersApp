@@ -67,9 +67,9 @@ final class CallKitIncomingCallCoordinator: NSObject, CXProviderDelegate {
         }
 
         lock.lock()
-        if uuidByCallId[cleanCallId] != nil {
+        if let existingUUID = uuidByCallId[cleanCallId] {
             lock.unlock()
-            DispatchQueue.main.async { completion(true) }
+            reconfirmReportedCall(existingUUID) { completion(true) }
             return
         }
 
@@ -109,6 +109,7 @@ final class CallKitIncomingCallCoordinator: NSObject, CXProviderDelegate {
                 DispatchQueue.main.async { completion(false) }
             } else {
                 Self.markRingingOnThisDevice(callId: cleanCallId)
+                self.endRingIfCallAlreadyFinished(callId: cleanCallId)
                 DispatchQueue.main.async {
                     ActiveCallCoordinator.shared.markCallKitRinging(callId: cleanCallId)
                     completion(true)
@@ -120,6 +121,28 @@ final class CallKitIncomingCallCoordinator: NSObject, CXProviderDelegate {
     /// PushKit requires every VoIP push to report a call, so a device that can't take calls reports
     /// one and ends it immediately instead of ringing.
     func reportIncomingAsBusy(callerName: String, completion: @escaping () -> Void) {
+        reportIncomingAndEnd(callerName: callerName, reason: .unanswered, completion: completion)
+    }
+
+    /// Satisfies PushKit for a VoIP push that must not ring (duplicate, cancelled, stale, or for
+    /// another account/phone). A call that is already on screen is re-confirmed, never replaced.
+    func acknowledgeVoipPushWithoutRinging(callId: String, callerName: String, completion: @escaping () -> Void) {
+        let clean = callId.trimmingCharacters(in: .whitespacesAndNewlines)
+        lock.lock()
+        let existingUUID = clean.isEmpty ? nil : uuidByCallId[clean]
+        lock.unlock()
+        if let existingUUID {
+            reconfirmReportedCall(existingUUID, completion: completion)
+        } else {
+            reportIncomingAndEnd(callerName: callerName, reason: .remoteEnded, completion: completion)
+        }
+    }
+
+    private func reportIncomingAndEnd(
+        callerName: String,
+        reason: CXCallEndedReason,
+        completion: @escaping () -> Void
+    ) {
         let uuid = UUID()
         let update = CXCallUpdate()
         let displayName = callerName.isEmpty ? "Incoming call" : callerName
@@ -127,7 +150,19 @@ final class CallKitIncomingCallCoordinator: NSObject, CXProviderDelegate {
         update.localizedCallerName = displayName
         provider.reportNewIncomingCall(with: uuid, update: update) { [weak self] error in
             if error == nil {
-                self?.provider.reportCall(with: uuid, endedAt: nil, reason: .unanswered)
+                self?.provider.reportCall(with: uuid, endedAt: nil, reason: reason)
+            }
+            DispatchQueue.main.async { completion() }
+        }
+    }
+
+    /// Re-reporting a known UUID fails with `callUUIDAlreadyExists` and leaves the ringing UI
+    /// untouched, but it still counts as reporting the VoIP push to CallKit.
+    private func reconfirmReportedCall(_ uuid: UUID, completion: @escaping () -> Void) {
+        provider.reportNewIncomingCall(with: uuid, update: CXCallUpdate()) { [weak self] error in
+            if error == nil {
+                // CallKit had already discarded this UUID, so the report created a new blank call.
+                self?.provider.reportCall(with: uuid, endedAt: nil, reason: .remoteEnded)
             }
             DispatchQueue.main.async { completion() }
         }
@@ -183,6 +218,22 @@ final class CallKitIncomingCallCoordinator: NSObject, CXProviderDelegate {
                 print("Ringing receipt update skipped: \(error.localizedDescription)")
                 #endif
             }
+        }
+    }
+
+    /// APNs holds a VoIP push while the phone is offline, so it can arrive after the caller gave up.
+    private func endRingIfCallAlreadyFinished(callId: String) {
+        Task {
+            guard await Self.signedInUidAfterColdStart() != nil,
+                  let snapshot = try? await Firestore.firestore()
+                    .collection(FirestoreCollection.callSessions.rawValue)
+                    .document(callId)
+                    .getDocument(source: .server) else { return }
+            let status = ((snapshot.data()?["status"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            guard !snapshot.exists || ["ended", "declined", "missed"].contains(status) else { return }
+            reportCallEnded(sessionId: callId)
         }
     }
 

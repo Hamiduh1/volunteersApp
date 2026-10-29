@@ -728,6 +728,7 @@ final class ChatCallViewModel: NSObject, ObservableObject {
     @Published private(set) var hasResolvedMediaMode = false
     /// Loudspeaker vs earpiece (voice calls). Synced from Agora after join / toggled in-call.
     @Published private(set) var speakerRouteEnabled = false
+    private var userChosenSpeakerRoute: Bool?
     @Published private(set) var isGroupCall = false
     @Published private(set) var isOutgoingCall = false
     @Published private(set) var receiverAppearsOnline = true
@@ -823,6 +824,7 @@ final class ChatCallViewModel: NSObject, ObservableObject {
         joinedCall = call
         joinedUser = user
         didMarkEnded = false
+        userChosenSpeakerRoute = nil
         shouldDismiss = false
         isVideoMode = call.isVideo
         hasResolvedMediaMode = true
@@ -1030,6 +1032,7 @@ final class ChatCallViewModel: NSObject, ObservableObject {
 #if canImport(AgoraRtcKit)
         guard let engine, isJoined else { return }
         speakerRouteEnabled.toggle()
+        userChosenSpeakerRoute = speakerRouteEnabled
         engine.setEnableSpeakerphone(speakerRouteEnabled)
 #endif
     }
@@ -1280,6 +1283,10 @@ final class ChatCallViewModel: NSObject, ObservableObject {
     }
 
     private func applySessionMediaMode(_ isVideo: Bool, localCameraEnabled: Bool? = nil) {
+        // Runs on every session snapshot; only a real audio/video switch may override the user's route.
+        if !hasResolvedMediaMode || isVideoMode != isVideo {
+            userChosenSpeakerRoute = nil
+        }
         hasResolvedMediaMode = true
         isVideoMode = isVideo
         if let localCameraEnabled {
@@ -1292,7 +1299,6 @@ final class ChatCallViewModel: NSObject, ObservableObject {
         guard let engine else { return }
         engine.enableVideo()
         if isVideo {
-            engine.setEnableSpeakerphone(true)
             if cameraEnabled {
                 configureLocalVideo(engine: engine)
                 engine.muteLocalVideoStream(false)
@@ -1301,8 +1307,8 @@ final class ChatCallViewModel: NSObject, ObservableObject {
         } else {
             engine.muteLocalVideoStream(true)
             engine.stopPreview()
-            engine.setEnableSpeakerphone(false)
         }
+        engine.setEnableSpeakerphone(userChosenSpeakerRoute ?? isVideo)
         speakerRouteEnabled = engine.isSpeakerphoneEnabled()
 #endif
     }
@@ -1451,6 +1457,8 @@ extension ChatCallViewModel: AgoraRtcEngineDelegate {
             self.outgoingRingTimeoutTask = nil
             self.currentRemoteUid = uid
             self.configureRemoteVideo(engine: engine, uid: uid)
+            // The waiting tone's session forces the loudspeaker; restore the call's own route.
+            engine.setEnableSpeakerphone(self.userChosenSpeakerRoute ?? self.isVideoMode)
             self.speakerRouteEnabled = engine.isSpeakerphoneEnabled()
             self.statusText = "Connected"
         }

@@ -28,6 +28,7 @@ struct ConversationsListView: View {
             .toolbar { inboxToolbar }
             .task {
                 await refreshInbox()
+                viewModel.startLiveUpdates(user: user)
                 await session.ensureRealtimeSocialInboxReady()
             }
             .refreshable {

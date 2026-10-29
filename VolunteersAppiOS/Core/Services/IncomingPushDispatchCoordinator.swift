@@ -49,7 +49,7 @@ enum IncomingPushDispatchCoordinator {
     ) {
         let flat = flattenedStringFields(userInfo)
         guard isPayloadForCurrentDevice(flat) else {
-            completion?()
+            finishWithoutRinging(flat: flat, isVoipPush: isVoipPush, completion: completion)
             return
         }
         let type = (flat["type"] ?? "").lowercased()
@@ -58,12 +58,45 @@ enum IncomingPushDispatchCoordinator {
         case "incoming_call":
             handleIncomingCall(flat: flat, isVoipPush: isVoipPush, completion: completion)
         case "call_cancelled", "call_ended", "call_declined", "call_missed":
-            handleCallCancelled(flat: flat, completion: completion)
+            handleCallCancelled(flat: flat, isVoipPush: isVoipPush, completion: completion)
         case "chat_message":
             handleChatMessage(flat: flat)
-            completion?()
+            finishWithoutRinging(flat: flat, isVoipPush: isVoipPush, completion: completion)
         default:
+            finishWithoutRinging(flat: flat, isVoipPush: isVoipPush, completion: completion)
+        }
+    }
+
+    private static func payloadCallId(_ flat: [String: String]) -> String {
+        (flat["callId"] ?? flat["sessionId"] ?? flat["callSessionId"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// iOS terminates the app for any VoIP push that doesn't report a call to CallKit, and after
+    /// repeated violations stops delivering VoIP pushes to it at all, so incoming calls never ring.
+    private static func finishWithoutRinging(
+        flat: [String: String],
+        isVoipPush: Bool,
+        completion: (() -> Void)?
+    ) {
+        guard isVoipPush else {
             completion?()
+            return
+        }
+        let callerName = (flat["callerName"] ?? flat["fromName"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let acknowledge = {
+            CallKitIncomingCallCoordinator.shared.acknowledgeVoipPushWithoutRinging(
+                callId: payloadCallId(flat),
+                callerName: callerName
+            ) {
+                completion?()
+            }
+        }
+        if Thread.isMainThread {
+            acknowledge()
+        } else {
+            DispatchQueue.main.async(execute: acknowledge)
         }
     }
 
@@ -96,14 +129,16 @@ enum IncomingPushDispatchCoordinator {
         isVoipPush: Bool,
         completion: (() -> Void)?
     ) {
+        let skip = {
+            finishWithoutRinging(flat: flat, isVoipPush: isVoipPush, completion: completion)
+        }
         guard isPayloadForCurrentUser(flat, allowMissingReceiver: true) else {
-            completion?()
+            skip()
             return
         }
 
         let chatId = (flat["chatId"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let callId = (flat["callId"] ?? flat["sessionId"] ?? flat["callSessionId"] ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let callId = payloadCallId(flat)
         let callerId = (flat["callerId"] ?? flat["senderId"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let callerName = (flat["callerName"] ?? flat["fromName"] ?? "Incoming call")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -112,12 +147,12 @@ enum IncomingPushDispatchCoordinator {
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard !chatId.isEmpty, !callId.isEmpty else {
-            completion?()
+            skip()
             return
         }
 
         if let uid = currentUserId(), callerId == uid {
-            completion?()
+            skip()
             return
         }
 
@@ -136,16 +171,19 @@ enum IncomingPushDispatchCoordinator {
             return
         }
 
+        // The same call usually arrives several times: VoIP push, FCM data message and the
+        // Firestore listener. Only the first one rings.
         if shouldSkipDuplicateIncomingCall(callId) {
-            completion?()
+            skip()
             return
         }
 
         let reportOnMain = {
             // Do not replace a connected or minimized call with a second
             // incoming overlay. The caller will receive the normal timeout.
-            guard !ActiveCallCoordinator.shared.hasActiveCall else {
-                completion?()
+            guard !ActiveCallCoordinator.shared.hasActiveCall,
+                  !ActiveCallCoordinator.shared.hasEnded(callId: callId) else {
+                skip()
                 return
             }
             // Always prefer CallKit so lock-screen / background rings use the system
@@ -188,34 +226,42 @@ enum IncomingPushDispatchCoordinator {
 
     private static func handleCallCancelled(
         flat: [String: String],
+        isVoipPush: Bool,
         completion: (() -> Void)?
     ) {
+        let skip = {
+            finishWithoutRinging(flat: flat, isVoipPush: isVoipPush, completion: completion)
+        }
         guard isPayloadForCurrentUser(flat, allowMissingReceiver: true) else {
-            completion?()
+            skip()
             return
         }
 
-        let callId = (flat["callId"] ?? flat["sessionId"] ?? flat["callSessionId"] ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let callId = payloadCallId(flat)
         guard !callId.isEmpty else {
-            completion?()
+            skip()
             return
         }
+
+        // A late incoming push for this call must not ring after the caller gave up.
+        _ = shouldSkipDuplicateIncomingCall(callId)
 
         // An accepted session clears its ringing mirror. During a rollout an
         // older backend can still send a late cancellation for that cleanup;
         // never let it tear down the call the receiver has already answered.
         if ActiveCallCoordinator.shared.activeCall?.id
             .trimmingCharacters(in: .whitespacesAndNewlines) == callId {
-            completion?()
+            skip()
             return
         }
 
         let finish = {
             ChatSoundEffects.shared.stopCallRing()
-            CallKitIncomingCallCoordinator.shared.reportCallEnded(sessionId: callId)
-            clearHandledIncomingCall(callId)
-            completion?()
+            // Acknowledge first: ending the call drops its UUID, and a VoIP push must still report one.
+            finishWithoutRinging(flat: flat, isVoipPush: isVoipPush) {
+                CallKitIncomingCallCoordinator.shared.reportCallEnded(sessionId: callId)
+                completion?()
+            }
         }
 
         if Thread.isMainThread {
@@ -247,12 +293,6 @@ enum IncomingPushDispatchCoordinator {
         }
         handledIncomingCallIds.add(callId)
         return false
-    }
-
-    private static func clearHandledIncomingCall(_ callId: String) {
-        handledLock.lock()
-        handledIncomingCallIds.remove(callId)
-        handledLock.unlock()
     }
 }
 
