@@ -191,6 +191,9 @@ final class GlobalWalletRepository {
         let fullName = resolvedHostedWalletFullName(from: data)
         let email = data.string(keys: ["email"])
         let phoneNumber = data.string(keys: ["phoneVerifiedNumber", "phoneNumber"])
+        // The verified number now lives in server-only user_private; the public flags still prove it exists.
+        let hasServerVerifiedPhone = (data["phoneVerified"] as? Bool) == true
+            || data["mobileMoneyPhoneOtpVerifiedAt"] is Timestamp
         let countryIso2 = resolvedHostedWalletCountryIso2(from: data)
         let country = resolvedHostedWalletCountry(from: data)
             ?? countryIso2.flatMap { CountryDirectory.localizedCountryName(forRegionCode: $0) }
@@ -202,7 +205,7 @@ final class GlobalWalletRepository {
         if email?.trimmedNonEmpty == nil {
             missingFields.append("email")
         }
-        if phoneNumber?.trimmedNonEmpty == nil {
+        if phoneNumber?.trimmedNonEmpty == nil && !hasServerVerifiedPhone {
             missingFields.append("phone number")
         }
         if countryIso2?.trimmedNonEmpty == nil {
@@ -2595,6 +2598,14 @@ final class GlobalWalletRepository {
             )
         } catch {
             let nsError = error as NSError
+            // The server answers a still-processing card charge with UNAVAILABLE after locking the
+            // transfer for reconciliation. Its "do not retry, contact support" text must reach the
+            // customer instead of the generic unknown-outcome message used for network failures.
+            if nsError.domain == FunctionsErrorDomain,
+               let backendMessage = parseFunctionsBackendMessage(from: nsError),
+               backendMessage.localizedCaseInsensitiveContains("funding is still processing") {
+                throw WalletTransferError.transferFailed(reason: backendMessage)
+            }
             if provider == .afriexMobileMoney,
                nsError.domain == FunctionsErrorDomain,
                FunctionsErrorCode(rawValue: nsError.code) == .failedPrecondition {
