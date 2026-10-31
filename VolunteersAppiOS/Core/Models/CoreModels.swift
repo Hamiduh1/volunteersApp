@@ -329,6 +329,7 @@ struct HostedWalletProvisioningReadiness {
     let phoneNumber: String?
     let country: String?
     let countryIso2: String?
+    var hasServerVerifiedPhone: Bool = false
     let missingFields: [String]
 
     var isReady: Bool {
@@ -352,7 +353,7 @@ struct HostedWalletProvisioningReadiness {
             HostedWalletProfileFieldStatus(
                 id: "phone",
                 title: "Phone (+country code)",
-                isComplete: hasNonEmptyValue(phoneNumber),
+                isComplete: hasNonEmptyValue(phoneNumber) || hasServerVerifiedPhone,
                 hint: "Example: +1..., +256..., or 0044..."
             ),
             HostedWalletProfileFieldStatus(
@@ -809,6 +810,10 @@ extension WalletTransactionRecord {
             return "Funds returned"
         case "COMPLETED":
             return "Delivered"
+        case "FUNDING_RECONCILIATION_REQUIRED", "PAYOUT_RECONCILIATION_REQUIRED",
+             "COLLECTION_SUBMISSION_RECONCILIATION_REQUIRED", "PAYOUT_QUEUE_RECONCILIATION_REQUIRED",
+             "PAYOUT_SUBMISSION_RECONCILIATION_REQUIRED":
+            return "Needs support"
         default:
             guard !normalizedStatusCode.isEmpty else { return "Unknown" }
             return normalizedStatusCode

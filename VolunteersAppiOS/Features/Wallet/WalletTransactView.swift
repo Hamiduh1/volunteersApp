@@ -4033,6 +4033,7 @@ private struct TransferReviewStatusCard: View {
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)

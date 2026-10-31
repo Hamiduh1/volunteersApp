@@ -218,6 +218,7 @@ final class GlobalWalletRepository {
             phoneNumber: phoneNumber?.trimmedNonEmpty,
             country: country?.trimmedNonEmpty,
             countryIso2: countryIso2?.trimmedNonEmpty,
+            hasServerVerifiedPhone: hasServerVerifiedPhone,
             missingFields: missingFields
         )
     }
@@ -2598,13 +2599,20 @@ final class GlobalWalletRepository {
             )
         } catch {
             let nsError = error as NSError
-            // The server answers a still-processing card charge with UNAVAILABLE after locking the
-            // transfer for reconciliation. Its "do not retry, contact support" text must reach the
-            // customer instead of the generic unknown-outcome message used for network failures.
+            // A send locked for funding reconciliation can arrive as UNAVAILABLE. Its "do not retry,
+            // contact support" text must reach the customer instead of the generic unknown-outcome
+            // message used for network failures, together with the payment reference it asks for.
             if nsError.domain == FunctionsErrorDomain,
-               let backendMessage = parseFunctionsBackendMessage(from: nsError),
-               backendMessage.localizedCaseInsensitiveContains("funding is still processing") {
-                throw WalletTransferError.transferFailed(reason: backendMessage)
+               let backendMessage = parseFunctionsBackendMessage(from: nsError) {
+                let details = nsError.userInfo["details"] as? [String: Any]
+                let isReconciliationLock = details?.string(keys: ["reasonCode"]) == "FUNDING_RECONCILIATION_REQUIRED"
+                    || backendMessage.localizedCaseInsensitiveContains("contact support with your payment reference")
+                if isReconciliationLock {
+                    if let reference = details?.string(keys: ["payoutRequestId"])?.trimmedNonEmpty {
+                        throw WalletTransferError.transferFailed(reason: "\(backendMessage)\n\nPayment reference: \(reference)")
+                    }
+                    throw WalletTransferError.transferFailed(reason: backendMessage)
+                }
             }
             if provider == .afriexMobileMoney,
                nsError.domain == FunctionsErrorDomain,
