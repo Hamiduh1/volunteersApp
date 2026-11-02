@@ -11,15 +11,23 @@ struct MarketplaceSellerProfileView: View {
     @State private var profileSortOption: MarketplaceSortOption = .newest
     @State private var selectedListing: MarketplaceItemRecord?
 
+    private var isOwnShop: Bool {
+        !sellerId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && sellerId == user.uid
+    }
+
+    private var sellerSummary: MarketplaceSellerSummary? {
+        viewModel.sellerSummaries[sellerId]
+    }
+
+    /// The profile name wins over the copy stored on listings, which the seller's device wrote.
+    private var displayName: String {
+        let profileName = (sellerSummary?.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return profileName.isEmpty ? sellerName : profileName
+    }
+
     private var baseSellerListings: [MarketplaceItemRecord] {
-        let source = isOwnShop
-            ? viewModel.items
-            : viewModel.itemsVisibleTo(viewerId: user.uid)
-        return MarketplaceSellerProfileSupport.listings(
-            from: source,
-            sellerId: sellerId,
-            sellerName: sellerName
-        )
+        let source = isOwnShop ? viewModel.items : viewModel.itemsVisibleTo(viewerId: user.uid)
+        return MarketplaceSellerProfileSupport.listings(from: source, sellerId: sellerId, sellerName: sellerName)
     }
 
     private var sellerListings: [MarketplaceItemRecord] {
@@ -32,253 +40,136 @@ struct MarketplaceSellerProfileView: View {
         )
     }
 
-    private var mediaTiles: [MarketplaceProfileMediaTile] {
-        MarketplaceSellerProfileSupport.mediaTiles(for: sellerListings)
+    private var cleanQuery: String {
+        profileSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     }
-
-    private var isOwnShop: Bool {
-        !sellerId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && sellerId == user.uid
-    }
-
-    private let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 18) {
-                profileHeader
-                profileControls
-                mediaGridSection
-                listingsSection
+            VStack(alignment: .leading, spacing: 16) {
+                header
+                if baseSellerListings.count > 3 {
+                    searchRow
+                }
+                listingsGrid
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
             .padding(.bottom, 28)
         }
-        .background(profileBackground)
-        .navigationTitle(sellerName)
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .navigationTitle(isOwnShop ? "My listings" : displayName)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable {
             await viewModel.refresh(user: user)
+        }
+        .task {
+            await viewModel.loadSellerSummary(for: sellerId)
         }
         .navigationDestination(item: $selectedListing) { listing in
             MarketplaceListingDetailView(user: user, viewModel: viewModel, listing: listing, onOpenGallery: onOpenGallery)
         }
     }
 
-    private var profileBackground: some View {
-        LinearGradient(
-            colors: [
-                Color(.systemGroupedBackground),
-                Color(.secondarySystemGroupedBackground).opacity(0.45)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        .ignoresSafeArea()
+    private var header: some View {
+        HStack(spacing: 14) {
+            ChatAvatarView(name: displayName, urlString: sellerSummary?.photoUrl, size: 64)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(isOwnShop ? "\(displayName) (you)" : displayName)
+                    .font(.title3.weight(.bold))
+                    .lineLimit(1)
+                Text(headerSubtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 
-    @ViewBuilder
-    private var profileControls: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
+    private var headerSubtitle: String {
+        var parts: [String] = []
+        let count = baseSellerListings.count
+        if isOwnShop {
+            parts.append("\(count) of \(MarketplaceViewModel.maxActivePostsPerSeller) listings live")
+        } else {
+            parts.append(count == 1 ? "1 listing" : "\(count) listings")
+        }
+        if let since = sellerSummary?.memberSince {
+            parts.append("Member since \(since.formatted(.dateTime.month(.abbreviated).year()))")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var searchRow: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
-                TextField("Search in these posts…", text: $profileSearchQuery)
+                TextField(isOwnShop ? "Search your listings" : "Search this shop", text: $profileSearchQuery)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-            HStack(spacing: 8) {
-                Menu {
-                    ForEach(MarketplaceSortOption.allCases) { option in
-                        Button {
-                            profileSortOption = option
-                        } label: {
-                            Label(option.title, systemImage: option.iconName)
-                        }
-                    }
-                } label: {
-                    Label(profileSortOption.shortTitle, systemImage: profileSortOption.iconName)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.blue)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Capsule().fill(Color.blue.opacity(0.10)))
-                }
-
-                if !profileSearchQuery.isEmpty || profileSortOption != .newest {
+                    .submitLabel(.search)
+                if !cleanQuery.isEmpty {
                     Button {
                         profileSearchQuery = ""
-                        profileSortOption = .newest
                     } label: {
-                        Text("Reset")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.tertiary)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
                 }
-
-                Spacer(minLength: 0)
             }
-        }
-    }
+            .padding(.horizontal, 12)
+            .frame(height: 42)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-    @ViewBuilder
-    private var profileHeader: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [Color.blue.opacity(0.88), Color.cyan.opacity(0.78)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .frame(width: 84, height: 84)
-                Text(sellerName.marketplaceInitials)
-                    .font(.title.weight(.bold))
-                    .foregroundStyle(.white)
-            }
-
-            VStack(spacing: 6) {
-                Text(sellerName)
-                    .font(.title2.weight(.bold))
-                    .multilineTextAlignment(.center)
-                Text(isOwnShop ? "Your marketplace posts" : "Marketplace seller")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: 10) {
-                profileStatChip(value: "\(sellerListings.count)", label: "Posts", tint: .blue)
-                profileStatChip(value: "\(mediaTiles.count)", label: "Photos", tint: .cyan)
-                profileStatChip(value: categoriesCount, label: "Categories", tint: .indigo)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(18)
-        .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(.ultraThinMaterial)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(Color.white.opacity(0.16), lineWidth: 1)
-        )
-    }
-
-    private var categoriesCount: String {
-        let count = Set(
-            sellerListings.compactMap {
-                ($0.category ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            }.filter { !$0.isEmpty }
-        ).count
-        return "\(count)"
-    }
-
-    @ViewBuilder
-    private var mediaGridSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Post Gallery")
-                    .font(.headline.weight(.semibold))
-                Spacer(minLength: 0)
-                Text("\(mediaTiles.count)")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-
-            Text("Tap any tile for full-screen photos and videos.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            if mediaTiles.isEmpty {
-                Text(profileSearchQuery.isEmpty ? "No media posted yet." : "No listings match your search.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 120)
-            } else {
-                LazyVGrid(columns: gridColumns, spacing: 6) {
-                    ForEach(mediaTiles) { tile in
-                        Button {
-                            onOpenGallery(tile.listingMedia, tile.mediaIndex, sellerName)
-                        } label: {
-                            MarketplaceProfileGridTile(media: tile.media, price: tile.listing.price)
-                        }
-                        .buttonStyle(.plain)
+            Menu {
+                Picker("Sort", selection: $profileSortOption) {
+                    ForEach(MarketplaceSortOption.allCases) { option in
+                        Label(option.title, systemImage: option.iconName).tag(option)
                     }
                 }
+            } label: {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(profileSortOption == .newest ? Color.primary : ChatPalette.brand)
+                    .frame(width: 42, height: 42)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
+            .accessibilityLabel("Sort: \(profileSortOption.title)")
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(.ultraThinMaterial)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(Color.white.opacity(0.14), lineWidth: 1)
-        )
     }
 
     @ViewBuilder
-    private var listingsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("All Posts")
-                .font(.headline.weight(.semibold))
-
-            if sellerListings.isEmpty {
-                Text(profileSearchQuery.isEmpty ? "This seller has no active posts right now." : "No posts match your search.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+    private var listingsGrid: some View {
+        if sellerListings.isEmpty {
+            if cleanQuery.isEmpty {
+                ContentUnavailableView(
+                    isOwnShop ? "No live listings" : "Nothing for sale right now",
+                    systemImage: "storefront",
+                    description: Text(isOwnShop ? "Tap Sell on the Marketplace to list something." : "Check back later.")
+                )
+                .padding(.top, 24)
             } else {
-                LazyVStack(spacing: 10) {
-                    ForEach(sellerListings, id: \.marketplaceStableRowId) { listing in
-                        Button {
-                            selectedListing = listing
-                        } label: {
-                            MarketplaceCompactListingCard(
-                                item: listing,
-                                distanceText: viewModel.distanceText(for: listing),
-                                badge: nil
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+                ContentUnavailableView.search(text: cleanQuery)
+                    .padding(.top, 24)
+            }
+        } else {
+            MarketplaceMasonryGrid(items: sellerListings) { item, _ in
+                MarketplaceFeedCard(
+                    item: item,
+                    isSaved: viewModel.isSaved(item),
+                    distanceText: viewModel.distanceText(for: item),
+                    onOpen: { selectedListing = item },
+                    onToggleSave: { Task { await viewModel.toggleSave(item) } }
+                )
             }
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(.ultraThinMaterial)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(Color.white.opacity(0.14), lineWidth: 1)
-        )
-    }
-
-    @ViewBuilder
-    private func profileStatChip(value: String, label: String, tint: Color) -> some View {
-        VStack(spacing: 4) {
-            Text(value)
-                .font(.headline.weight(.bold))
-                .foregroundStyle(tint)
-            Text(label)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(tint.opacity(0.10))
-        )
     }
 }
 

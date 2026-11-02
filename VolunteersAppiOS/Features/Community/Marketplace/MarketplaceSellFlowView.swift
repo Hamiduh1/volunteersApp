@@ -11,8 +11,9 @@ private struct SellMediaItem: Identifiable {
     var showsCleaned = false
     var video: CommunityAttachmentDraft?
     var preview: UIImage?
+    var remote: GarageSaleMediaRecord?
 
-    var isVideo: Bool { video != nil }
+    var isVideo: Bool { video != nil || remote?.marketplaceNormalizedType == "video" }
 
     var imageData: Data? {
         showsCleaned ? (cleaned ?? original) : original
@@ -22,6 +23,7 @@ private struct SellMediaItem: Identifiable {
 struct MarketplaceSellFlowView: View {
     let user: AppSessionUser
     @ObservedObject var viewModel: MarketplaceViewModel
+    let editing: MarketplaceItemRecord?
     let onRequestLocation: () -> Void
     let onClose: () -> Void
 
@@ -55,8 +57,56 @@ struct MarketplaceSellFlowView: View {
 
     private enum Field { case title, price, description, location, phone }
 
+    init(
+        user: AppSessionUser,
+        viewModel: MarketplaceViewModel,
+        editing: MarketplaceItemRecord? = nil,
+        onRequestLocation: @escaping () -> Void,
+        onClose: @escaping () -> Void
+    ) {
+        self.user = user
+        self.viewModel = viewModel
+        self.editing = editing
+        self.onRequestLocation = onRequestLocation
+        self.onClose = onClose
+        guard let editing else { return }
+        _media = State(initialValue: editing.normalizedMarketplaceMedia.map { SellMediaItem(remote: $0) })
+        _title = State(initialValue: editing.title ?? "")
+        let existingCategory = (editing.category ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        _category = State(initialValue: existingCategory.isEmpty ? nil : existingCategory)
+        _condition = State(initialValue: editing.marketplaceCondition)
+        if let price = editing.price, price > 0 {
+            _price = State(initialValue: price == price.rounded() ? String(Int(price)) : String(format: "%.2f", price))
+        }
+        _description = State(initialValue: editing.description ?? "")
+        let existingLocation = (editing.locationName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        _locationName = State(initialValue: existingLocation == "Global" ? "" : existingLocation)
+        _showDistance = State(initialValue: Self.savedCoordinates(of: editing) != nil)
+        _phone = State(initialValue: editing.sellerPhone ?? "")
+    }
+
+    private var isEditing: Bool { editing != nil }
+
+    private var mediaLimit: Int {
+        max(sellFlowMediaLimit, editing?.normalizedMarketplaceMedia.count ?? 0)
+    }
+
+    private var isSaving: Bool {
+        if let id = editing?.id { return viewModel.updatingItemIds.contains(id) }
+        return viewModel.isPosting
+    }
+
     private var sellCategories: [String] {
-        viewModel.categories.filter { $0 != "All" }
+        var options = viewModel.categories.filter { $0 != "All" }
+        if let category, !options.contains(category) {
+            options.append(category)
+        }
+        return options
+    }
+
+    private static func savedCoordinates(of item: MarketplaceItemRecord) -> (Double, Double)? {
+        guard let lat = item.latitude, let lng = item.longitude, lat != 0 || lng != 0 else { return nil }
+        return (lat, lng)
     }
 
     private var priceValue: Double {
@@ -75,7 +125,10 @@ struct MarketplaceSellFlowView: View {
     }
 
     private var canPost: Bool {
-        missingRequirements.isEmpty && viewModel.canCreateMarketplacePost && !viewModel.isPosting && !isCleaningCover
+        missingRequirements.isEmpty
+            && (isEditing || viewModel.canCreateMarketplacePost)
+            && !isSaving
+            && !isCleaningCover
     }
 
     var body: some View {
@@ -91,7 +144,7 @@ struct MarketplaceSellFlowView: View {
             }
             .onAppear {
                 viewModel.clearListingFormError()
-                if viewModel.currentUserLocation == nil { onRequestLocation() }
+                if !isEditing, viewModel.currentUserLocation == nil { onRequestLocation() }
             }
     }
 
@@ -114,7 +167,7 @@ struct MarketplaceSellFlowView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
-        .navigationTitle("Sell an item")
+        .navigationTitle(isEditing ? "Edit listing" : "Sell an item")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -133,13 +186,13 @@ struct MarketplaceSellFlowView: View {
         .photosPicker(
             isPresented: $showPhotoPicker,
             selection: $photoItems,
-            maxSelectionCount: max(1, sellFlowMediaLimit - media.count),
+            maxSelectionCount: max(1, mediaLimit - media.count),
             matching: .images
         )
         .photosPicker(
             isPresented: $showVideoPicker,
             selection: $videoItems,
-            maxSelectionCount: max(1, sellFlowMediaLimit - media.count),
+            maxSelectionCount: max(1, mediaLimit - media.count),
             matching: .videos
         )
         .fullScreenCover(isPresented: $showCamera) {
@@ -157,7 +210,7 @@ struct MarketplaceSellFlowView: View {
 
     @ViewBuilder
     private var banners: some View {
-        if !viewModel.canCreateMarketplacePost {
+        if !isEditing, !viewModel.canCreateMarketplacePost {
             Label(viewModel.marketplacePostLimitMessage, systemImage: "exclamationmark.circle")
                 .font(.footnote)
                 .foregroundStyle(.orange)
@@ -187,7 +240,7 @@ struct MarketplaceSellFlowView: View {
 
     private var photosSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("Photos", trailing: media.isEmpty ? nil : "\(media.count)/\(sellFlowMediaLimit)")
+            sectionHeader("Photos", trailing: media.isEmpty ? nil : "\(media.count)/\(mediaLimit)")
 
             if media.isEmpty {
                 VStack(spacing: 14) {
@@ -229,14 +282,14 @@ struct MarketplaceSellFlowView: View {
                         ForEach(Array(media.enumerated()), id: \.element.id) { index, item in
                             mediaTile(item, isCover: index == 0)
                         }
-                        if media.count < sellFlowMediaLimit {
+                        if media.count < mediaLimit {
                             addMediaMenu
                         }
                     }
                     .padding(.vertical, 2)
                 }
 
-                if let cover = media.first, !cover.isVideo {
+                if let cover = media.first, !cover.isVideo, cover.original != nil {
                     cleanBackgroundRow(cover)
                 }
 
@@ -254,6 +307,8 @@ struct MarketplaceSellFlowView: View {
                     Image(uiImage: preview)
                         .resizable()
                         .scaledToFill()
+                } else if let remote = item.remote, !item.isVideo {
+                    MarketplaceCoverImage(media: remote)
                 } else {
                     ZStack {
                         Color(.tertiarySystemFill)
@@ -553,12 +608,14 @@ struct MarketplaceSellFlowView: View {
                 .focused($focusedField, equals: .location)
                 .fieldBackground()
 
-            if viewModel.currentUserLocation != nil {
+            if hasSavedCoordinates || viewModel.currentUserLocation != nil {
                 Toggle(isOn: $showDistance) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Show distance to buyers")
                             .font(.subheadline)
-                        Text("Uses your approximate location, rounded to about 1 km.")
+                        Text(hasSavedCoordinates
+                             ? "Keeps this listing's pickup area, rounded to about 1 km."
+                             : "Uses your approximate location, rounded to about 1 km.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -573,6 +630,10 @@ struct MarketplaceSellFlowView: View {
                 }
             }
         }
+    }
+
+    private var hasSavedCoordinates: Bool {
+        editing.flatMap(Self.savedCoordinates(of:)) != nil
     }
 
     private var moreOptionsSection: some View {
@@ -597,7 +658,7 @@ struct MarketplaceSellFlowView: View {
     private var postBar: some View {
         VStack(spacing: 6) {
             if !missingRequirements.isEmpty, !media.isEmpty {
-                Text("Add \(missingRequirements.formatted(.list(type: .and))) to post.")
+                Text("Add \(missingRequirements.formatted(.list(type: .and))) to \(isEditing ? "save" : "post").")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -605,13 +666,13 @@ struct MarketplaceSellFlowView: View {
                 Task { await submit() }
             } label: {
                 Group {
-                    if viewModel.isPosting {
+                    if isSaving {
                         HStack(spacing: 8) {
                             ProgressView().tint(.white)
-                            Text("Posting…")
+                            Text(isEditing ? "Saving…" : "Posting…")
                         }
                     } else {
-                        Text("Post listing")
+                        Text(isEditing ? "Save changes" : "Post listing")
                     }
                 }
                 .font(.headline)
@@ -666,14 +727,14 @@ struct MarketplaceSellFlowView: View {
     // MARK: - Actions
 
     private func appendImage(_ data: Data) {
-        guard media.count < sellFlowMediaLimit else { return }
+        guard media.count < mediaLimit else { return }
         let normalized = UIImage(data: data)?.jpegData(compressionQuality: 0.85) ?? data
         media.append(SellMediaItem(original: normalized, preview: UIImage(data: normalized)))
     }
 
     private func loadPhotos(_ items: [PhotosPickerItem]) async {
         guard !items.isEmpty else { return }
-        for item in items.prefix(max(0, sellFlowMediaLimit - media.count)) {
+        for item in items.prefix(max(0, mediaLimit - media.count)) {
             if let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty {
                 appendImage(data)
             }
@@ -683,7 +744,7 @@ struct MarketplaceSellFlowView: View {
 
     private func loadVideos(_ items: [PhotosPickerItem]) async {
         guard !items.isEmpty else { return }
-        for item in items.prefix(max(0, sellFlowMediaLimit - media.count)) {
+        for item in items.prefix(max(0, mediaLimit - media.count)) {
             guard let movie = try? await item.loadTransferable(type: PhotosPickerMovie.self) else {
                 viewModel.listingFormError = "Could not load this video. Try a shorter clip."
                 continue
@@ -781,16 +842,42 @@ struct MarketplaceSellFlowView: View {
         guard canPost, let category else { return }
         focusedField = nil
         let stamp = Int(Date().timeIntervalSince1970 * 1000)
-        let drafts: [CommunityAttachmentDraft] = media.enumerated().compactMap { index, item in
-            if let video = item.video { return video }
+        let entries: [MarketplaceMediaEditEntry] = media.enumerated().compactMap { index, item in
+            if let remote = item.remote { return .existing(remote) }
+            if let video = item.video { return .new(video) }
             guard let data = item.imageData else { return nil }
-            return makeMarketplaceImageAttachmentDraft(data: data, fileName: "marketplace_image_\(stamp)_\(index).jpg")
+            return .new(makeMarketplaceImageAttachmentDraft(data: data, fileName: "marketplace_image_\(stamp)_\(index).jpg"))
         }
         var latitude = 0.0
         var longitude = 0.0
-        if showDistance, let location = viewModel.currentUserLocation {
+        if showDistance, let location = editing.flatMap(Self.savedCoordinates(of:)) ?? viewModel.currentUserLocation {
             latitude = (location.0 * 100).rounded() / 100
             longitude = (location.1 * 100).rounded() / 100
+        }
+        if let editing {
+            let saved = await viewModel.update(
+                user: user,
+                itemId: editing.id ?? "",
+                title: title,
+                description: description,
+                category: category,
+                price: priceValue,
+                sellerPhone: phone,
+                locationName: locationName,
+                latitude: latitude,
+                longitude: longitude,
+                media: entries,
+                condition: condition
+            )
+            if saved {
+                cleanupTemporaryMediaDrafts(media.compactMap(\.video))
+                onClose()
+            }
+            return
+        }
+        let drafts: [CommunityAttachmentDraft] = entries.compactMap { entry in
+            if case .new(let draft) = entry { return draft }
+            return nil
         }
         let posted = await viewModel.post(
             user: user,

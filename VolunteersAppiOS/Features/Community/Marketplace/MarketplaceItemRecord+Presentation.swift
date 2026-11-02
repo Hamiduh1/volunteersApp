@@ -1,6 +1,12 @@
 import Foundation
 import FirebaseFirestore
 
+/// One photo or video in the order the seller arranged it; the first entry is the cover.
+enum MarketplaceMediaEditEntry {
+    case existing(GarageSaleMediaRecord)
+    case new(CommunityAttachmentDraft)
+}
+
 enum MarketplaceCondition: String, CaseIterable, Identifiable {
     case new = "NEW"
     case likeNew = "LIKE_NEW"
@@ -248,24 +254,6 @@ extension GarageSaleMediaRecord {
     }
 }
 
-struct MarketplaceProfileMediaTile: Identifiable {
-    let id: String
-    let listing: MarketplaceItemRecord
-    let media: GarageSaleMediaRecord
-    let mediaIndex: Int
-    let listingMedia: [GarageSaleMediaRecord]
-
-    init(listing: MarketplaceItemRecord, media: GarageSaleMediaRecord, mediaIndex: Int, listingMedia: [GarageSaleMediaRecord]) {
-        self.listing = listing
-        self.media = media
-        self.mediaIndex = mediaIndex
-        self.listingMedia = listingMedia
-        let listingId = listing.marketplaceStableRowId
-        let url = (media.url ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        self.id = "\(listingId)|\(mediaIndex)|\(url)"
-    }
-}
-
 enum MarketplaceSellerProfileSupport {
     static func listings(
         from items: [MarketplaceItemRecord],
@@ -294,20 +282,6 @@ enum MarketplaceSellerProfileSupport {
     ) -> [MarketplaceItemRecord] {
         let searched = MarketplaceListingSort.filter(listings, query: query)
         return MarketplaceListingSort.apply(sort, to: searched, userLocation: userLocation)
-    }
-
-    static func mediaTiles(for listings: [MarketplaceItemRecord]) -> [MarketplaceProfileMediaTile] {
-        listings.flatMap { listing in
-            let media = listing.normalizedMarketplaceMedia
-            return media.enumerated().map { index, record in
-                MarketplaceProfileMediaTile(
-                    listing: listing,
-                    media: record,
-                    mediaIndex: index,
-                    listingMedia: media
-                )
-            }
-        }
     }
 }
 

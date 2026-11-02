@@ -852,8 +852,7 @@ final class CommunityRepository {
         locationName: String,
         latitude: Double,
         longitude: Double,
-        retainedExistingMedia: [GarageSaleMediaRecord],
-        newMedia: [CommunityAttachmentDraft],
+        media: [MarketplaceMediaEditEntry],
         condition: MarketplaceCondition? = nil
     ) async throws {
         let cleanItemId = itemId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -923,29 +922,31 @@ final class CommunityRepository {
             }
         )
 
-        var mergedMedia: [[String: String]] = retainedExistingMedia.compactMap { record in
-            let url = (record.url ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !url.isEmpty, allowedUrls.contains(url) else { return nil }
-            let type = (record.type ?? "image").trimmingCharacters(in: .whitespacesAndNewlines)
-            let name = (record.name ?? "Attachment").trimmingCharacters(in: .whitespacesAndNewlines)
-            return [
-                "url": url,
-                "type": type.isEmpty ? "image" : type,
-                "name": name.isEmpty ? "Attachment" : name
-            ]
-        }
-
-        for item in newMedia {
-            let uploaded = try await uploadGenericAttachment(
-                ownerUid: user.uid,
-                attachment: item,
-                rootFolder: StorageFolder.marketplaceImages.rawValue
-            )
-            mergedMedia.append([
-                "url": uploaded,
-                "type": item.type.storageType,
-                "name": item.fileName
-            ])
+        var mergedMedia: [[String: String]] = []
+        for entry in media {
+            switch entry {
+            case .existing(let record):
+                let url = (record.url ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !url.isEmpty, allowedUrls.contains(url) else { continue }
+                let type = (record.type ?? "image").trimmingCharacters(in: .whitespacesAndNewlines)
+                let name = (record.name ?? "Attachment").trimmingCharacters(in: .whitespacesAndNewlines)
+                mergedMedia.append([
+                    "url": url,
+                    "type": type.isEmpty ? "image" : type,
+                    "name": name.isEmpty ? "Attachment" : name
+                ])
+            case .new(let draft):
+                let uploaded = try await uploadGenericAttachment(
+                    ownerUid: user.uid,
+                    attachment: draft,
+                    rootFolder: StorageFolder.marketplaceImages.rawValue
+                )
+                mergedMedia.append([
+                    "url": uploaded,
+                    "type": draft.type.storageType,
+                    "name": draft.fileName
+                ])
+            }
         }
 
         guard !mergedMedia.isEmpty else {

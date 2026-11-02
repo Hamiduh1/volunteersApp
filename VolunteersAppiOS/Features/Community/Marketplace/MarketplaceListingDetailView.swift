@@ -10,6 +10,7 @@ struct MarketplaceListingDetailView: View {
     @Environment(\.openURL) private var openURL
     @State private var photoIndex = 0
     @State private var showEditSheet = false
+    @StateObject private var locationRequester = MarketplaceLocationRequester()
     @State private var confirmDelete = false
     @State private var confirmBuy = false
 
@@ -98,10 +99,18 @@ struct MarketplaceListingDetailView: View {
         .onDisappear { viewModel.openListingPageCount = max(0, viewModel.openListingPageCount - 1) }
         .sheet(isPresented: $showEditSheet) {
             NavigationStack {
-                MarketplaceEditSheet(user: user, viewModel: viewModel, item: item) {
-                    showEditSheet = false
-                }
+                MarketplaceSellFlowView(
+                    user: user,
+                    viewModel: viewModel,
+                    editing: item,
+                    onRequestLocation: {
+                        locationRequester.requestLocation()
+                        Task { await viewModel.refreshUserLocation(user: user) }
+                    },
+                    onClose: { showEditSheet = false }
+                )
             }
+            .interactiveDismissDisabled()
         }
         .confirmationDialog("Delete this listing?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete listing", role: .destructive) {

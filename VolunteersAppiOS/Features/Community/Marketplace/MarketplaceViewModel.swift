@@ -397,8 +397,7 @@ final class MarketplaceViewModel: ObservableObject {
         locationName: String,
         latitude: Double,
         longitude: Double,
-        retainedExistingMedia: [GarageSaleMediaRecord],
-        newMedia: [CommunityAttachmentDraft],
+        media: [MarketplaceMediaEditEntry],
         condition: MarketplaceCondition? = nil
     ) async -> Bool {
         let cleanItemId = itemId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -425,8 +424,7 @@ final class MarketplaceViewModel: ObservableObject {
                 locationName: locationName,
                 latitude: latitude,
                 longitude: longitude,
-                retainedExistingMedia: retainedExistingMedia,
-                newMedia: newMedia,
+                media: media,
                 condition: condition
             )
             statusMessage = "Listing updated."
