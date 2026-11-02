@@ -119,9 +119,6 @@ final class UserDirectoryViewModel: ObservableObject {
             allUsers = try await visibleUsersTask
             sentInvitationUserIds = try await sentInvitesTask
             blockedUsers = sortedBlockedUsers(loadedBlockedUsers)
-            statusMessage = blockedUsers.isEmpty
-                ? "Loaded \(allUsers.count) users."
-                : "Loaded \(allUsers.count) users. \(blockedUsers.count) blocked hidden."
             scheduleSearch()
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
