@@ -1,30 +1,47 @@
 import Foundation
 import FirebaseFirestore
 
-enum MarketplaceFeedLayout: String, CaseIterable, Identifiable {
-    case posts
-    case discover
+enum MarketplaceCondition: String, CaseIterable, Identifiable {
+    case new = "NEW"
+    case likeNew = "LIKE_NEW"
+    case good = "GOOD"
+    case fair = "FAIR"
 
     var id: String { rawValue }
 
-    init(storedRawValue: String) {
-        let normalized = storedRawValue == "shops" ? Self.posts.rawValue : storedRawValue
-        self = MarketplaceFeedLayout(rawValue: normalized) ?? .posts
+    init?(storedValue: String?) {
+        let normalized = (storedValue ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+            .replacingOccurrences(of: " ", with: "_")
+        guard let match = MarketplaceCondition(rawValue: normalized) else { return nil }
+        self = match
     }
 
     var title: String {
         switch self {
-        case .posts: return "Posts"
-        case .discover: return "Discover"
+        case .new: return "New"
+        case .likeNew: return "Like New"
+        case .good: return "Good"
+        case .fair: return "Fair"
         }
     }
 
-    var iconName: String {
+    var detail: String {
         switch self {
-        case .posts: return "square.and.pencil"
-        case .discover: return "square.grid.3x3.fill"
+        case .new: return "Unused, in original packaging"
+        case .likeNew: return "Used once or twice, no wear"
+        case .good: return "Light wear, works perfectly"
+        case .fair: return "Visible wear, still works"
         }
     }
+}
+
+struct MarketplaceSellerSummary: Equatable {
+    let uid: String
+    let name: String
+    let photoUrl: String?
+    let memberSince: Date?
 }
 
 enum MarketplaceShareSupport {
@@ -163,6 +180,15 @@ extension MarketplaceItemRecord {
     var marketplaceRelativePostedLabel: String? {
         guard let date = timestamp?.dateValue() else { return nil }
         return RelativeDateTimeFormatter().localizedString(for: date, relativeTo: Date())
+    }
+
+    var marketplaceCondition: MarketplaceCondition? {
+        MarketplaceCondition(storedValue: condition)
+    }
+
+    var marketplaceCoverMedia: GarageSaleMediaRecord? {
+        let media = normalizedMarketplaceMedia
+        return media.first { $0.marketplaceNormalizedType == "image" } ?? media.first
     }
 }
 

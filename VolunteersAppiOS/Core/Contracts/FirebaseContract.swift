@@ -40,6 +40,7 @@ enum FirestoreCollection: String, CaseIterable {
 }
 
 enum FirestoreSubcollection: String {
+    case marketplaceSaves = "marketplace_saves"
     case transactions
     case paymentMethods = "payment_methods"
     case beneficiaries

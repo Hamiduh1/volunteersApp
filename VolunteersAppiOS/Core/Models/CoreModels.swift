@@ -2354,6 +2354,7 @@ struct MarketplaceItemRecord: Codable, Identifiable {
     var longitude: Double?
     var status: String?
     var timestamp: Timestamp?
+    var condition: String?
 
     init(
         id: String?,
@@ -2371,7 +2372,8 @@ struct MarketplaceItemRecord: Codable, Identifiable {
         latitude: Double?,
         longitude: Double?,
         status: String?,
-        timestamp: Timestamp?
+        timestamp: Timestamp?,
+        condition: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -2389,6 +2391,7 @@ struct MarketplaceItemRecord: Codable, Identifiable {
         self.longitude = longitude
         self.status = status
         self.timestamp = timestamp
+        self.condition = condition
     }
 
     /// Stable identity for Marketplace rows even when Firestore document ids are briefly unavailable.
@@ -2433,7 +2436,8 @@ struct MarketplaceItemRecord: Codable, Identifiable {
             latitude: Self.parseFirestoreNumeric(data["latitude"]),
             longitude: Self.parseFirestoreNumeric(data["longitude"]),
             status: data["status"] as? String,
-            timestamp: data["timestamp"] as? Timestamp
+            timestamp: data["timestamp"] as? Timestamp,
+            condition: data["condition"] as? String
         )
     }
 

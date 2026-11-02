@@ -750,7 +750,8 @@ final class CommunityRepository {
         locationName: String,
         latitude: Double,
         longitude: Double,
-        media: [CommunityAttachmentDraft]
+        media: [CommunityAttachmentDraft],
+        condition: MarketplaceCondition? = nil
     ) async throws {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -786,9 +787,8 @@ final class CommunityRepository {
         let userDoc = try await db.collection(FirestoreCollection.users.rawValue).document(user.uid).getDocument()
         let userData = userDoc.data() ?? [:]
         let sellerName = (userData["name"] as? String) ?? (userData["username"] as? String) ?? (user.email ?? "Seller")
-        let resolvedSellerPhone = sellerPhone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? ((userData["phoneNumber"] as? String) ?? "")
-            : sellerPhone.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Listings are readable by every signed-in member, so only publish a phone the seller typed in.
+        let resolvedSellerPhone = sellerPhone.trimmingCharacters(in: .whitespacesAndNewlines)
 
         var imageUrls: [String] = []
         var mediaPayload: [[String: String]] = []
@@ -814,27 +814,31 @@ final class CommunityRepository {
         }
         try assertMarketplaceMediaUrlsValid(allMediaUrls, sellerId: user.uid)
 
+        var payload: [String: Any] = [
+            "title": cleanTitle,
+            "description": cleanDescription,
+            "price": price,
+            "category": category,
+            "sellerName": sellerName,
+            "sellerId": user.uid,
+            "sellerPhone": resolvedSellerPhone,
+            "imageUrls": imageUrls,
+            "media": mediaPayload,
+            "locationName": locationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "Global"
+                : locationName.trimmingCharacters(in: .whitespacesAndNewlines),
+            "countryCode": "INT",
+            "latitude": latitude,
+            "longitude": longitude,
+            "status": "AVAILABLE",
+            "timestamp": FieldValue.serverTimestamp()
+        ]
+        if let condition {
+            payload["condition"] = condition.rawValue
+        }
         try await db.collection(FirestoreCollection.marketplaceItems.rawValue)
             .document()
-            .setData([
-                "title": cleanTitle,
-                "description": cleanDescription,
-                "price": price,
-                "category": category,
-                "sellerName": sellerName,
-                "sellerId": user.uid,
-                "sellerPhone": resolvedSellerPhone,
-                "imageUrls": imageUrls,
-                "media": mediaPayload,
-                "locationName": locationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? "Global"
-                    : locationName.trimmingCharacters(in: .whitespacesAndNewlines),
-                "countryCode": "INT",
-                "latitude": latitude,
-                "longitude": longitude,
-                "status": "AVAILABLE",
-                "timestamp": FieldValue.serverTimestamp()
-            ])
+            .setData(payload)
     }
 
     func updateMarketplaceItem(
@@ -849,7 +853,8 @@ final class CommunityRepository {
         latitude: Double,
         longitude: Double,
         retainedExistingMedia: [GarageSaleMediaRecord],
-        newMedia: [CommunityAttachmentDraft]
+        newMedia: [CommunityAttachmentDraft],
+        condition: MarketplaceCondition? = nil
     ) async throws {
         let cleanItemId = itemId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanItemId.isEmpty else {
@@ -964,7 +969,7 @@ final class CommunityRepository {
         }
         try assertMarketplaceMediaUrlsValid(allMediaUrls, sellerId: user.uid)
 
-        try await itemRef.updateData([
+        var patch: [String: Any] = [
             "title": title.trimmingCharacters(in: .whitespacesAndNewlines),
             "description": description.trimmingCharacters(in: .whitespacesAndNewlines),
             "category": category.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -976,7 +981,55 @@ final class CommunityRepository {
             "imageUrls": mergedImageUrls,
             "media": mergedMedia,
             "updatedAt": FieldValue.serverTimestamp()
-        ])
+        ]
+        // Only send condition when it changes, so edits keep working on rules that predate the field.
+        if let condition, (data["condition"] as? String) != condition.rawValue {
+            patch["condition"] = condition.rawValue
+        }
+        try await itemRef.updateData(patch)
+    }
+
+    func observeMarketplaceSaves(
+        uid: String,
+        onChange: @escaping (Result<Set<String>, Error>) -> Void
+    ) -> ListenerRegistration {
+        db.collection(FirestoreCollection.users.rawValue)
+            .document(uid)
+            .collection(FirestoreSubcollection.marketplaceSaves.rawValue)
+            .limit(to: 500)
+            .addSnapshotListener { snapshot, error in
+                if let error {
+                    onChange(.failure(error))
+                    return
+                }
+                onChange(.success(Set(snapshot?.documents.map(\.documentID) ?? [])))
+            }
+    }
+
+    func setMarketplaceSave(uid: String, itemId: String, saved: Bool) async throws {
+        let ref = db.collection(FirestoreCollection.users.rawValue)
+            .document(uid)
+            .collection(FirestoreSubcollection.marketplaceSaves.rawValue)
+            .document(itemId)
+        if saved {
+            try await ref.setData(["itemId": itemId, "savedAt": FieldValue.serverTimestamp()])
+        } else {
+            try await ref.delete()
+        }
+    }
+
+    func fetchMarketplaceSellerSummary(uid: String) async throws -> MarketplaceSellerSummary {
+        let data = try await db.collection(FirestoreCollection.users.rawValue).document(uid).getDocument().data() ?? [:]
+        let name = ((data["name"] as? String) ?? (data["username"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let photo = ((data["profilePictureUrl"] as? String) ?? (data["profileImageUrl"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return MarketplaceSellerSummary(
+            uid: uid,
+            name: name,
+            photoUrl: photo.isEmpty ? nil : photo,
+            memberSince: (data["createdAt"] as? Timestamp)?.dateValue()
+        )
     }
 
     func deleteMarketplaceItem(itemId: String) async throws {

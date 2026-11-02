@@ -30,6 +30,8 @@ final class MarketplaceViewModel: ObservableObject {
     @Published private(set) var items: [MarketplaceItemRecord] = []
     @Published private(set) var blockedUserIds: Set<String> = []
     @Published private(set) var sentInvitationUserIds: Set<String> = []
+    @Published private(set) var savedItemIds: Set<String> = []
+    @Published private(set) var sellerSummaries: [String: MarketplaceSellerSummary] = [:]
     @Published var selectedCategory: String = "All"
     @Published var searchQuery: String = ""
     @Published var sortOption: MarketplaceSortOption = .newest
@@ -43,6 +45,8 @@ final class MarketplaceViewModel: ObservableObject {
     @Published private(set) var marketplacePlatformFeeRate: Double = 0.02
     @Published var statusMessage: String?
     @Published var errorMessage: String?
+    /// Listing pages on screen; the feed leaves error alerts to them so two alerts don't compete.
+    @Published var openListingPageCount = 0
     /// Post / edit sheet validation or write failures (not the full-screen feed `errorMessage`).
     @Published var listingFormError: String?
 
@@ -51,12 +55,75 @@ final class MarketplaceViewModel: ObservableObject {
     private let paymentsRepository = PaymentsRepository()
     private var itemsListener: ListenerRegistration?
     private var sentInvitationsListener: ListenerRegistration?
+    private var savesListener: ListenerRegistration?
+    private var sellerSummaryRequests: Set<String> = []
     private var refreshInFlight = false
     private var lastRefreshAt: Date?
     private let minRefreshInterval: TimeInterval = 1.5
 
     var categories: [String] {
-        ["All", "Electronics", "Furniture", "Clothing", "Books", "Home Goods", "Other"]
+        ["All", "Electronics", "Furniture", "Home Goods", "Clothing", "Books", "Other"]
+    }
+
+    var savedItems: [MarketplaceItemRecord] {
+        itemsVisibleTo(viewerId: currentUserId).filter { savedItemIds.contains($0.id ?? "") }
+    }
+
+    func isSaved(_ item: MarketplaceItemRecord) -> Bool {
+        savedItemIds.contains(item.id ?? "")
+    }
+
+    /// Asking prices of other live listings in the same category and condition. Shown only with enough
+    /// comparable listings that the range means something.
+    func similarPriceRange(category: String, condition: MarketplaceCondition?) -> ClosedRange<Double>? {
+        let prices = itemsVisibleTo(viewerId: currentUserId)
+            .filter { ($0.sellerId ?? "") != currentUserId }
+            .filter { ($0.category ?? "").caseInsensitiveCompare(category) == .orderedSame }
+            .filter { condition == nil || $0.marketplaceCondition == condition }
+            .compactMap(\.price)
+            .filter { $0 > 0 }
+            .sorted()
+        guard prices.count >= 3 else { return nil }
+        let low = prices[prices.count / 4]
+        let high = prices[(prices.count * 3) / 4]
+        return low...max(low, high)
+    }
+
+    func toggleSave(_ item: MarketplaceItemRecord) async {
+        let itemId = (item.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !itemId.isEmpty, !currentUserId.isEmpty else { return }
+        let willSave = !savedItemIds.contains(itemId)
+        if willSave {
+            savedItemIds.insert(itemId)
+        } else {
+            savedItemIds.remove(itemId)
+        }
+        do {
+            try await repository.setMarketplaceSave(uid: currentUserId, itemId: itemId, saved: willSave)
+        } catch {
+            if willSave {
+                savedItemIds.remove(itemId)
+            } else {
+                savedItemIds.insert(itemId)
+            }
+            errorMessage = isPermissionDenied(error)
+                ? "Saving items isn't available yet. Try again after the next update."
+                : AppErrorMapper.message(from: error)
+        }
+    }
+
+    func loadSellerSummary(for sellerId: String) async {
+        let cleanId = sellerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty, sellerSummaries[cleanId] == nil, !sellerSummaryRequests.contains(cleanId) else { return }
+        sellerSummaryRequests.insert(cleanId)
+        defer { sellerSummaryRequests.remove(cleanId) }
+        if let summary = try? await repository.fetchMarketplaceSellerSummary(uid: cleanId) {
+            sellerSummaries[cleanId] = summary
+        }
+    }
+
+    func liveListingCount(for sellerId: String) -> Int {
+        items.filter { ($0.sellerId ?? "") == sellerId }.count
     }
 
     var filteredItems: [MarketplaceItemRecord] {
@@ -151,12 +218,20 @@ final class MarketplaceViewModel: ObservableObject {
     deinit {
         itemsListener?.remove()
         sentInvitationsListener?.remove()
+        savesListener?.remove()
     }
 
     func startListening(user: AppSessionUser) {
         currentUserId = user.uid
         itemsListener?.remove()
         sentInvitationsListener?.remove()
+        savesListener?.remove()
+        savesListener = repository.observeMarketplaceSaves(uid: user.uid) { [weak self] result in
+            Task { @MainActor in
+                guard let self, case .success(let ids) = result else { return }
+                self.savedItemIds = ids
+            }
+        }
         isLoading = true
         errorMessage = nil
 
@@ -197,6 +272,8 @@ final class MarketplaceViewModel: ObservableObject {
         itemsListener = nil
         sentInvitationsListener?.remove()
         sentInvitationsListener = nil
+        savesListener?.remove()
+        savesListener = nil
     }
 
     func refreshUserLocation(user: AppSessionUser) async {
@@ -267,7 +344,8 @@ final class MarketplaceViewModel: ObservableObject {
         locationName: String,
         latitude: Double,
         longitude: Double,
-        media: [CommunityAttachmentDraft]
+        media: [CommunityAttachmentDraft],
+        condition: MarketplaceCondition? = nil
     ) async -> Bool {
         if let setupMessage = await commercePayoutSetupMessage(
             uid: user.uid,
@@ -297,9 +375,10 @@ final class MarketplaceViewModel: ObservableObject {
                 locationName: locationName,
                 latitude: latitude,
                 longitude: longitude,
-                media: media
+                media: media,
+                condition: condition
             )
-            statusMessage = "Post published successfully."
+            statusMessage = "Your listing is live."
             return true
         } catch {
             listingFormError = AppErrorMapper.message(from: error)
@@ -319,7 +398,8 @@ final class MarketplaceViewModel: ObservableObject {
         latitude: Double,
         longitude: Double,
         retainedExistingMedia: [GarageSaleMediaRecord],
-        newMedia: [CommunityAttachmentDraft]
+        newMedia: [CommunityAttachmentDraft],
+        condition: MarketplaceCondition? = nil
     ) async -> Bool {
         let cleanItemId = itemId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanItemId.isEmpty else {
@@ -346,7 +426,8 @@ final class MarketplaceViewModel: ObservableObject {
                 latitude: latitude,
                 longitude: longitude,
                 retainedExistingMedia: retainedExistingMedia,
-                newMedia: newMedia
+                newMedia: newMedia,
+                condition: condition
             )
             statusMessage = "Listing updated."
             return true

@@ -6,14 +6,10 @@ struct MarketplaceSellerProfileView: View {
     let sellerName: String
     @ObservedObject var viewModel: MarketplaceViewModel
     let onOpenGallery: (_ items: [GarageSaleMediaRecord], _ startIndex: Int, _ backTitle: String) -> Void
-    let onEditListing: (MarketplaceItemRecord) -> Void
 
     @State private var profileSearchQuery = ""
     @State private var profileSortOption: MarketplaceSortOption = .newest
     @State private var selectedListing: MarketplaceItemRecord?
-    @State private var pendingBuyItem: MarketplaceItemRecord?
-    @State private var pendingDeleteItem: MarketplaceItemRecord?
-    @Environment(\.openURL) private var openURL
 
     private var baseSellerListings: [MarketplaceItemRecord] {
         let source = isOwnShop
@@ -64,61 +60,8 @@ struct MarketplaceSellerProfileView: View {
         .refreshable {
             await viewModel.refresh(user: user)
         }
-        .sheet(item: $selectedListing) { listing in
-            NavigationStack {
-                MarketplaceSellerListingSheet(
-                    user: user,
-                    viewModel: viewModel,
-                    listing: listing,
-                    onOpenGallery: onOpenGallery,
-                    onEdit: {
-                        selectedListing = nil
-                        onEditListing(listing)
-                    },
-                    onDelete: { pendingDeleteItem = listing; selectedListing = nil },
-                    onBuy: { pendingBuyItem = listing; selectedListing = nil }
-                )
-            }
-        }
-        .confirmationDialog("Delete Item", isPresented: Binding(
-            get: { pendingDeleteItem != nil },
-            set: { if !$0 { pendingDeleteItem = nil } }
-        ), titleVisibility: .visible) {
-            Button("Delete", role: .destructive) {
-                guard let itemId = pendingDeleteItem?.id, !itemId.isEmpty else {
-                    pendingDeleteItem = nil
-                    return
-                }
-                Task {
-                    await viewModel.delete(itemId: itemId)
-                    pendingDeleteItem = nil
-                }
-            }
-            Button("Cancel", role: .cancel) { pendingDeleteItem = nil }
-        }
-        .alert("Confirm Purchase", isPresented: Binding(
-            get: { pendingBuyItem != nil },
-            set: { if !$0 { pendingBuyItem = nil } }
-        )) {
-            Button("Cancel", role: .cancel) { pendingBuyItem = nil }
-            Button(MarketplaceCheckoutFundingPreference.stripeCard.buttonTitle) {
-                guard let item = pendingBuyItem else { return }
-                Task {
-                    let ok = await viewModel.buy(
-                        user: user,
-                        item: item,
-                        fundingPreference: .stripeCard
-                    )
-                    if ok { pendingBuyItem = nil }
-                }
-            }
-            .disabled(
-                (pendingBuyItem?.id).map { viewModel.buyingItemIds.contains($0) } ?? false
-            )
-        } message: {
-            if let item = pendingBuyItem {
-                Text("You're about to buy \"\(item.title ?? "this item")\" for \(item.marketplaceFormattedPrice). Pay by card; funds go directly to the seller's Stripe-connected account, and card acceptance is confirmed securely at checkout.")
-            }
+        .navigationDestination(item: $selectedListing) { listing in
+            MarketplaceListingDetailView(user: user, viewModel: viewModel, listing: listing, onOpenGallery: onOpenGallery)
         }
     }
 
