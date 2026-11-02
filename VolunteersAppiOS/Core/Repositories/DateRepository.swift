@@ -280,9 +280,10 @@ final class DateRepository {
             }
             payload["jobTitle"] = extras.jobTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             payload["school"] = extras.school.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let birthDate = extras.birthDate {
-                payload["age"] = DatingProfileCatalog.age(from: birthDate)
-            }
+        }
+        // The server re-derives the public age from the account birthdate; match it so saves don't flip it.
+        if let birthDate = await fetchAccountBirthDate(uid: uid) ?? extras?.birthDate {
+            payload["age"] = DatingProfileCatalog.age(from: birthDate)
         }
         // Feeds sort by createdAt, so editing a profile must not move it back to the top.
         let existing = try? await profileRef.getDocument()
@@ -340,12 +341,18 @@ final class DateRepository {
             .document(datingPrivateContactDocId)
     }
 
+    private func fetchAccountBirthDate(uid: String) async -> Date? {
+        let userDoc = try? await db.collection(FirestoreCollection.users.rawValue).document(uid).getDocument()
+        return (userDoc?.get("birthDate") as? Timestamp)?.dateValue()
+    }
+
     private func fetchDatingPrivateDetails(uid: String) async throws -> (phone: String, birthDate: Date?) {
         let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanUid.isEmpty else { return ("", nil) }
         try assertSessionUid(cleanUid)
         let snapshot = try await datingPrivateContactRef(uid: cleanUid).getDocument()
-        let birthDate = (snapshot.get("birthDate") as? Timestamp)?.dateValue()
+        let accountBirthDate = await fetchAccountBirthDate(uid: cleanUid)
+        let birthDate = accountBirthDate ?? (snapshot.get("birthDate") as? Timestamp)?.dateValue()
         let privatePhone = (snapshot.get("phone") as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !privatePhone.isEmpty {
@@ -836,7 +843,9 @@ final class DateRepository {
         )
     }
 
-    func fetchDatingAccessFlags(uid: String) async throws -> (canAccessDating: Bool, isBlindDateEnabled: Bool) {
+    func fetchDatingAccessFlags(
+        uid: String
+    ) async throws -> (canAccessDating: Bool, isBlindDateEnabled: Bool, accountBirthDate: Date?) {
         try assertSessionUid(uid)
 
         let userDoc = try await db.collection(FirestoreCollection.users.rawValue)
@@ -855,7 +864,8 @@ final class DateRepository {
 
         return (
             canAccessDating: hasBirthDate && canAccessDatingFlag && !isMinor && !requiresParentalConsent,
-            isBlindDateEnabled: isBlindDateEnabled
+            isBlindDateEnabled: isBlindDateEnabled,
+            accountBirthDate: (userData["birthDate"] as? Timestamp)?.dateValue()
         )
     }
 

@@ -233,7 +233,12 @@ struct DatingProfileEditorView: View {
 
     @ViewBuilder
     private var birthdayField: some View {
-        if let birthDate = viewModel.profileBirthDate {
+        if let accountBirthDate = viewModel.accountBirthDate {
+            LabeledContent("Birthday", value: accountBirthDate.formatted(date: .abbreviated, time: .omitted))
+            Text("Only your age (\(DatingProfileCatalog.age(from: accountBirthDate))) is shown on your profile. It comes from your account birthday.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else if let birthDate = viewModel.profileBirthDate {
             DatePicker(
                 "Birthday",
                 selection: Binding(

@@ -65,6 +65,8 @@ final class DateHubViewModel {
     var profileSaveUploadProgress: (completed: Int, total: Int)?
     var pendingDatingPhotoCount = 0
     var profileBirthDate: Date?
+    /// Signup birthdate. When present it drives the public age and the editor shows it read-only.
+    var accountBirthDate: Date?
     var profileRelationshipGoal: DatingRelationshipGoal?
     var profileInterests: [String] = []
     var profilePrompts: [DatingPrompt] = []
@@ -974,6 +976,10 @@ final class DateHubViewModel {
             let accessFlags = try await repository.fetchDatingAccessFlags(uid: user.uid)
             canAccessDating = accessFlags.canAccessDating
             isBlindDateEnabled = accessFlags.isBlindDateEnabled
+            accountBirthDate = accessFlags.accountBirthDate
+            if let accountBirthDate = accessFlags.accountBirthDate {
+                profileBirthDate = accountBirthDate
+            }
             if !canAccessDating {
                 hasVerifiedAge = false
                 clearAgeVerificationStorage()
@@ -1152,7 +1158,7 @@ final class DateHubViewModel {
             profileBio = ""
             profilePhone = ""
             existingDatingImageUrls = []
-            profileBirthDate = nil
+            profileBirthDate = accountBirthDate
             profileRelationshipGoal = nil
             profileInterests = []
             profilePrompts = []
@@ -1475,7 +1481,7 @@ final class DateHubViewModel {
         existingDatingImageUrls = profile.imageUrls
         profileGender = DatingGender(rawValue: profile.gender.uppercased()) ?? .other
         profileLookingFor = DatingLookingFor(rawValue: profile.lookingFor.uppercased()) ?? .everyone
-        profileBirthDate = profile.privateBirthDate
+        profileBirthDate = accountBirthDate ?? profile.privateBirthDate
         profileRelationshipGoal = profile.goal
         profileInterests = profile.interests
         profilePrompts = profile.prompts
