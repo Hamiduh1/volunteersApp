@@ -257,6 +257,7 @@ struct DateHubView: View {
                 DatingMatchView(
                     match: match,
                     myProfile: viewModel.myDatingProfile,
+                    hasActiveBlindPass: viewModel.hasActiveBlindPass,
                     onSendMessage: {
                         datingMatchChatToOpen = match
                         presentedDatingMatch = nil
@@ -302,6 +303,13 @@ struct DateHubView: View {
             }
             if chatId == nil {
                 chatId = await viewModel.resolveDatingMatchChatId(for: profile.uid)
+            }
+            if chatId == nil, viewModel.hasActiveBlindPass {
+                await viewModel.refreshPartnerBlindStatuses()
+                let stage = viewModel.blindPairStage(for: profile.uid)
+                if stage == .readyToStart || stage == .partnerInvitedYou {
+                    chatId = await viewModel.startBlindDateChat(with: profile.uid)
+                }
             }
             if let chatId {
                 datingChatRoute = DatingChatRoute(id: chatId)

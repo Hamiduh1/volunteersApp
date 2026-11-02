@@ -2,6 +2,7 @@ import Foundation
 import FirebaseAuth
 import FirebaseAppCheck
 import FirebaseFirestore
+import FirebaseFunctions
 import FirebaseStorage
 
 struct BlindDateOverviewRecord {
@@ -341,9 +342,23 @@ final class DateRepository {
             .document(datingPrivateContactDocId)
     }
 
-    private func fetchAccountBirthDate(uid: String) async -> Date? {
-        let userDoc = try? await db.collection(FirestoreCollection.users.rawValue).document(uid).getDocument()
-        return (userDoc?.get("birthDate") as? Timestamp)?.dateValue()
+    /// The account birthday lives in the server-only user_private doc; the root copy only
+    /// exists until the server moves it after sign-up.
+    private func fetchAccountBirthDate(uid: String, rootData: [String: Any]? = nil) async -> Date? {
+        var root = rootData
+        if root == nil {
+            root = try? await db.collection(FirestoreCollection.users.rawValue).document(uid).getDocument().data()
+        }
+        if let rootBirthDate = (root?["birthDate"] as? Timestamp)?.dateValue() {
+            return rootBirthDate
+        }
+        guard let response = try? await FunctionsService.shared.callMap(
+            function: .getCurrentUserPrivateFlags,
+            requiresAppCheck: true
+        ), let birthDateMs = numberValue(from: response["birthDateMs"]) else {
+            return nil
+        }
+        return Date(timeIntervalSince1970: birthDateMs / 1000)
     }
 
     private func fetchDatingPrivateDetails(uid: String) async throws -> (phone: String, birthDate: Date?) {
@@ -835,6 +850,31 @@ final class DateRepository {
         return chatId
     }
 
+    /// Opens the Blind Date chat with a Dating Loop match once both hold an active pass.
+    /// Returns nil when the backend predates the callable, so callers can fall back to an invite.
+    func startBlindDateMatchChat(partnerId: String) async throws -> String? {
+        let response: [String: Any]
+        do {
+            response = try await FunctionsService.shared.callMap(
+                function: .startBlindDateMatchChat,
+                data: ["partnerId": partnerId],
+                requiresAppCheck: true
+            )
+        } catch let error as NSError where error.domain == FunctionsErrorDomain
+            && error.code == FunctionsErrorCode.notFound.rawValue {
+            return nil
+        }
+        guard let chatId = (response["chatId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !chatId.isEmpty else {
+            throw NSError(
+                domain: "DateRepository",
+                code: 5001,
+                userInfo: [NSLocalizedDescriptionKey: "Cloud function did not return a valid chat ID."]
+            )
+        }
+        return chatId
+    }
+
     func declineBlindDateInvitation(senderId: String) async throws {
         _ = try await FunctionsService.shared.call(
             function: .declineBlindDateInvitation,
@@ -855,17 +895,21 @@ final class DateRepository {
         let canAccessDatingFlag = (userData["canAccessDating"] as? Bool) ?? true
         let isMinor = (userData["isMinor"] as? Bool) ?? false
         let requiresParentalConsent = (userData["requiresParentalConsent"] as? Bool) ?? false
-        let hasBirthDate = userData["birthDate"] != nil
+        let hasBirthDate = userData["birthDate"] != nil || (userData["birthDateOnFile"] as? Bool) == true
 
         let configDoc = try await db.collection(FirestoreCollection.appConfig.rawValue)
             .document("system_config")
             .getDocument()
         let isBlindDateEnabled = (configDoc.get("enableBlindDate") as? Bool) ?? true
+        var accountBirthDate: Date?
+        if hasBirthDate {
+            accountBirthDate = await fetchAccountBirthDate(uid: uid, rootData: userData)
+        }
 
         return (
             canAccessDating: hasBirthDate && canAccessDatingFlag && !isMinor && !requiresParentalConsent,
             isBlindDateEnabled: isBlindDateEnabled,
-            accountBirthDate: (userData["birthDate"] as? Timestamp)?.dateValue()
+            accountBirthDate: accountBirthDate
         )
     }
 

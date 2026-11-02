@@ -86,6 +86,7 @@ enum CallableFunction: String, CaseIterable {
     case bootstrapOwnerSelf
     case joinBlindDate
     case acceptBlindDateInvitation
+    case startBlindDateMatchChat
     case declineBlindDateInvitation
     case rejoinBlindDate
     case getPlatformFeeMobileMoneyOptions

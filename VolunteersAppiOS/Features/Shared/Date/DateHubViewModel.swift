@@ -1289,6 +1289,21 @@ final class DateHubViewModel {
                 errorMessage = AppErrorMapper.message(from: error)
             }
         case .readyToStart:
+            if datingInviteState(for: uid).isAccepted {
+                do {
+                    if let chatId = try await repository.startBlindDateMatchChat(partnerId: uid) {
+                        matchedChatId = chatId
+                        blindChatIdsByPartner[uid] = chatId
+                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                        await reloadBlindDateState()
+                        return chatId
+                    }
+                } catch {
+                    errorMessage = AppErrorMapper.message(from: error)
+                    await reloadBlindDateState()
+                    return nil
+                }
+            }
             await sendBlindInvitation(to: uid)
             if blindInviteState(for: uid) == .pending {
                 let name = datingProfiles.first(where: { $0.uid == uid })?.displayName ?? "your match"

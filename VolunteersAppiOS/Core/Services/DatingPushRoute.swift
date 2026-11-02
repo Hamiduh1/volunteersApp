@@ -9,9 +9,10 @@ extension Notification.Name {
 enum DatingPushRoute {
     static func deepLinkURL(forType rawType: String) -> URL? {
         switch rawType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "dating_like", "dating_super_like", "dating_match", "dating_comment":
+        case "dating_like", "dating_super_like", "dating_comment":
             return URL(string: "volunteersapp://dating-loop")
-        case "blind_date_invite", "blind_date_match":
+        // A match chats on Blind Date, so its notifications open there.
+        case "dating_match", "blind_date_invite", "blind_date_match", "blind_date_partner_joined":
             return URL(string: "volunteersapp://blind-date")
         default:
             return nil

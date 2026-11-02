@@ -394,15 +394,17 @@ struct BlindDateHomeView: View {
         case .partnerInvitedYou:
             return "\(name) is waiting to chat with you"
         case .readyToStart:
-            return "You both have a pass. Say hi!"
+            return "You both have a pass. Start chatting now"
         case .invitedPartner:
             return "Chat request sent. Waiting for \(name)"
         case .waitingForPartnerPass:
-            return "Waiting for \(name) to get a pass"
+            return "We'll let you know when \(name) joins Blind Date"
         case .myPaymentProcessing:
             return "Your payment is processing"
         case .needsMyPass:
-            return "Get a pass to chat with \(name)"
+            return viewModel.blindStatus == .matched
+                ? "Get a new pass to start chatting with \(name)"
+                : "Join Blind Date to start chatting with \(name)"
         }
     }
 
@@ -446,7 +448,11 @@ struct BlindDateHomeView: View {
             }
         case .readyToStart:
             pillButton("Start chat", filled: true, isBusy: isBusy) {
-                Task { _ = await viewModel.startBlindDateChat(with: uid) }
+                Task {
+                    if let chatId = await viewModel.startBlindDateChat(with: uid) {
+                        onOpenChat(chatId)
+                    }
+                }
             }
         case .needsMyPass:
             pillButton(viewModel.blindDatePricedTitle("Unlock chat"), filled: true) {

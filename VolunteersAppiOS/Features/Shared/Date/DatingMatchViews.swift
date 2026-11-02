@@ -7,6 +7,7 @@ struct DatingChatRoute: Identifiable, Hashable {
 struct DatingMatchView: View {
     let match: DatingMatchCelebration
     let myProfile: DatingProfileRecord?
+    var hasActiveBlindPass = false
     let onSendMessage: () -> Void
     let onKeepSwiping: () -> Void
 
@@ -37,9 +38,7 @@ struct DatingMatchView: View {
                         .italic()
                         .foregroundStyle(.white)
                         .shadow(color: .black.opacity(0.2), radius: 6, y: 3)
-                    Text(match.chatId == nil
-                         ? "You and \(match.profile.displayName) liked each other. Continue on Blind Date to chat."
-                         : "You and \(match.profile.displayName) liked each other.")
+                    Text(subtitle)
                         .font(.headline)
                         .foregroundStyle(.white.opacity(0.92))
                         .multilineTextAlignment(.center)
@@ -73,7 +72,7 @@ struct DatingMatchView: View {
                 VStack(spacing: 12) {
                     Button(action: onSendMessage) {
                         Label(
-                            match.chatId == nil ? "Chat on Blind Date" : "Send a message",
+                            primaryTitle,
                             systemImage: match.chatId == nil ? "sparkles" : "bubble.left.and.bubble.right.fill"
                         )
                             .font(.headline)
@@ -107,6 +106,21 @@ struct DatingMatchView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
+    }
+
+    private var subtitle: String {
+        let name = match.profile.displayName
+        if match.chatId != nil {
+            return "You and \(name) liked each other."
+        }
+        return hasActiveBlindPass
+            ? "You and \(name) liked each other. Start chatting on Blind Date now."
+            : "You and \(name) liked each other. Join Blind Date to start chatting."
+    }
+
+    private var primaryTitle: String {
+        if match.chatId != nil { return "Send a message" }
+        return hasActiveBlindPass ? "Start chatting" : "Join Blind Date to chat"
     }
 
     private func avatar(urlString: String?, initials: String) -> some View {
@@ -299,7 +313,9 @@ struct DatingLikesYouSheet: View {
                     .padding(32)
                 } else {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("Like someone back and it's an instant match. Reply to comments on Blind Date.")
+                        Text(viewModel.hasActiveBlindPass
+                             ? "Like someone back to accept, then start chatting on Blind Date right away."
+                             : "Like someone back to accept, then join Blind Date to start chatting.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         LazyVGrid(columns: columns, spacing: 12) {

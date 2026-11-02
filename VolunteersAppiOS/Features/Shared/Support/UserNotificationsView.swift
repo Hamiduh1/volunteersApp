@@ -190,6 +190,8 @@ struct UserNotificationsView: View {
             return "text.bubble.fill"
         case "blind_date_invite":
             return "envelope.badge.fill"
+        case "blind_date_partner_joined":
+            return "sparkles"
         default:
             return "bell.fill"
         }
