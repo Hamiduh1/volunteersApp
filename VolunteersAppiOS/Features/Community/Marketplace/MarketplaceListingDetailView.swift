@@ -1,3 +1,5 @@
+import FirebaseCore
+import SafariServices
 import SwiftUI
 
 struct MarketplaceListingDetailView: View {
@@ -7,12 +9,14 @@ struct MarketplaceListingDetailView: View {
     let onOpenGallery: (_ items: [GarageSaleMediaRecord], _ startIndex: Int, _ backTitle: String) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
     @State private var photoIndex = 0
     @State private var showEditSheet = false
     @StateObject private var locationRequester = MarketplaceLocationRequester()
     @State private var confirmDelete = false
     @State private var confirmBuy = false
+    @State private var checkoutLink: MarketplaceCheckoutLink?
+    @State private var purchaseOutcome: MarketplacePurchaseOutcome?
+    @State private var isConfirmingPayment = false
 
     /// Prefer the live copy so price or photo edits show up while the page is open.
     private var item: MarketplaceItemRecord {
@@ -31,6 +35,10 @@ struct MarketplaceListingDetailView: View {
 
     private var isOwner: Bool {
         !sellerId.isEmpty && sellerId == user.uid
+    }
+
+    private var boughtByMe: Bool {
+        purchaseOutcome == .purchased || (item.isSold && item.buyerId == user.uid)
     }
 
     private var media: [GarageSaleMediaRecord] {
@@ -52,11 +60,7 @@ struct MarketplaceListingDetailView: View {
                 photoPager
 
                 VStack(alignment: .leading, spacing: 18) {
-                    if !isAvailable {
-                        Label("This item is no longer available.", systemImage: "exclamationmark.circle")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.orange)
-                    }
+                    statusBanner
                     headline
                     badges
                     descriptionSection
@@ -124,14 +128,117 @@ struct MarketplaceListingDetailView: View {
         } message: {
             Text("Buyers won't see it anymore. This can't be undone.")
         }
-        .alert("Confirm Purchase", isPresented: $confirmBuy) {
+        .alert("Buy for \(item.marketplaceFormattedPrice)?", isPresented: $confirmBuy) {
             Button("Cancel", role: .cancel) {}
-            Button(MarketplaceCheckoutFundingPreference.stripeCard.buttonTitle) {
-                Task { await viewModel.buy(user: user, item: item, fundingPreference: .stripeCard) }
+            Button("Continue to payment") {
+                Task {
+                    if let url = await viewModel.startCheckout(user: user, item: item) {
+                        purchaseOutcome = nil
+                        checkoutLink = MarketplaceCheckoutLink(url: url)
+                    }
+                }
             }
         } message: {
             Text(purchaseMessage)
         }
+        .sheet(item: $checkoutLink, onDismiss: { Task { await confirmPayment() } }) { link in
+            MarketplaceCheckoutSafariView(url: link.url)
+                .ignoresSafeArea()
+        }
+    }
+
+    private func confirmPayment() async {
+        guard let id = item.id, !id.isEmpty else { return }
+        isConfirmingPayment = true
+        defer { isConfirmingPayment = false }
+        let outcome = await viewModel.confirmPurchase(user: user, itemId: id)
+        switch outcome {
+        case .purchased:
+            purchaseOutcome = .purchased
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        case .soldToSomeoneElse, .removed:
+            purchaseOutcome = outcome
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        case .waiting:
+            viewModel.statusMessage = "No payment confirmed yet. If you paid, it can take a minute to show up here."
+        }
+    }
+
+    // MARK: - Status
+
+    @ViewBuilder
+    private var statusBanner: some View {
+        if isConfirmingPayment {
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("Confirming your payment with Stripe…")
+                    .font(.subheadline.weight(.medium))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        } else if boughtByMe {
+            banner(
+                title: "You bought this",
+                detail: "Message the seller to arrange pickup. Check the item when you meet.",
+                icon: "checkmark.seal.fill",
+                tint: .green
+            )
+        } else if purchaseOutcome == .soldToSomeoneElse {
+            banner(
+                title: "Someone else bought this first",
+                detail: "If you were charged, your payment is refunded to your card automatically.",
+                icon: "arrow.uturn.backward.circle.fill",
+                tint: .orange
+            )
+        } else if purchaseOutcome == .removed {
+            banner(
+                title: "The seller removed this listing",
+                detail: "If you were charged, your payment is refunded to your card automatically.",
+                icon: "arrow.uturn.backward.circle.fill",
+                tint: .orange
+            )
+        } else if item.isSold {
+            banner(
+                title: isOwner ? "Sold" : "This item has sold",
+                detail: soldDetail,
+                icon: "tag.fill",
+                tint: .secondary
+            )
+        } else if !isAvailable {
+            banner(
+                title: "This item is no longer available",
+                detail: nil,
+                icon: "exclamationmark.circle.fill",
+                tint: .orange
+            )
+        }
+    }
+
+    private var soldDetail: String? {
+        guard let soldAt = item.soldAt?.dateValue() else { return nil }
+        return "Sold \(soldAt.formatted(date: .abbreviated, time: .omitted))."
+    }
+
+    private func banner(title: String, detail: String?, icon: String, tint: Color) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon)
+                .font(.title3)
+                .foregroundStyle(tint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                if let detail {
+                    Text(detail)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - Photos
@@ -330,7 +437,7 @@ struct MarketplaceListingDetailView: View {
                         .frame(width: 50, height: 50)
                         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
-                .disabled(viewModel.deletingItemIds.contains(item.id ?? ""))
+                .disabled(viewModel.deletingItemIds.contains(item.id ?? "") || !isAvailable)
                 .accessibilityLabel("Delete listing")
 
                 Button {
@@ -343,6 +450,21 @@ struct MarketplaceListingDetailView: View {
                         .background(ChatPalette.brand, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .disabled(!isAvailable)
+            } else if boughtByMe {
+                let requestSent = viewModel.isInvitationSent(to: sellerId)
+                Button {
+                    Task { await viewModel.sendChatInvitation(user: user, item: item) }
+                } label: {
+                    Label(
+                        requestSent ? "Chat request sent" : "Message the seller",
+                        systemImage: requestSent ? "checkmark" : "bubble.left.and.bubble.right.fill"
+                    )
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .foregroundStyle(.white)
+                    .background(requestSent ? Color.gray.opacity(0.5) : ChatPalette.brand, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .disabled(requestSent)
             } else {
                 let requestSent = viewModel.isInvitationSent(to: sellerId)
                 Button {
@@ -372,7 +494,7 @@ struct MarketplaceListingDetailView: View {
                     .foregroundStyle(.white)
                     .background(ChatPalette.brand, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
-                .disabled(isBuying || !isAvailable)
+                .disabled(isBuying || isConfirmingPayment || !isAvailable)
             }
         }
         .buttonStyle(.plain)
@@ -384,14 +506,25 @@ struct MarketplaceListingDetailView: View {
     }
 
     private var purchaseMessage: String {
-        let price = item.price ?? 0
-        let feeRate = viewModel.marketplacePlatformFeeRate
-        let fee = price * feeRate
-        return """
-        You're about to buy "\(item.title ?? "this item")" for \(MarketplaceCurrency.format(price)).
-        Platform fee (\(String(format: "%.2g", feeRate * 100))%): \(MarketplaceCurrency.format(fee)), paid by the seller.
-
-        Pay by card. Funds go directly to the seller's Stripe-connected account. The live listing price at checkout is what you pay.
-        """
+        "You'll pay securely with Stripe and the seller is paid directly. "
+            + "If someone else buys it first, you're refunded automatically. Then arrange pickup in chat."
     }
+}
+
+private struct MarketplaceCheckoutLink: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct MarketplaceCheckoutSafariView: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        let controller = SFSafariViewController(url: url)
+        controller.dismissButtonStyle = .close
+        controller.preferredControlTintColor = UIColor(ChatPalette.brand)
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context) {}
 }

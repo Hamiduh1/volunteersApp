@@ -2,29 +2,6 @@ import Foundation
 import Combine
 import FirebaseFirestore
 
-enum MarketplaceCheckoutFundingPreference: String {
-    case stripeCard = "STRIPE_CARD"
-    case afriexMobileMoney = "AFRIEX_MOBILE_MONEY"
-
-    var buttonTitle: String {
-        switch self {
-        case .stripeCard:
-            return "Pay by card"
-        case .afriexMobileMoney:
-            return "Pay by mobile money"
-        }
-    }
-
-    var submittedMessage: String {
-        switch self {
-        case .stripeCard:
-            return "Card checkout submitted. Stripe is processing your saved card."
-        case .afriexMobileMoney:
-            return "Mobile money collection started. Approve the prompt on your phone to complete this purchase."
-        }
-    }
-}
-
 @MainActor
 final class MarketplaceViewModel: ObservableObject {
     @Published private(set) var items: [MarketplaceItemRecord] = []
@@ -40,6 +17,9 @@ final class MarketplaceViewModel: ObservableObject {
     @Published private(set) var isLoading = false
     @Published private(set) var isPosting = false
     @Published private(set) var buyingItemIds: Set<String> = []
+    /// Nil until loaded; reset after a purchase so the next visit refetches.
+    @Published private(set) var sales: [MarketplaceItemRecord]?
+    @Published private(set) var purchases: [MarketplaceItemRecord]?
     @Published private(set) var deletingItemIds: Set<String> = []
     @Published private(set) var updatingItemIds: Set<String> = []
     @Published private(set) var marketplacePlatformFeeRate: Double = 0.02
@@ -454,41 +434,67 @@ final class MarketplaceViewModel: ObservableObject {
     }
 
     @discardableResult
-    func buy(
-        user: AppSessionUser,
-        item: MarketplaceItemRecord,
-        fundingPreference: MarketplaceCheckoutFundingPreference
-    ) async -> Bool {
-        guard fundingPreference == .stripeCard else {
-            errorMessage = "Mobile money checkout is not available for seller payments. Use a card so the seller is paid through Stripe Connect."
-            return false
-        }
+    /// Returns the Stripe Checkout link to open, or nil when checkout couldn't start or was already paid.
+    func startCheckout(user: AppSessionUser, item: MarketplaceItemRecord) async -> URL? {
         let itemId = item.id ?? ""
-        guard !itemId.isEmpty else { return false }
-        guard !buyingItemIds.contains(itemId) else { return false }
-
+        guard !itemId.isEmpty, !buyingItemIds.contains(itemId) else { return nil }
         let sellerId = (item.sellerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard sellerId != user.uid else {
+            errorMessage = "You can't buy your own listing."
+            return nil
+        }
         if !sellerId.isEmpty, blockedUserIds.contains(sellerId) {
-            errorMessage = "Unblock this seller before purchasing."
-            return false
+            errorMessage = "Unblock this seller before buying."
+            return nil
         }
 
         buyingItemIds.insert(itemId)
         defer { buyingItemIds.remove(itemId) }
-
         errorMessage = nil
         statusMessage = nil
         do {
-            try await repository.submitMarketplacePurchaseRequest(
-                buyerUid: user.uid,
-                item: item,
-                fundingPreference: fundingPreference.rawValue
-            )
-            statusMessage = fundingPreference.submittedMessage
-            return true
+            let start = try await repository.startMarketplaceCheckout(itemId: itemId)
+            if start.alreadyPaid {
+                statusMessage = "You've already paid for this item."
+                return nil
+            }
+            return start.checkoutURL
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
-            return false
+            return nil
+        }
+    }
+
+    /// Stripe confirms through a webhook, so give it a few seconds after the buyer leaves checkout.
+    func confirmPurchase(user: AppSessionUser, itemId: String) async -> MarketplacePurchaseOutcome {
+        for attempt in 0..<5 {
+            if attempt > 0 {
+                try? await Task.sleep(for: .seconds(2))
+            }
+            if let outcome = try? await repository.fetchMarketplacePurchaseOutcome(itemId: itemId, buyerUid: user.uid),
+               outcome != .waiting {
+                if outcome == .purchased {
+                    purchases = nil
+                }
+                return outcome
+            }
+        }
+        return .waiting
+    }
+
+    func loadSales(user: AppSessionUser) async {
+        do {
+            sales = try await repository.fetchMarketplaceSales(sellerUid: user.uid)
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    func loadPurchases(user: AppSessionUser) async {
+        do {
+            purchases = try await repository.fetchMarketplacePurchases(buyerUid: user.uid)
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
         }
     }
 

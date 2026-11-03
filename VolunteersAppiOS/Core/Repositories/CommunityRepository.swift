@@ -654,6 +654,7 @@ final class CommunityRepository {
 
     func fetchMarketplaceItems(limit: Int = 120) async throws -> [MarketplaceItemRecord] {
         let snapshot = try await db.collection(FirestoreCollection.marketplaceItems.rawValue)
+            .whereField("status", in: MarketplaceItemRecord.openStatuses)
             .order(by: "timestamp", descending: true)
             .limit(to: limit)
             .getDocuments()
@@ -667,6 +668,7 @@ final class CommunityRepository {
         onChange: @escaping (Result<[MarketplaceItemRecord], Error>) -> Void
     ) -> ListenerRegistration {
         db.collection(FirestoreCollection.marketplaceItems.rawValue)
+            .whereField("status", in: MarketplaceItemRecord.openStatuses)
             .order(by: "timestamp", descending: true)
             .limit(to: limit)
             .addSnapshotListener { snapshot, error in
@@ -1152,190 +1154,64 @@ final class CommunityRepository {
         return recipientIds
     }
 
-    func submitMarketplacePurchaseRequest(
-        buyerUid: String,
-        item: MarketplaceItemRecord,
-        fundingPreference: String
-    ) async throws {
-        let cleanBuyer = buyerUid.trimmingCharacters(in: .whitespacesAndNewlines)
-        let itemId = (item.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let sellerId = (item.sellerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanFundingPreference = fundingPreference
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .uppercased()
-        guard !cleanBuyer.isEmpty else {
-            throw NSError(
-                domain: "CommunityRepository",
-                code: 9033,
-                userInfo: [NSLocalizedDescriptionKey: "Please log in."]
-            )
-        }
-        guard !itemId.isEmpty, !sellerId.isEmpty else {
+    /// Starts Stripe Checkout on the server; price and seller are re-read there, never taken from the client.
+    func startMarketplaceCheckout(itemId: String) async throws -> MarketplaceCheckoutStart {
+        let cleanItemId = itemId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanItemId.isEmpty else {
             throw NSError(
                 domain: "CommunityRepository",
                 code: 9034,
-                userInfo: [NSLocalizedDescriptionKey: "Seller info missing."]
+                userInfo: [NSLocalizedDescriptionKey: "This listing is missing an ID."]
             )
         }
-        guard cleanBuyer != sellerId else {
+        let response = try await FunctionsService.shared.callMap(
+            function: .requestMarketplacePurchase,
+            data: ["itemId": cleanItemId],
+            requiresAppCheck: true
+        )
+        let checkoutURL = (response["checkoutUrl"] as? String)
+            .flatMap { URL(string: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        let alreadyPaid = (response["accessUnlocked"] as? NSNumber)?.boolValue ?? false
+        guard checkoutURL != nil || alreadyPaid else {
+            let message = (response["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             throw NSError(
                 domain: "CommunityRepository",
-                code: 9035,
-                userInfo: [NSLocalizedDescriptionKey: "You cannot buy your own item."]
+                code: 9078,
+                userInfo: [NSLocalizedDescriptionKey: (message?.isEmpty == false ? message : nil)
+                    ?? "Couldn't start checkout. Try again in a moment."]
             )
         }
-        guard ["STRIPE_CARD", "AFRIEX_MOBILE_MONEY"].contains(cleanFundingPreference) else {
-            throw NSError(
-                domain: "CommunityRepository",
-                code: 9077,
-                userInfo: [NSLocalizedDescriptionKey: "Select a supported checkout method."]
-            )
-        }
+        return MarketplaceCheckoutStart(checkoutURL: checkoutURL, alreadyPaid: alreadyPaid)
+    }
 
-        let blockedUserIds = try await safetyRepository.fetchBlockedUserIds(uid: cleanBuyer)
-        if blockedUserIds.contains(sellerId) {
-            throw NSError(
-                domain: "CommunityRepository",
-                code: 9072,
-                userInfo: [NSLocalizedDescriptionKey: "Unblock this seller before purchasing."]
-            )
-        }
-        let sellerBlockedIds = (try? await safetyRepository.fetchBlockedUserIds(uid: sellerId)) ?? Set<String>()
-        if sellerBlockedIds.contains(cleanBuyer) {
-            throw NSError(
-                domain: "CommunityRepository",
-                code: 9073,
-                userInfo: [NSLocalizedDescriptionKey: "This seller is not available for purchases."]
-            )
-        }
+    /// Reads the listing straight from the server, since the Stripe webhook marks it sold.
+    func fetchMarketplacePurchaseOutcome(itemId: String, buyerUid: String) async throws -> MarketplacePurchaseOutcome {
+        let snap = try await db.collection(FirestoreCollection.marketplaceItems.rawValue)
+            .document(itemId)
+            .getDocument(source: .server)
+        guard let data = snap.data(), (data["isDeleted"] as? Bool) != true else { return .removed }
+        let status = ((data["status"] as? String) ?? "AVAILABLE").uppercased()
+        guard status == "SOLD" else { return .waiting }
+        return (data["buyerId"] as? String) == buyerUid ? .purchased : .soldToSomeoneElse
+    }
 
-        let openPurchaseStatuses: Set<String> = ["pending", "processing", "in_progress", "awaiting_payment"]
-        let existingRequests = try await db.collection(FirestoreCollection.purchaseRequests.rawValue)
-            .whereField("itemId", isEqualTo: itemId)
-            .limit(to: 25)
+    func fetchMarketplaceSales(sellerUid: String) async throws -> [MarketplaceItemRecord] {
+        try await fetchSoldMarketplaceItems(field: "sellerId", uid: sellerUid)
+    }
+
+    func fetchMarketplacePurchases(buyerUid: String) async throws -> [MarketplaceItemRecord] {
+        try await fetchSoldMarketplaceItems(field: "buyerId", uid: buyerUid)
+    }
+
+    private func fetchSoldMarketplaceItems(field: String, uid: String) async throws -> [MarketplaceItemRecord] {
+        let snapshot = try await db.collection(FirestoreCollection.marketplaceItems.rawValue)
+            .whereField(field, isEqualTo: uid)
+            .whereField("status", isEqualTo: "SOLD")
+            .limit(to: 100)
             .getDocuments()
-
-        for doc in existingRequests.documents {
-            let payload = doc.data()
-            let priorBuyer = (payload["buyerId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let priorStatus = ((payload["status"] as? String) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            guard openPurchaseStatuses.contains(priorStatus) else { continue }
-            if priorBuyer == cleanBuyer {
-                throw NSError(
-                    domain: "CommunityRepository",
-                    code: 9048,
-                    userInfo: [NSLocalizedDescriptionKey: "You already have an open purchase request for this item."]
-                )
-            }
-            if ["processing", "awaiting_payment"].contains(priorStatus) {
-                throw NSError(
-                    domain: "CommunityRepository",
-                    code: 9076,
-                    userInfo: [NSLocalizedDescriptionKey: "Another buyer is already checking out this item."]
-                )
-            }
-        }
-
-        let itemRef = db.collection(FirestoreCollection.marketplaceItems.rawValue).document(itemId)
-        let purchaseRef = db.collection(FirestoreCollection.purchaseRequests.rawValue).document()
-
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            db.runTransaction({ transaction, errorPointer in
-                do {
-                    let itemSnap = try transaction.getDocument(itemRef)
-                    guard itemSnap.exists else {
-                        throw NSError(
-                            domain: "CommunityRepository",
-                            code: 9042,
-                            userInfo: [NSLocalizedDescriptionKey: "Listing not found."]
-                        )
-                    }
-
-                    let data = itemSnap.data() ?? [:]
-                    let isDeleted = (data["isDeleted"] as? Bool) ?? false
-                    if isDeleted {
-                        throw NSError(
-                            domain: "CommunityRepository",
-                            code: 9043,
-                            userInfo: [NSLocalizedDescriptionKey: "This listing was removed."]
-                        )
-                    }
-
-                    let liveSellerId = (data["sellerId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    if liveSellerId.isEmpty || liveSellerId == cleanBuyer {
-                        throw NSError(
-                            domain: "CommunityRepository",
-                            code: 9044,
-                            userInfo: [NSLocalizedDescriptionKey: "You cannot buy this item."]
-                        )
-                    }
-
-                    let status = (data["status"] as? String)?.uppercased() ?? "AVAILABLE"
-                    let reservedBy = (data["reservedBy"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    if status == "RESERVED", !reservedBy.isEmpty, reservedBy != cleanBuyer {
-                        throw NSError(
-                            domain: "CommunityRepository",
-                            code: 9045,
-                            userInfo: [NSLocalizedDescriptionKey: "This item is not available right now."]
-                        )
-                    }
-                    guard status == "AVAILABLE" || status == "ACTIVE" || status == "OPEN" else {
-                        throw NSError(
-                            domain: "CommunityRepository",
-                            code: 9045,
-                            userInfo: [NSLocalizedDescriptionKey: "This item is not available right now."]
-                        )
-                    }
-
-                    let livePrice = MarketplaceItemRecord.parseFirestoreNumeric(data["price"]) ?? 0
-                    guard livePrice > 0 else {
-                        throw NSError(
-                            domain: "CommunityRepository",
-                            code: 9049,
-                            userInfo: [NSLocalizedDescriptionKey: "This listing does not have a valid price."]
-                        )
-                    }
-                    guard livePrice <= 50_000 else {
-                        throw NSError(
-                            domain: "CommunityRepository",
-                            code: 9070,
-                            userInfo: [NSLocalizedDescriptionKey: "This listing price exceeds the maximum allowed ($50,000)."]
-                        )
-                    }
-
-                    let trimmedTitle = (data["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    let itemTitle = trimmedTitle.isEmpty ? "Listing" : trimmedTitle
-
-                    transaction.setData(
-                        [
-                            "buyerId": cleanBuyer,
-                            "sellerId": liveSellerId,
-                            "itemId": itemId,
-                            "itemTitle": itemTitle,
-                            "price": livePrice,
-                            "fundingPreference": cleanFundingPreference,
-                            "status": "pending",
-                            "createdAt": FieldValue.serverTimestamp()
-                        ],
-                        forDocument: purchaseRef,
-                        merge: true
-                    )
-
-                    return nil
-                } catch let err as NSError {
-                    errorPointer?.pointee = err
-                    return nil
-                }
-            }, completion: { _, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume(returning: ())
-                }
-            })
-        }
+        return snapshot.documents
+            .compactMap { MarketplaceItemRecord.make(id: $0.documentID, data: $0.data(), includeSold: true) }
+            .sorted { ($0.soldAt?.dateValue() ?? .distantPast) > ($1.soldAt?.dateValue() ?? .distantPast) }
     }
 
     func sendMarketplaceChatInvitation(

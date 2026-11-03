@@ -2355,6 +2355,8 @@ struct MarketplaceItemRecord: Codable, Identifiable {
     var status: String?
     var timestamp: Timestamp?
     var condition: String?
+    var buyerId: String?
+    var soldAt: Timestamp?
 
     init(
         id: String?,
@@ -2373,7 +2375,9 @@ struct MarketplaceItemRecord: Codable, Identifiable {
         longitude: Double?,
         status: String?,
         timestamp: Timestamp?,
-        condition: String? = nil
+        condition: String? = nil,
+        buyerId: String? = nil,
+        soldAt: Timestamp? = nil
     ) {
         self.id = id
         self.title = title
@@ -2392,7 +2396,14 @@ struct MarketplaceItemRecord: Codable, Identifiable {
         self.status = status
         self.timestamp = timestamp
         self.condition = condition
+        self.buyerId = buyerId
+        self.soldAt = soldAt
     }
+
+    var isSold: Bool { (status ?? "").uppercased() == "SOLD" }
+
+    /// Must match the `status` + `timestamp` composite index on `marketplace_items`.
+    static let openStatuses = ["AVAILABLE", "ACTIVE", "OPEN"]
 
     /// Stable identity for Marketplace rows even when Firestore document ids are briefly unavailable.
     var marketplaceStableRowId: String {
@@ -2406,11 +2417,16 @@ struct MarketplaceItemRecord: Codable, Identifiable {
 
     /// Client-side visibility filter aligned with Android marketplace listener.
     static func makeFromFirestoreDocument(_ doc: QueryDocumentSnapshot) -> MarketplaceItemRecord? {
-        let data = doc.data()
+        make(id: doc.documentID, data: doc.data())
+    }
+
+    /// `includeSold` keeps sold listings for purchase and sales history; deleted listings are always dropped.
+    static func make(id: String, data: [String: Any], includeSold: Bool = false) -> MarketplaceItemRecord? {
         let isDeleted = (data["isDeleted"] as? Bool) ?? false
         guard !isDeleted else { return nil }
         let status = (data["status"] as? String)?.uppercased() ?? "AVAILABLE"
-        guard status == "AVAILABLE" || status == "ACTIVE" || status == "OPEN" else { return nil }
+        let isOpen = status == "AVAILABLE" || status == "ACTIVE" || status == "OPEN"
+        guard isOpen || (includeSold && status == "SOLD") else { return nil }
 
         let normalizedMedia = marketplaceMediaRows(from: data)
         let normalizedImageUrls = (data["imageUrls"] as? [String]) ?? normalizedMedia.compactMap { media in
@@ -2421,7 +2437,7 @@ struct MarketplaceItemRecord: Codable, Identifiable {
         }
 
         return MarketplaceItemRecord(
-            id: doc.documentID,
+            id: id,
             title: data["title"] as? String,
             description: data["description"] as? String,
             price: Self.parseFirestoreNumeric(data["price"]),
@@ -2437,7 +2453,9 @@ struct MarketplaceItemRecord: Codable, Identifiable {
             longitude: Self.parseFirestoreNumeric(data["longitude"]),
             status: data["status"] as? String,
             timestamp: data["timestamp"] as? Timestamp,
-            condition: data["condition"] as? String
+            condition: data["condition"] as? String,
+            buyerId: data["buyerId"] as? String,
+            soldAt: data["soldAt"] as? Timestamp
         )
     }
 

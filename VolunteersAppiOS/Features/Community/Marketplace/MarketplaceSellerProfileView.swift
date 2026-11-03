@@ -1,3 +1,4 @@
+import FirebaseCore
 import SwiftUI
 
 struct MarketplaceSellerProfileView: View {
@@ -10,6 +11,14 @@ struct MarketplaceSellerProfileView: View {
     @State private var profileSearchQuery = ""
     @State private var profileSortOption: MarketplaceSortOption = .newest
     @State private var selectedListing: MarketplaceItemRecord?
+    @State private var shopTab: ShopTab = .live
+
+    private enum ShopTab: String, CaseIterable, Identifiable {
+        case live = "Live"
+        case sold = "Sold"
+        case purchases = "Purchases"
+        var id: String { rawValue }
+    }
 
     private var isOwnShop: Bool {
         !sellerId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && sellerId == user.uid
@@ -48,10 +57,35 @@ struct MarketplaceSellerProfileView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 header
-                if baseSellerListings.count > 3 {
-                    searchRow
+                if isOwnShop {
+                    Picker("Show", selection: $shopTab) {
+                        ForEach(ShopTab.allCases) { tab in
+                            Text(tab.rawValue).tag(tab)
+                        }
+                    }
+                    .pickerStyle(.segmented)
                 }
-                listingsGrid
+                switch shopTab {
+                case .live:
+                    if baseSellerListings.count > 3 {
+                        searchRow
+                    }
+                    listingsGrid
+                case .sold:
+                    historyList(
+                        viewModel.sales,
+                        emptyTitle: "No sales yet",
+                        emptyDetail: "Items you sell show up here.",
+                        dateLabel: "Sold"
+                    )
+                case .purchases:
+                    historyList(
+                        viewModel.purchases,
+                        emptyTitle: "No purchases yet",
+                        emptyDetail: "Items you buy show up here, so you can message the seller about pickup.",
+                        dateLabel: "Bought"
+                    )
+                }
             }
             .padding(.horizontal, 12)
             .padding(.top, 8)
@@ -61,10 +95,21 @@ struct MarketplaceSellerProfileView: View {
         .navigationTitle(isOwnShop ? "My listings" : displayName)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable {
-            await viewModel.refresh(user: user)
+            switch shopTab {
+            case .live: await viewModel.refresh(user: user)
+            case .sold: await viewModel.loadSales(user: user)
+            case .purchases: await viewModel.loadPurchases(user: user)
+            }
         }
         .task {
             await viewModel.loadSellerSummary(for: sellerId)
+        }
+        .task(id: shopTab) {
+            switch shopTab {
+            case .live: break
+            case .sold: if viewModel.sales == nil { await viewModel.loadSales(user: user) }
+            case .purchases: if viewModel.purchases == nil { await viewModel.loadPurchases(user: user) }
+            }
         }
         .navigationDestination(item: $selectedListing) { listing in
             MarketplaceListingDetailView(user: user, viewModel: viewModel, listing: listing, onOpenGallery: onOpenGallery)
@@ -170,6 +215,75 @@ struct MarketplaceSellerProfileView: View {
                 )
             }
         }
+    }
+}
+
+extension MarketplaceSellerProfileView {
+    @ViewBuilder
+    private func historyList(
+        _ records: [MarketplaceItemRecord]?,
+        emptyTitle: String,
+        emptyDetail: String,
+        dateLabel: String
+    ) -> some View {
+        if let records {
+            if records.isEmpty {
+                ContentUnavailableView(emptyTitle, systemImage: "bag", description: Text(emptyDetail))
+                    .padding(.top, 24)
+            } else {
+                LazyVStack(spacing: 0) {
+                    ForEach(records, id: \.marketplaceStableRowId) { record in
+                        Button {
+                            selectedListing = record
+                        } label: {
+                            MarketplaceHistoryRow(item: record, dateLabel: dateLabel)
+                        }
+                        .buttonStyle(.plain)
+                        if record.marketplaceStableRowId != records.last?.marketplaceStableRowId {
+                            Divider().padding(.leading, 78)
+                        }
+                    }
+                }
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+        } else {
+            ProgressView()
+                .frame(maxWidth: .infinity, minHeight: 120)
+        }
+    }
+}
+
+private struct MarketplaceHistoryRow: View {
+    let item: MarketplaceItemRecord
+    let dateLabel: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Color(.tertiarySystemFill)
+                .overlay { MarketplaceCoverImage(media: item.marketplaceCoverMedia) }
+                .frame(width: 54, height: 54)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title ?? "Untitled")
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Text(item.marketplaceFormattedPrice)
+                .font(.subheadline.weight(.bold))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    private var subtitle: String {
+        guard let date = item.soldAt?.dateValue() else { return dateLabel }
+        return "\(dateLabel) \(date.formatted(date: .abbreviated, time: .omitted))"
     }
 }
 

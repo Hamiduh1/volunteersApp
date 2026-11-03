@@ -1,6 +1,19 @@
 import Foundation
 import FirebaseFirestore
 
+struct MarketplaceCheckoutStart {
+    let checkoutURL: URL?
+    let alreadyPaid: Bool
+}
+
+enum MarketplacePurchaseOutcome {
+    case purchased
+    case soldToSomeoneElse
+    case removed
+    /// Stripe hasn't confirmed yet, or the buyer closed checkout without paying.
+    case waiting
+}
+
 /// One photo or video in the order the seller arranged it; the first entry is the cover.
 enum MarketplaceMediaEditEntry {
     case existing(GarageSaleMediaRecord)
