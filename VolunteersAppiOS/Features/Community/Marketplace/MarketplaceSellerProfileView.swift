@@ -70,6 +70,11 @@ struct MarketplaceSellerProfileView: View {
                     if baseSellerListings.count > 3 {
                         searchRow
                     }
+                    if isOwnShop, !baseSellerListings.isEmpty {
+                        Label(MarketplaceExpiryText.policy, systemImage: "hourglass")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     listingsGrid
                 case .sold:
                     historyList(

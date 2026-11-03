@@ -661,6 +661,10 @@ struct MarketplaceSellFlowView: View {
                 Text("Add \(missingRequirements.formatted(.list(type: .and))) to \(isEditing ? "save" : "post").")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            } else if !isEditing {
+                Text("Your listing stays up for \(MarketplaceItemRecord.maxListingAgeDays) days, then it's removed automatically.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             Button {
                 Task { await submit() }

@@ -2405,6 +2405,27 @@ struct MarketplaceItemRecord: Codable, Identifiable {
     /// Must match the `status` + `timestamp` composite index on `marketplace_items`.
     static let openStatuses = ["AVAILABLE", "ACTIVE", "OPEN"]
 
+    /// Must match `MARKETPLACE_LISTING_MAX_AGE_DAYS` in Cloud Functions, which deletes older unsold listings.
+    static let maxListingAgeDays = 60
+
+    /// Nil while the server timestamp is still pending.
+    var expiresAt: Date? {
+        guard let timestamp else { return nil }
+        let posted = Date(timeIntervalSince1970: TimeInterval(timestamp.seconds))
+        return posted.addingTimeInterval(TimeInterval(Self.maxListingAgeDays) * 86_400)
+    }
+
+    var isExpired: Bool {
+        guard let expiresAt else { return false }
+        return expiresAt <= Date()
+    }
+
+    /// Whole days left before the listing is removed; 0 on its last day.
+    var daysUntilExpiry: Int? {
+        guard let expiresAt else { return nil }
+        return max(0, Int(expiresAt.timeIntervalSinceNow / 86_400))
+    }
+
     /// Stable identity for Marketplace rows even when Firestore document ids are briefly unavailable.
     var marketplaceStableRowId: String {
         if let id, !id.isEmpty { return id }
@@ -2436,7 +2457,7 @@ struct MarketplaceItemRecord: Codable, Identifiable {
             return url.isEmpty ? nil : url
         }
 
-        return MarketplaceItemRecord(
+        let record = MarketplaceItemRecord(
             id: id,
             title: data["title"] as? String,
             description: data["description"] as? String,
@@ -2457,6 +2478,9 @@ struct MarketplaceItemRecord: Codable, Identifiable {
             buyerId: data["buyerId"] as? String,
             soldAt: data["soldAt"] as? Timestamp
         )
+        // The cleanup job runs every few hours; hide expired listings in the meantime.
+        if isOpen && record.isExpired { return nil }
+        return record
     }
 
     private static func marketplaceMediaRows(from data: [String: Any]) -> [GarageSaleMediaRecord] {

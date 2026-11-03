@@ -20,6 +20,20 @@ enum MarketplaceMediaEditEntry {
     case new(CommunityAttachmentDraft)
 }
 
+enum MarketplaceExpiryText {
+    static func label(daysLeft: Int) -> String {
+        switch daysLeft {
+        case 0: return "Expires today"
+        case 1: return "Expires tomorrow"
+        default: return "Expires in \(daysLeft) days"
+        }
+    }
+
+    static var policy: String {
+        "Listings are removed automatically \(MarketplaceItemRecord.maxListingAgeDays) days after posting."
+    }
+}
+
 enum MarketplaceCondition: String, CaseIterable, Identifiable {
     case new = "NEW"
     case likeNew = "LIKE_NEW"

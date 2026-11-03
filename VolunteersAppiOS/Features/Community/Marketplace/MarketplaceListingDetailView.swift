@@ -302,6 +302,12 @@ struct MarketplaceListingDetailView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+            if isOwner, isAvailable, !item.isSold, let daysLeft = item.daysUntilExpiry {
+                Label(MarketplaceExpiryText.label(daysLeft: daysLeft), systemImage: "hourglass")
+                    .font(.footnote.weight(daysLeft <= 7 ? .semibold : .regular))
+                    .foregroundStyle(daysLeft <= 7 ? Color.orange : Color.secondary)
+                    .accessibilityHint(MarketplaceExpiryText.policy)
+            }
         }
     }
 
