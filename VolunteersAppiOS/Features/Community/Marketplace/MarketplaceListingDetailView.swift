@@ -522,7 +522,7 @@ private struct MarketplaceCheckoutLink: Identifiable {
     let url: URL
 }
 
-private struct MarketplaceCheckoutSafariView: UIViewControllerRepresentable {
+struct MarketplaceCheckoutSafariView: UIViewControllerRepresentable {
     let url: URL
 
     func makeUIViewController(context: Context) -> SFSafariViewController {

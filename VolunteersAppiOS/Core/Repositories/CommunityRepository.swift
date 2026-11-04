@@ -1700,6 +1700,118 @@ final class CommunityRepository {
         )
     }
 
+    /// Lost, Found, Notice and Document posts go live right away; Ads return a Stripe link for the listing fee.
+    func createBulletinAd(
+        user: AppSessionUser,
+        draft: BulletinAdDraft,
+        photos: [CommunityAttachmentDraft],
+        uploadProgress: ((Double) -> Void)? = nil
+    ) async throws -> BulletinPostResult {
+        let uploads = draft.isFoundDocument ? [] : photos
+        var mediaPayload: [[String: String]] = []
+        for (idx, item) in uploads.enumerated() {
+            let url = try await uploadGenericAttachment(
+                ownerUid: user.uid,
+                attachment: item,
+                rootFolder: StorageFolder.ads.rawValue,
+                progress: uploadProgress.map { handler in
+                    { frac in handler((Double(idx) + frac) / Double(max(uploads.count, 1))) }
+                }
+            )
+            mediaPayload.append(["url": url, "type": item.type.storageType, "name": item.fileName])
+        }
+
+        var payload = bulletinPayload(from: draft)
+        payload["media"] = mediaPayload
+        payload["mediaUrls"] = mediaPayload.filter { $0["type"] == "image" }.compactMap { $0["url"] }
+        payload["paymentRail"] = "STRIPE_CARD"
+
+        let response = try await FunctionsService.shared.callMap(
+            function: .postSponsoredAd,
+            data: payload,
+            requiresAppCheck: true
+        )
+        if let raw = response["checkoutUrl"] as? String, let url = URL(string: raw) {
+            return .checkout(url)
+        }
+        let message = (response["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return .posted(message?.isEmpty == false ? message! : "Your ad is live.")
+    }
+
+    func updateBulletinAd(
+        user: AppSessionUser,
+        ad: AdvertisementRecord,
+        draft: BulletinAdDraft,
+        retainedPhotos: [GarageSaleMediaRecord],
+        newPhotos: [CommunityAttachmentDraft]
+    ) async throws {
+        guard let adId = ad.id, !adId.isEmpty, ad.ownerId == user.uid else {
+            throw NSError(
+                domain: "CommunityRepository",
+                code: 9047,
+                userInfo: [NSLocalizedDescriptionKey: "Only the person who posted this ad can edit it."]
+            )
+        }
+        var updates = bulletinPayload(from: draft)
+        updates.removeValue(forKey: "adType")
+        updates.removeValue(forKey: "documentState")
+        updates.removeValue(forKey: "durationDays")
+        updates.removeValue(forKey: "happenedAtMillis")
+        updates["happenedAt"] = draft.happenedAt.map { Timestamp(date: $0) } ?? NSNull()
+
+        if !ad.isFoundDocument {
+            let allowed = Set(ad.normalizedSponsoredMedia.compactMap(\.url))
+            var rows: [[String: String]] = retainedPhotos.compactMap { record in
+                guard let url = record.url, allowed.contains(url) else { return nil }
+                return ["url": url, "type": record.type ?? "image", "name": record.name ?? "Photo"]
+            }
+            for item in newPhotos {
+                let url = try await uploadGenericAttachment(
+                    ownerUid: user.uid,
+                    attachment: item,
+                    rootFolder: StorageFolder.ads.rawValue,
+                    progress: nil
+                )
+                rows.append(["url": url, "type": item.type.storageType, "name": item.fileName])
+            }
+            updates["media"] = rows
+            updates["mediaUrls"] = rows.filter { $0["type"] == "image" }.compactMap { $0["url"] }
+        }
+        updates["updatedAt"] = FieldValue.serverTimestamp()
+        try await db.collection(FirestoreCollection.advertisements.rawValue).document(adId).updateData(updates)
+    }
+
+    func resolveBulletinAd(adId: String) async throws {
+        try await db.collection(FirestoreCollection.advertisements.rawValue).document(adId).updateData([
+            "status": "RESOLVED",
+            "resolvedAt": FieldValue.serverTimestamp()
+        ])
+    }
+
+    private func bulletinPayload(from draft: BulletinAdDraft) -> [String: Any] {
+        let trim: (String) -> String = { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let methods = draft.isFoundDocument ? [BulletinContactMethod.chat] : draft.contactMethods
+        let needsPhone = methods.contains { $0 != .chat }
+        var payload: [String: Any] = [
+            "adType": draft.type.rawValue,
+            "title": trim(draft.title),
+            "description": trim(draft.description),
+            "locationName": trim(draft.locationName),
+            "timeNote": trim(draft.timeNote),
+            "contactMethods": methods.map(\.rawValue),
+            "ownerPhone": needsPhone ? trim(draft.phone) : "",
+            "targetUrl": draft.type == .ad ? trim(draft.targetUrl) : "",
+            "durationDays": draft.duration.rawValue
+        ]
+        if let state = draft.documentState, draft.type == .document {
+            payload["documentState"] = state.rawValue
+        }
+        if let date = draft.happenedAt, draft.type.usesDate {
+            payload["happenedAtMillis"] = Int(date.timeIntervalSince1970 * 1000)
+        }
+        return payload
+    }
+
     func fetchGarageShopProfiles(forOwnerIds ownerIds: [String]) async throws -> [GarageShopProfileRecord] {
         let uniqueOwnerIds = Array(
             Set(

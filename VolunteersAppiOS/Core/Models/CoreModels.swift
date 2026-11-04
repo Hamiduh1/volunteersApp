@@ -2556,6 +2556,16 @@ struct AdvertisementRecord: Codable, Identifiable {
     var paymentStatus: String?
     var providerRoutingMessage: String?
     var isDeleted: Bool?
+    /// Bulletin board fields; nil on legacy sponsored ads.
+    var adType: String?
+    var documentState: String?
+    var locationName: String?
+    var happenedAt: Timestamp?
+    var timeNote: String?
+    var contactMethods: [String]?
+    var durationDays: Int?
+    var expiresAt: Timestamp?
+    var resolvedAt: Timestamp?
 }
 
 struct GarageSaleMediaRecord: Codable {

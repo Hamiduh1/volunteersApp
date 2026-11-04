@@ -17,14 +17,14 @@ enum SponsoredFeedLayout: String, CaseIterable, Identifiable {
     /// Ads use "Ads" (not shopping); garage keeps "Shops".
     func collectionTabTitle(forGarage: Bool) -> String {
         switch self {
-        case .shops: return forGarage ? "Shops" : "Ads"
+        case .shops: return forGarage ? "Shops" : "Board"
         case .discover: return "Discover"
         }
     }
 
     func sectionHeaderTitle(forGarage: Bool) -> String {
         switch self {
-        case .shops: return forGarage ? "Garage Shops" : "Advertisers"
+        case .shops: return forGarage ? "Garage Shops" : "Board"
         case .discover: return "Discover"
         }
     }
@@ -103,7 +103,8 @@ enum SponsoredHubSupport {
         if ["DELETED", "REMOVED", "INACTIVE", "REJECTED", "HIDDEN", "ARCHIVED", "CLOSED", "DISABLED"].contains(status) {
             return false
         }
-        return true
+        // The cleanup job runs hourly; hide ads whose time is up in the meantime.
+        return !ad.bulletinIsExpired
     }
 
     static func isPendingAdForOwner(_ ad: AdvertisementRecord, ownerId: String) -> Bool {

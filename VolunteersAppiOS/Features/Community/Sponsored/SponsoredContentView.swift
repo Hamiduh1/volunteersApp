@@ -99,7 +99,7 @@ struct SponsoredContentView: View {
                     } label: {
                         loopNavigatorCard(
                             title: "Ads",
-                            subtitle: "Launch and manage sponsored campaigns.",
+                            subtitle: "Lost & found, notices, documents and local ads.",
                             countText: "\(visibleAdCount)",
                             icon: "megaphone.fill",
                             gradient: [Color(red: 0.06, green: 0.28, blue: 0.44), Color(red: 0.11, green: 0.45, blue: 0.67)]
@@ -194,7 +194,7 @@ struct SponsoredContentView: View {
                 Button {
                     showCreateAd = true
                 } label: {
-                    Label("New ad", systemImage: "megaphone.fill")
+                    Label("Post an ad", systemImage: "pin.fill")
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 16)
                         .frame(minHeight: 44)
@@ -240,7 +240,7 @@ struct SponsoredContentView: View {
         }
         .sheet(isPresented: $showCreateAd) {
             NavigationStack {
-                CreateAdvertisementView(user: user, viewModel: viewModel) {
+                PostBulletinAdView(user: user, viewModel: viewModel) {
                     showCreateAd = false
                 }
             }
@@ -258,8 +258,14 @@ struct SponsoredContentView: View {
         )) {
             if let ad = editingAd {
                 NavigationStack {
-                    CreateAdvertisementView(user: user, viewModel: viewModel, existingAd: ad) {
-                        editingAd = nil
+                    if ad.isBulletinAd {
+                        PostBulletinAdView(user: user, viewModel: viewModel, editing: ad) {
+                            editingAd = nil
+                        }
+                    } else {
+                        CreateAdvertisementView(user: user, viewModel: viewModel, existingAd: ad) {
+                            editingAd = nil
+                        }
                     }
                 }
             }
@@ -373,16 +379,16 @@ struct SponsoredContentView: View {
         }
         .sheet(item: $selectedBrowseAd) { ad in
             NavigationStack {
-                SponsoredAdDetailSheet(
+                BulletinAdDetailView(
                     user: user,
                     viewModel: viewModel,
-                    ad: ad,
-                    onEdit: {
+                    listing: ad,
+                    onEdit: { current in
                         selectedBrowseAd = nil
-                        editingAd = ad
+                        editingAd = current
                     },
-                    onDelete: {
-                        pendingDeleteAd = ad
+                    onDelete: { current in
+                        pendingDeleteAd = current
                         selectedBrowseAd = nil
                     }
                 )
@@ -456,13 +462,13 @@ struct SponsoredContentView: View {
         VStack(spacing: 14) {
             loopScreenHeader(
                 title: "Ads",
-                subtitle: "Create and manage sponsored campaigns.",
+                subtitle: "Lost & found, notices, documents and local ads.",
                 icon: "megaphone.fill",
                 gradient: [Color(red: 0.06, green: 0.28, blue: 0.44), Color(red: 0.11, green: 0.45, blue: 0.67)],
                 feeFootnote: adLoopFeeFootnote
             )
             SponsoredSearchBar(
-                placeholder: "Search ads…",
+                placeholder: "Search lost items, notices, places…",
                 text: $adsSearchQuery
             )
             sponsoredAdsSection
@@ -551,21 +557,7 @@ struct SponsoredContentView: View {
                     HStack(spacing: 8) {
                         if myAdCount > 0 {
                             NavigationLink {
-                                SponsoredAdvertiserProfileView(
-                                    user: user,
-                                    ownerId: user.uid,
-                                    advertiserName: viewModel.advertisements.first { ($0.ownerId ?? "") == user.uid }?.sponsoredAdvertiserDisplayName ?? "My Campaigns",
-                                    viewModel: viewModel,
-                                    onOpenGallery: { items, startIndex, backTitle in
-                                        feedMediaViewer = SponsoredFeedMediaViewerContext(
-                                            items: items,
-                                            startIndex: startIndex,
-                                            backTitle: backTitle
-                                        )
-                                    },
-                                    onEditAd: { editingAd = $0 },
-                                    onDeleteAd: { pendingDeleteAd = $0 }
-                                )
+                                MyBulletinAdsView(user: user, viewModel: viewModel)
                             } label: {
                                 Label("My ads (\(myAdCount))", systemImage: "megaphone.fill")
                                     .font(.caption.weight(.semibold))
@@ -682,7 +674,7 @@ struct SponsoredContentView: View {
             VStack(spacing: 14) {
                 loopScreenHeader(
                     title: "Ads",
-                    subtitle: "Create and manage sponsored campaigns.",
+                    subtitle: "Lost & found, notices, documents and local ads.",
                     icon: "megaphone.fill",
                     gradient: [Color(red: 0.06, green: 0.28, blue: 0.44), Color(red: 0.11, green: 0.45, blue: 0.67)],
                     feeFootnote: adLoopFeeFootnote
@@ -693,7 +685,7 @@ struct SponsoredContentView: View {
                 }
 
                 SponsoredSearchBar(
-                    placeholder: "Search ads…",
+                    placeholder: "Search lost items, notices, places…",
                     text: $adsSearchQuery
                 )
 
@@ -881,76 +873,55 @@ struct SponsoredContentView: View {
         let pendingAds = viewModel.pendingAdvertisements(for: user.uid)
         let filteredAds: [AdvertisementRecord] = {
             guard !query.isEmpty else { return visibleAds }
-            return visibleAds.filter { ad in
-                let fields = [
-                    ad.title ?? "",
-                    ad.description ?? "",
-                    ad.sponsor ?? "",
-                    ad.targetUrl ?? ""
-                ]
-                return fields.joined(separator: " ").lowercased().contains(query)
-            }
+            return visibleAds.filter { $0.bulletinSearchText.contains(query) }
         }()
-        let collections = SponsoredHubSupport.adCollections(from: filteredAds)
         let discoverTiles = SponsoredHubSupport.adMediaTiles(for: filteredAds)
 
-        SponsoredCard {
-            VStack(alignment: .leading, spacing: 12) {
-                if !pendingAds.isEmpty {
+        VStack(alignment: .leading, spacing: 12) {
+            if !pendingAds.isEmpty {
+                SponsoredCard {
                     pendingAdsSection(pendingAds)
                 }
+            }
 
-                HStack(alignment: .firstTextBaseline) {
-                    Text(adsFeedLayout.sectionHeaderTitle(forGarage: false))
-                        .font(.headline.weight(.semibold))
-                    Spacer(minLength: 0)
-                    Text(adsFeedLayout == .shops ? "\(collections.count)" : "\(discoverTiles.count)")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+            Picker("Ads browse", selection: $adsFeedLayoutRaw) {
+                ForEach(SponsoredFeedLayout.allCases) { layout in
+                    Text(layout.collectionTabTitle(forGarage: false)).tag(layout.rawValue)
                 }
+            }
+            .pickerStyle(.segmented)
 
-                if !filteredAds.isEmpty {
-                    Text(
-                        adsFeedLayout == .shops
-                            ? "\(filteredAds.count) campaigns • \(collections.count) advertisers. Tap an advertiser for the full gallery."
-                            : "Browse every photo and video across sponsored ads. Tap a tile for details."
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-
-                Picker("Ads browse", selection: $adsFeedLayoutRaw) {
-                    ForEach(SponsoredFeedLayout.allCases) { layout in
-                        Text(layout.collectionTabTitle(forGarage: false)).tag(layout.rawValue)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                if viewModel.isLoading && filteredAds.isEmpty {
-                    if adsFeedLayout == .discover {
-                        SponsoredDiscoverSkeletonGrid()
-                    } else {
-                        SponsoredSkeletonListView()
-                    }
-                } else if filteredAds.isEmpty {
-                    SponsoredEmptyStateView(
-                        title: query.isEmpty ? "No ads available yet" : "No results",
-                        subtitle: query.isEmpty
-                            ? "Create a sponsored ad to promote your campaign."
-                            : "Try a different search term.",
-                        actionTitle: "Create Ad"
-                    ) {
-                        showCreateAd = true
-                    }
-                } else if adsFeedLayout == .discover {
-                    adsDiscoverContent(tiles: discoverTiles)
-                } else {
-                    LazyVStack(spacing: 12) {
-                        ForEach(collections) { collection in
-                            adCollectionCard(collection)
+            if adsFeedLayout == .discover {
+                SponsoredCard {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Browse every photo and video across ads. Tap a tile for details.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if viewModel.isLoading && filteredAds.isEmpty {
+                            SponsoredDiscoverSkeletonGrid()
+                        } else if filteredAds.isEmpty {
+                            SponsoredEmptyStateView(
+                                title: query.isEmpty ? "No ads yet" : "No results",
+                                subtitle: query.isEmpty ? "Post the first one for your area." : "Try a different search term.",
+                                actionTitle: "Post an ad"
+                            ) {
+                                showCreateAd = true
+                            }
+                        } else {
+                            adsDiscoverContent(tiles: discoverTiles)
                         }
                     }
                 }
+            } else if !query.isEmpty && filteredAds.isEmpty {
+                ContentUnavailableView.search(text: adsSearchQuery)
+            } else {
+                BulletinBoardList(
+                    ads: filteredAds,
+                    viewerId: user.uid,
+                    isLoading: viewModel.isLoading,
+                    onOpen: { selectedBrowseAd = $0 },
+                    onPost: { showCreateAd = true }
+                )
             }
         }
     }
@@ -1019,158 +990,6 @@ struct SponsoredContentView: View {
                     .buttonStyle(.plain)
                 }
             }
-        }
-    }
-
-    @ViewBuilder
-    private func adCollectionCard(_ collection: SponsoredAdCollection) -> some View {
-        let previewTiles = Array(SponsoredHubSupport.adMediaTiles(for: collection.items).prefix(6))
-        let remainingCount = max(0, collection.mediaCount - previewTiles.count)
-
-        VStack(alignment: .leading, spacing: 14) {
-            NavigationLink {
-                SponsoredAdvertiserProfileView(
-                    user: user,
-                    ownerId: collection.ownerId,
-                    advertiserName: collection.title,
-                    viewModel: viewModel,
-                    onOpenGallery: { items, startIndex, backTitle in
-                        feedMediaViewer = SponsoredFeedMediaViewerContext(
-                            items: items,
-                            startIndex: startIndex,
-                            backTitle: backTitle
-                        )
-                    },
-                    onEditAd: { editingAd = $0 },
-                    onDeleteAd: { pendingDeleteAd = $0 }
-                )
-            } label: {
-                adCollectionHeader(collection)
-            }
-            .buttonStyle(.plain)
-
-            if !previewTiles.isEmpty {
-                LazyVGrid(columns: discoverGridColumns, spacing: 6) {
-                    ForEach(Array(previewTiles.enumerated()), id: \.element.id) { index, tile in
-                        Button {
-                            feedMediaViewer = SponsoredFeedMediaViewerContext(
-                                items: tile.listingMedia,
-                                startIndex: tile.mediaIndex,
-                                backTitle: collection.title
-                            )
-                        } label: {
-                            ZStack(alignment: .bottomTrailing) {
-                                MarketplaceProfileGridTile(media: tile.media, price: nil)
-                                if index == previewTiles.count - 1, remainingCount > 0 {
-                                    Text("+\(remainingCount)")
-                                        .font(.caption.weight(.bold))
-                                        .foregroundStyle(.white)
-                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                        .background(Color.black.opacity(0.45))
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-
-            if let featured = collection.items.first {
-                Button {
-                    selectedBrowseAd = featured
-                } label: {
-                    SponsoredAdCompactCard(ad: featured, badge: "Featured")
-                }
-                .buttonStyle(.plain)
-            }
-
-            if collection.items.count > 1 {
-                NavigationLink {
-                    SponsoredAdvertiserProfileView(
-                        user: user,
-                        ownerId: collection.ownerId,
-                        advertiserName: collection.title,
-                        viewModel: viewModel,
-                        onOpenGallery: { items, startIndex, backTitle in
-                            feedMediaViewer = SponsoredFeedMediaViewerContext(
-                                items: items,
-                                startIndex: startIndex,
-                                backTitle: backTitle
-                            )
-                        },
-                        onEditAd: { editingAd = $0 },
-                        onDeleteAd: { pendingDeleteAd = $0 }
-                    )
-                } label: {
-                    HStack(spacing: 8) {
-                        Text("View all \(collection.items.count) campaigns")
-                            .font(.subheadline.weight(.semibold))
-                        Spacer(minLength: 0)
-                        Image(systemName: "arrow.right.circle.fill")
-                    }
-                    .foregroundStyle(.blue)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Color.blue.opacity(0.10))
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color.white.opacity(0.48))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(Color.white.opacity(0.18), lineWidth: 1)
-        )
-    }
-
-    @ViewBuilder
-    private func adCollectionHeader(_ collection: SponsoredAdCollection) -> some View {
-        HStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [Color.blue.opacity(0.85), Color.cyan.opacity(0.75)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                Text(collection.title.marketplaceInitials)
-                    .font(.headline.weight(.bold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 42, height: 42)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(collection.title)
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                Text("\(collection.items.count) campaigns • \(collection.mediaCount) photos and videos")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer(minLength: 0)
-
-            if !collection.ownerId.isEmpty, collection.ownerId == user.uid {
-                Text("Your ads")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.blue)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Capsule(style: .continuous).fill(Color.blue.opacity(0.12)))
-            }
-
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.bold))
-                .foregroundStyle(.tertiary)
         }
     }
 
@@ -1447,10 +1266,11 @@ struct SponsoredContentView: View {
 
     private var adLoopFeeFootnote: String {
         guard let fees = viewModel.publicFees else {
-            return "Listing fee is set in Owner Fee Settings and applied when you publish if the amount is greater than zero."
+            return "Lost, Found, Notice and Document posts are free. Ads pay a listing fee."
         }
-        let ad = SponsoredHubFeeFormatting.usd(fees.sponsoredAdListingFeeUsd)
-        return "Listing fee shown here is \(ad) when greater than zero (Owner Fee Settings). Staff roles may be exempt."
+        let fee = fees.sponsoredAdListingFeeUsd
+        guard fee > 0 else { return "Posting is free." }
+        return "Lost, Found, Notice and Document posts are free. Ads cost \(SponsoredHubFeeFormatting.usd(fee))."
     }
 
     private var garageLoopFeeFootnote: String {
@@ -1525,14 +1345,14 @@ private struct SponsoredFeesEducationView: View {
     }
 }
 
-private struct SponsoredFeedMediaViewerContext: Identifiable {
+struct SponsoredFeedMediaViewerContext: Identifiable {
     let id = UUID()
     let items: [GarageSaleMediaRecord]
     let startIndex: Int
     let backTitle: String
 }
 
-private struct SponsoredFeedMediaGalleryView: View {
+struct SponsoredFeedMediaGalleryView: View {
     let items: [GarageSaleMediaRecord]
     let startIndex: Int
     let backTitle: String

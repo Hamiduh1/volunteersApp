@@ -413,6 +413,82 @@ final class SponsoredContentViewModel: ObservableObject {
         }
     }
 
+    func postBulletinAd(
+        user: AppSessionUser,
+        draft: BulletinAdDraft,
+        photos: [CommunityAttachmentDraft]
+    ) async -> BulletinPostResult? {
+        isSubmittingAd = true
+        errorMessage = nil
+        statusMessage = nil
+        uploadProgressFraction = photos.isEmpty ? nil : 0
+        defer {
+            isSubmittingAd = false
+            uploadProgressFraction = nil
+        }
+        do {
+            let result = try await repository.createBulletinAd(
+                user: user,
+                draft: draft,
+                photos: photos,
+                uploadProgress: { [weak self] value in
+                    Task { @MainActor in self?.uploadProgressFraction = value }
+                }
+            )
+            if case .posted(let message) = result {
+                statusMessage = message
+            }
+            return result
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+            return nil
+        }
+    }
+
+    @discardableResult
+    func updateBulletinAd(
+        user: AppSessionUser,
+        ad: AdvertisementRecord,
+        draft: BulletinAdDraft,
+        retainedPhotos: [GarageSaleMediaRecord],
+        newPhotos: [CommunityAttachmentDraft]
+    ) async -> Bool {
+        isSubmittingAd = true
+        errorMessage = nil
+        statusMessage = nil
+        defer { isSubmittingAd = false }
+        do {
+            try await repository.updateBulletinAd(
+                user: user,
+                ad: ad,
+                draft: draft,
+                retainedPhotos: retainedPhotos,
+                newPhotos: newPhotos
+            )
+            statusMessage = "Your ad was updated."
+            return true
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+            return false
+        }
+    }
+
+    @discardableResult
+    func resolveBulletinAd(_ ad: AdvertisementRecord) async -> Bool {
+        guard let adId = ad.id, !adId.isEmpty else { return false }
+        errorMessage = nil
+        do {
+            try await repository.resolveBulletinAd(adId: adId)
+            statusMessage = ad.isLostUrgent
+                ? "Marked as found. The ad comes down in 24 hours."
+                : "Marked as resolved. The ad comes down in 24 hours."
+            return true
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+            return false
+        }
+    }
+
     func deleteAdvertisement(adId: String, user: AppSessionUser) async {
         errorMessage = nil
         statusMessage = nil
