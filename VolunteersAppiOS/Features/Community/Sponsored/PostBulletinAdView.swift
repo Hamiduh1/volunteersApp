@@ -541,7 +541,7 @@ struct PostBulletinAdView: View {
             Text("Preview")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
-            BulletinAdCard(ad: previewRecord, isOwner: false)
+            BulletinAdCard(ad: previewRecord, isOwner: false, tone: .bold)
                 .allowsHitTesting(false)
 
             if !isEditing {

@@ -439,15 +439,6 @@ struct SponsoredContentView: View {
                 text: $garageSearchQuery
             )
             garageSalesSection
-            NavigationLink {
-                garageSalesScreen
-            } label: {
-                Text("Open full Garage screen")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-            }
-            .buttonStyle(.bordered)
         }
     }
 
@@ -946,59 +937,48 @@ struct SponsoredContentView: View {
         )
         let discoverTiles = SponsoredHubSupport.garageMediaTiles(for: filteredSales)
 
-        SponsoredCard {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(garageFeedLayout.sectionHeaderTitle(forGarage: true))
-                        .font(.headline.weight(.semibold))
-                    Spacer(minLength: 0)
-                    Text(garageFeedLayout == .shops ? "\(collections.count)" : "\(discoverTiles.count)")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 12) {
+            Picker("Garage browse", selection: $garageFeedLayoutRaw) {
+                ForEach(SponsoredFeedLayout.allCases) { layout in
+                    Text(layout.collectionTabTitle(forGarage: true)).tag(layout.rawValue)
                 }
+            }
+            .pickerStyle(.segmented)
 
-                if !filteredSales.isEmpty {
-                    Text(
-                        garageFeedLayout == .shops
-                            ? "\(filteredSales.count) \(filteredSales.count == 1 ? "sale" : "sales") from \(collections.count) \(collections.count == 1 ? "seller" : "sellers"), soonest first."
-                            : "Every photo from sales near you. Tap one for dates and directions."
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
+            garageWhenChips(base: baseSales, savedIds: savedIds)
 
-                Picker("Garage browse", selection: $garageFeedLayoutRaw) {
-                    ForEach(SponsoredFeedLayout.allCases) { layout in
-                        Text(layout.collectionTabTitle(forGarage: true)).tag(layout.rawValue)
-                    }
-                }
-                .pickerStyle(.segmented)
+            if !filteredSales.isEmpty {
+                Text(
+                    garageFeedLayout == .shops
+                        ? "\(filteredSales.count) \(filteredSales.count == 1 ? "sale" : "sales") from \(collections.count) \(collections.count == 1 ? "seller" : "sellers") · soonest first"
+                        : "\(discoverTiles.count) photos from sales near you · tap one for details"
+                )
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+            }
 
-                garageWhenChips(base: baseSales, savedIds: savedIds)
-
-                if viewModel.isLoading && filteredSales.isEmpty {
-                    if garageFeedLayout == .discover {
-                        SponsoredDiscoverSkeletonGrid()
-                    } else {
-                        SponsoredSkeletonListView()
-                    }
-                } else if filteredSales.isEmpty {
-                    SponsoredEmptyStateView(
-                        title: garageEmptyTitle(query: query),
-                        subtitle: query.isEmpty && garageWhen == .all
-                            ? "Having a sale? Post it free and it comes down the day after it ends."
-                            : "Try another day or search term.",
-                        actionTitle: "Post a sale"
-                    ) {
-                        showCreateGarageSale = true
-                    }
-                } else if garageFeedLayout == .discover {
-                    garageDiscoverContent(tiles: discoverTiles)
+            if viewModel.isLoading && filteredSales.isEmpty {
+                if garageFeedLayout == .discover {
+                    SponsoredDiscoverSkeletonGrid()
                 } else {
-                    LazyVStack(spacing: 12) {
-                        ForEach(collections) { collection in
-                            garageCollectionCard(collection)
-                        }
+                    SponsoredSkeletonListView()
+                }
+            } else if filteredSales.isEmpty {
+                SponsoredEmptyStateView(
+                    title: garageEmptyTitle(query: query),
+                    subtitle: query.isEmpty && garageWhen == .all
+                        ? "Having a sale? Post it free and it comes down the day after it ends."
+                        : "Try another day or search term.",
+                    actionTitle: "Post a sale"
+                ) {
+                    showCreateGarageSale = true
+                }
+            } else if garageFeedLayout == .discover {
+                garageDiscoverContent(tiles: discoverTiles)
+            } else {
+                LazyVStack(spacing: 14) {
+                    ForEach(collections) { collection in
+                        garageCollectionCard(collection)
                     }
                 }
             }
@@ -1026,86 +1006,54 @@ struct SponsoredContentView: View {
         }
     }
 
+    private func garageShopProfile(_ collection: SponsoredGarageCollection) -> some View {
+        SponsoredGarageShopProfileView(
+            user: user,
+            ownerId: collection.ownerId,
+            shopName: collection.title,
+            viewModel: viewModel,
+            onOpenGallery: { items, startIndex, backTitle in
+                feedMediaViewer = SponsoredFeedMediaViewerContext(
+                    items: items,
+                    startIndex: startIndex,
+                    backTitle: backTitle
+                )
+            }
+        )
+    }
+
     @ViewBuilder
     private func garageCollectionCard(_ collection: SponsoredGarageCollection) -> some View {
-        let previewTiles = Array(SponsoredHubSupport.garageMediaTiles(for: collection.items).prefix(6))
-        let remainingCount = max(0, collection.mediaCount - previewTiles.count)
+        let shown = Array(collection.items.prefix(4))
+        let savedIds = GarageSavedSales.ids(from: garageSavedRaw)
+        let origin = garageNearMe ? garageOrigin : nil
 
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             NavigationLink {
-                SponsoredGarageShopProfileView(
-                    user: user,
-                    ownerId: collection.ownerId,
-                    shopName: collection.title,
-                    viewModel: viewModel,
-                    onOpenGallery: { items, startIndex, backTitle in
-                        feedMediaViewer = SponsoredFeedMediaViewerContext(
-                            items: items,
-                            startIndex: startIndex,
-                            backTitle: backTitle
-                        )
-                    }
-                )
+                garageShopProfile(collection)
             } label: {
                 garageCollectionHeader(collection)
             }
             .buttonStyle(.plain)
 
-            if !previewTiles.isEmpty {
-                LazyVGrid(columns: discoverGridColumns, spacing: 6) {
-                    ForEach(Array(previewTiles.enumerated()), id: \.element.id) { index, tile in
-                        Button {
-                            feedMediaViewer = SponsoredFeedMediaViewerContext(
-                                items: tile.listingMedia,
-                                startIndex: tile.mediaIndex,
-                                backTitle: collection.title
-                            )
-                        } label: {
-                            ZStack(alignment: .bottomTrailing) {
-                                MarketplaceProfileGridTile(media: tile.media, price: nil)
-                                if index == previewTiles.count - 1, remainingCount > 0 {
-                                    Text("+\(remainingCount)")
-                                        .font(.caption.weight(.bold))
-                                        .foregroundStyle(.white)
-                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                        .background(Color.black.opacity(0.45))
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
+            LazyVGrid(columns: GarageSaleTile.columns, spacing: 10) {
+                ForEach(shown, id: \.sponsoredStableRowId) { sale in
+                    Button {
+                        selectedBrowseGarageSale = sale
+                    } label: {
+                        GarageSaleTile(
+                            sale: sale,
+                            distanceText: sale.distanceText(from: origin),
+                            isSaved: savedIds.contains(sale.sponsoredStableRowId)
+                        )
                     }
+                    .buttonStyle(.plain)
                 }
             }
 
-            if let featured = collection.items.first {
-                Button {
-                    selectedBrowseGarageSale = featured
-                } label: {
-                    SponsoredGarageCompactCard(
-                        sale: featured,
-                        badge: collection.items.count > 1 ? "Next up" : nil,
-                        distanceText: featured.distanceText(from: garageNearMe ? garageOrigin : nil),
-                        isSaved: GarageSavedSales.ids(from: garageSavedRaw).contains(featured.sponsoredStableRowId)
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-
-            if collection.items.count > 1 {
+            if collection.items.count > shown.count {
                 NavigationLink {
-                    SponsoredGarageShopProfileView(
-                        user: user,
-                        ownerId: collection.ownerId,
-                        shopName: collection.title,
-                        viewModel: viewModel,
-                        onOpenGallery: { items, startIndex, backTitle in
-                            feedMediaViewer = SponsoredFeedMediaViewerContext(
-                                items: items,
-                                startIndex: startIndex,
-                                backTitle: backTitle
-                            )
-                        }
-                    )
+                    garageShopProfile(collection)
                 } label: {
                     HStack(spacing: 8) {
                         Text("View all \(collection.items.count) sales")
@@ -1127,11 +1075,11 @@ struct SponsoredContentView: View {
         .padding(14)
         .background(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color.white.opacity(0.48))
+                .fill(Color(.systemBackground).opacity(0.6))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(Color.white.opacity(0.18), lineWidth: 1)
+                .stroke(Color(.separator).opacity(0.35), lineWidth: 0.5)
         )
     }
 

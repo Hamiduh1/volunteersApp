@@ -3,26 +3,43 @@ import FirebaseCore
 
 struct BulletinBadge: View {
     let ad: AdvertisementRecord
+    var onDark = false
 
     var body: some View {
         let filled = ad.isLostUrgent || ad.isResolved || ad.bulletinType == .found || ad.isFoundDocument
         Text(ad.bulletinBadgeTitle)
             .font(.caption2.weight(.heavy))
             .tracking(0.4)
-            .foregroundStyle(filled ? Color.white : ad.bulletinTint)
+            .foregroundStyle(onDark ? (ad.bulletinBoldGradient.last ?? ad.bulletinTint) : (filled ? Color.white : ad.bulletinTint))
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(
                 Capsule(style: .continuous)
-                    .fill(filled ? ad.bulletinTint : ad.bulletinTint.opacity(0.14))
+                    .fill(onDark ? Color.white : (filled ? ad.bulletinTint : ad.bulletinTint.opacity(0.14)))
             )
+    }
+}
+
+/// Neighbouring cards alternate tones so each post reads as its own block.
+enum BulletinCardTone {
+    case bold
+    case soft
+
+    static func forPosition(_ index: Int) -> BulletinCardTone {
+        index.isMultiple(of: 2) ? .bold : .soft
     }
 }
 
 struct BulletinAdCard: View {
     let ad: AdvertisementRecord
     var isOwner = false
+    var tone: BulletinCardTone = .soft
     var onOpen: () -> Void = {}
+
+    private var isBold: Bool { tone == .bold }
+    private var primaryText: Color { isBold ? .white : (ad.isResolved ? .secondary : .primary) }
+    private var secondaryText: Color { isBold ? .white.opacity(0.8) : .secondary }
+    private var accent: Color { isBold ? .white : ad.bulletinTint }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -30,48 +47,51 @@ struct BulletinAdCard: View {
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: ad.bulletinType.iconName)
                         .font(.headline)
-                        .foregroundStyle(ad.bulletinTint)
+                        .foregroundStyle(accent)
                         .frame(width: 44, height: 44)
-                        .background(ad.bulletinTint.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .background(
+                            (isBold ? Color.white.opacity(0.18) : ad.bulletinTint.opacity(0.14)),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
                         .accessibilityHidden(true)
 
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 6) {
-                            BulletinBadge(ad: ad)
+                            BulletinBadge(ad: ad, onDark: isBold)
                             if isOwner {
                                 Text("Yours")
                                     .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(secondaryText)
                             }
                             Spacer(minLength: 4)
                             if let posted = ad.sponsoredRelativePostedLabel {
                                 Text(posted)
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(secondaryText)
                             }
                         }
                         Text(ad.title ?? "Untitled")
                             .font(.headline)
-                            .foregroundStyle(ad.isResolved ? .secondary : .primary)
+                            .foregroundStyle(primaryText)
                             .strikethrough(ad.isResolved)
                             .multilineTextAlignment(.leading)
                             .lineLimit(2)
                         if !ad.bulletinSnippet.isEmpty {
                             Text(ad.bulletinSnippet)
                                 .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(secondaryText)
                                 .lineLimit(1)
                         }
                         if let place = ad.bulletinLocation {
                             Label(place, systemImage: "mappin.and.ellipse")
                                 .font(.footnote.weight(.medium))
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(primaryText)
                                 .lineLimit(1)
                         }
                         if let when = ad.bulletinWhenText {
                             Label(when, systemImage: ad.bulletinType == .ad ? "clock" : "calendar")
                                 .font(.footnote)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(secondaryText)
                                 .lineLimit(1)
                         }
                     }
@@ -81,6 +101,10 @@ struct BulletinAdCard: View {
                         MarketplaceCoverImage(media: photo)
                             .frame(width: 60, height: 60)
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(isBold ? Color.white.opacity(0.35) : Color.clear, lineWidth: 1)
+                            )
                             .accessibilityHidden(true)
                     }
                 }
@@ -88,40 +112,69 @@ struct BulletinAdCard: View {
             }
             .buttonStyle(.plain)
 
-            Divider()
+            Rectangle()
+                .fill(isBold ? Color.white.opacity(0.2) : Color(.separator))
+                .frame(height: 0.5)
 
             HStack(spacing: 12) {
                 HStack(spacing: 10) {
                     ForEach(ad.bulletinContactMethods) { method in
                         Image(systemName: method.iconName)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(secondaryText)
                             .accessibilityLabel(method.title)
                     }
                 }
                 Spacer(minLength: 0)
                 if let label = ad.bulletinExpiryLabel {
+                    let soon = (ad.bulletinDaysLeft ?? 99) <= 2
                     Text(label)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle((ad.bulletinDaysLeft ?? 99) <= 2 ? Color.orange : Color.secondary)
+                        .font(.caption.weight(soon ? .bold : .semibold))
+                        .foregroundStyle(soon ? (isBold ? Color.white : Color.orange) : secondaryText)
+                        .padding(.horizontal, soon && isBold ? 8 : 0)
+                        .padding(.vertical, soon && isBold ? 3 : 0)
+                        .background(Capsule().fill(soon && isBold ? Color.white.opacity(0.25) : Color.clear))
                 }
                 ShareLink(item: ad.bulletinShareText) {
                     Image(systemName: "square.and.arrow.up")
                         .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(accent)
                         .frame(width: 32, height: 28)
                 }
                 .accessibilityLabel("Share")
             }
         }
         .padding(14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background { cardBackground }
         .overlay {
-            if ad.isLostUrgent {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(Color.red.opacity(0.35), lineWidth: 1)
-            }
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(borderColor, lineWidth: ad.isLostUrgent ? 1.5 : 1)
         }
+        .shadow(color: isBold ? (ad.bulletinBoldGradient.last ?? ad.bulletinTint).opacity(0.3) : .clear, radius: 10, y: 5)
         .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private var cardBackground: some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        if isBold {
+            shape.fill(
+                LinearGradient(
+                    colors: ad.bulletinBoldGradient,
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+        } else {
+            shape
+                .fill(Color(.secondarySystemGroupedBackground))
+                .overlay(shape.fill(ad.bulletinTint.opacity(0.07)))
+        }
+    }
+
+    private var borderColor: Color {
+        if ad.isLostUrgent { return isBold ? Color.white.opacity(0.5) : Color.red.opacity(0.45) }
+        return isBold ? Color.white.opacity(0.12) : ad.bulletinTint.opacity(0.22)
     }
 }
 
@@ -179,6 +232,15 @@ struct BulletinBoardList: View {
         ].filter { !$0.items.isEmpty }
     }
 
+    /// Position across all sections, so tones keep alternating over section breaks.
+    private var cardPositions: [String: Int] {
+        var positions: [String: Int] = [:]
+        for (index, ad) in sections.flatMap(\.items).enumerated() {
+            positions[ad.sponsoredStableRowId] = index
+        }
+        return positions
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             filterChips
@@ -202,6 +264,7 @@ struct BulletinBoardList: View {
                 }
                 .padding(.vertical, 12)
             } else {
+                let positions = cardPositions
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(sections) { section in
                         Text(section.title)
@@ -210,7 +273,11 @@ struct BulletinBoardList: View {
                             .padding(.top, 6)
                             .accessibilityAddTraits(.isHeader)
                         ForEach(section.items, id: \.sponsoredStableRowId) { ad in
-                            BulletinAdCard(ad: ad, isOwner: ad.ownerId == viewerId) { onOpen(ad) }
+                            BulletinAdCard(
+                                ad: ad,
+                                isOwner: ad.ownerId == viewerId,
+                                tone: .forPosition(positions[ad.sponsoredStableRowId] ?? 0)
+                            ) { onOpen(ad) }
                         }
                     }
                 }

@@ -207,6 +207,28 @@ extension AdvertisementRecord {
         }
     }
 
+    /// Bright gradient for bold cards; deep enough for white text without turning muddy.
+    var bulletinBoldGradient: [Color] {
+        let sunset = [Color(red: 0.98, green: 0.47, blue: 0.20), Color(red: 0.91, green: 0.26, blue: 0.47)]
+        let rose = [Color(red: 0.93, green: 0.27, blue: 0.29), Color(red: 0.80, green: 0.16, blue: 0.42)]
+        let mint = [Color(red: 0.13, green: 0.66, blue: 0.40), Color(red: 0.05, green: 0.56, blue: 0.58)]
+        let ocean = [Color(red: 0.20, green: 0.50, blue: 0.96), Color(red: 0.36, green: 0.33, blue: 0.90)]
+        let violet = [Color(red: 0.38, green: 0.35, blue: 0.92), Color(red: 0.60, green: 0.30, blue: 0.88)]
+        if isResolved { return mint }
+        switch bulletinDocumentState {
+        case .lost: return rose
+        case .found: return mint
+        case nil:
+            switch bulletinType {
+            case .lost: return rose
+            case .found: return mint
+            case .notice: return ocean
+            case .document: return violet
+            case .ad: return sunset
+            }
+        }
+    }
+
     var bulletinContactMethods: [BulletinContactMethod] {
         let hasPhone = !(ownerPhone ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard let raw = contactMethods, !raw.isEmpty else {

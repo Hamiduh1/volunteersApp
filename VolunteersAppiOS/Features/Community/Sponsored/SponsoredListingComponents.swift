@@ -191,6 +191,120 @@ struct SponsoredGarageCompactCard: View {
     }
 }
 
+/// Fixed-size sale box for 2-column grids: every tile has the same cover, line count and height.
+struct GarageSaleTile: View {
+    let sale: GarageSaleRecord
+    var distanceText: String? = nil
+    var isSaved = false
+
+    static let coverHeight: CGFloat = 112
+    static let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+
+    var body: some View {
+        let timing = sale.timing()
+        VStack(alignment: .leading, spacing: 0) {
+            cover
+                .frame(maxWidth: .infinity)
+                .frame(height: Self.coverHeight)
+                .clipped()
+                .overlay(alignment: .topLeading) { dateChip(timing: timing) }
+                .overlay(alignment: .topTrailing) {
+                    if isSaved {
+                        Image(systemName: "bookmark.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(6)
+                            .background(Color.black.opacity(0.45), in: Circle())
+                            .padding(6)
+                            .accessibilityLabel("Saved")
+                    }
+                }
+
+            VStack(alignment: .leading, spacing: 5) {
+                statusLine(timing: timing)
+                Text(sale.title ?? "Garage sale")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(timing.isEnded ? .secondary : .primary)
+                    .lineLimit(2, reservesSpace: true)
+                    .multilineTextAlignment(.leading)
+                Text(detailLine)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(timing.isLive ? Color.green.opacity(0.55) : Color(.separator).opacity(0.4), lineWidth: timing.isLive ? 1.5 : 0.5)
+        )
+        .opacity(timing.isEnded ? 0.65 : 1)
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var detailLine: String {
+        [sale.garageType.title, sale.garageAreaLine, distanceText].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private var cover: some View {
+        if let photo = sale.garagePhotos.first {
+            MarketplaceCoverImage(media: photo)
+        } else {
+            ZStack {
+                LinearGradient(
+                    colors: [sale.garageType.tint.opacity(0.75), sale.garageType.tint.opacity(0.4)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                Image(systemName: sale.garageType.iconName)
+                    .font(.system(size: 30, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func dateChip(timing: GarageSaleTiming) -> some View {
+        if let date = sale.garageCalendarDate() {
+            VStack(spacing: 0) {
+                Text(date.formatted(.dateTime.month(.abbreviated)).uppercased())
+                    .font(.system(size: 9, weight: .heavy))
+                    .foregroundStyle(timing.isEnded ? Color.secondary : sale.garageType.tint)
+                Text(date.formatted(.dateTime.day()))
+                    .font(.system(size: 17, weight: .bold, design: .rounded))
+                    .foregroundStyle(.primary)
+            }
+            .frame(width: 38, height: 38)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .padding(8)
+        }
+    }
+
+    /// Always one line, so tiles without dates line up with the rest.
+    @ViewBuilder
+    private func statusLine(timing: GarageSaleTiming) -> some View {
+        if let label = timing.shortLabel {
+            HStack(spacing: 4) {
+                if timing.isLive { Circle().fill(Color.green).frame(width: 6, height: 6) }
+                Text(label)
+            }
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(timing.isLive ? Color.green : timing.tint)
+            .lineLimit(1)
+        } else {
+            Text(sale.sponsoredRelativePostedLabel.map { "Posted \($0)" } ?? "Garage sale")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+    }
+}
+
 struct SponsoredAdDiscoverGridTile: View {
     let tile: SponsoredAdMediaTile
 

@@ -32,8 +32,8 @@ struct MyBulletinAdsView: View {
                     Text("Ads come down automatically when their 7 or 30 days run out, or 24 hours after you mark them resolved.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    ForEach(mine, id: \.sponsoredStableRowId) { ad in
-                        BulletinAdCard(ad: ad, isOwner: true) { selected = ad }
+                    ForEach(Array(mine.enumerated()), id: \.element.sponsoredStableRowId) { index, ad in
+                        BulletinAdCard(ad: ad, isOwner: true, tone: .forPosition(index)) { selected = ad }
                     }
                 }
             }

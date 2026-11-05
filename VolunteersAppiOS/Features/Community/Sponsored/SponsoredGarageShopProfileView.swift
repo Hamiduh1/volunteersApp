@@ -60,10 +60,10 @@ struct SponsoredGarageShopProfileView: View {
                 } else if !shopIsOpen {
                     shopClosedBanner
                 }
-                shopCommerceNote
                 profileSearchField
-                mediaGridSection
                 listingsSection
+                mediaGridSection
+                shopCommerceNote
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
@@ -308,10 +308,14 @@ struct SponsoredGarageShopProfileView: View {
 
     @ViewBuilder
     private var listingsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let savedIds = GarageSavedSales.ids(from: savedRaw)
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Sales")
                     .font(.headline.weight(.semibold))
+                Text("\(shopListings.count)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
                 Text("Soonest first")
                     .font(.caption)
@@ -322,32 +326,21 @@ struct SponsoredGarageShopProfileView: View {
                 Text(profileSearchQuery.isEmpty ? "No sales coming up right now." : "No sales match your search.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 100)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             } else {
-                LazyVStack(spacing: 10) {
+                LazyVGrid(columns: GarageSaleTile.columns, spacing: 10) {
                     ForEach(shopListings, id: \.sponsoredStableRowId) { sale in
                         Button {
                             selectedSale = sale
                         } label: {
-                            SponsoredGarageCompactCard(
-                                sale: sale,
-                                badge: nil,
-                                isSaved: GarageSavedSales.ids(from: savedRaw).contains(sale.sponsoredStableRowId)
-                            )
+                            GarageSaleTile(sale: sale, isSaved: savedIds.contains(sale.sponsoredStableRowId))
                         }
                         .buttonStyle(.plain)
                     }
                 }
             }
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(.ultraThinMaterial)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(Color.white.opacity(0.14), lineWidth: 1)
-        )
     }
 
     @ViewBuilder
