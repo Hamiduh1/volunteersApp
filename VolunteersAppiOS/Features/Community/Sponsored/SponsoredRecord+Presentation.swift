@@ -1,4 +1,5 @@
 import Foundation
+import MapKit
 import FirebaseFirestore
 
 enum SponsoredFeedLayout: String, CaseIterable, Identifiable {
@@ -222,13 +223,17 @@ enum SponsoredHubSupport {
         blockedUserIds: Set<String> = []
     ) -> [GarageSaleRecord] {
         let cleanViewerId = viewerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let now = Date()
         return sales.filter { sale in
             let ownerId = (sale.ownerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !ownerId.isEmpty else { return false }
+            guard !ownerId.isEmpty, sale.isDeleted != true else { return false }
+            if (sale.status ?? "").uppercased() == "DELETED" { return false }
             if !blockedUserIds.isEmpty, blockedUserIds.contains(ownerId) {
                 return false
             }
+            // Owners keep seeing their ended sales until the cleanup job removes them.
             if !cleanViewerId.isEmpty, ownerId == cleanViewerId { return true }
+            if sale.timing(now: now).isEnded { return false }
             return isGarageShopOpen(ownerId: ownerId, shopProfiles: shopProfiles)
         }
     }
@@ -296,9 +301,7 @@ enum SponsoredHubSupport {
             }
             return sale.sponsoredSellerDisplayName.lowercased() == cleanName
         }
-        .sorted {
-            ($0.timestamp?.dateValue() ?? .distantPast) > ($1.timestamp?.dateValue() ?? .distantPast)
-        }
+        .sorted { GarageSaleRecord.timelineOrder($0, $1) }
     }
 
     private static func adCollectionKey(for ad: AdvertisementRecord) -> String {
@@ -424,5 +427,25 @@ extension GarageSaleRecord {
         guard !address.isEmpty else { return nil }
         let encoded = address.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? address
         return URL(string: "http://maps.apple.com/?q=\(encoded)")
+    }
+}
+
+enum SponsoredPlaceLookup {
+    /// A short "street, city" name for a coordinate, or nil if the lookup fails.
+    static func placeName(for coordinate: CLLocationCoordinate2D) async -> String? {
+        let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+        guard let request = MKReverseGeocodingRequest(location: location),
+              let item = try? await request.mapItems.first else { return nil }
+        let street = item.addressRepresentations?
+            .fullAddress(includingRegion: false, singleLine: true)?
+            .split(separator: ",")
+            .first
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+        let parts = [street ?? item.name, item.addressRepresentations?.cityName]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+        var unique: [String] = []
+        for part in parts where !unique.contains(part) { unique.append(part) }
+        return unique.isEmpty ? nil : unique.joined(separator: ", ")
     }
 }

@@ -6,10 +6,10 @@ struct SponsoredGarageShopProfileView: View {
     let shopName: String
     @ObservedObject var viewModel: SponsoredContentViewModel
     let onOpenGallery: (_ items: [GarageSaleMediaRecord], _ startIndex: Int, _ backTitle: String) -> Void
-    let onPay: (GarageSaleRecord) -> Void
 
     @State private var profileSearchQuery = ""
     @State private var selectedSale: GarageSaleRecord?
+    @AppStorage(GarageSavedSales.storageKey) private var savedRaw = ""
 
     private var shopListings: [GarageSaleRecord] {
         let source = isOwnShop
@@ -22,18 +22,7 @@ struct SponsoredGarageShopProfileView: View {
         )
         let query = profileSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !query.isEmpty else { return base }
-        return base.filter { sale in
-            [
-                sale.title ?? "",
-                sale.description ?? "",
-                sale.contactName ?? "",
-                sale.address ?? "",
-                sale.city ?? ""
-            ]
-            .joined(separator: " ")
-            .lowercased()
-            .contains(query)
-        }
+        return base.filter { $0.garageSearchText.contains(query) }
     }
 
     private var mediaTiles: [SponsoredGarageMediaTile] {
@@ -86,15 +75,7 @@ struct SponsoredGarageShopProfileView: View {
         .refreshable { await viewModel.refresh(for: user) }
         .sheet(item: $selectedSale) { sale in
             NavigationStack {
-                SponsoredGarageDetailSheet(
-                    user: user,
-                    viewModel: viewModel,
-                    sale: sale,
-                    onPay: {
-                        selectedSale = nil
-                        onPay(sale)
-                    }
-                )
+                GarageSaleDetailView(user: user, viewModel: viewModel, listing: sale)
             }
         }
     }
@@ -149,8 +130,8 @@ struct SponsoredGarageShopProfileView: View {
                 }
                 Text(
                     isOwnShop ?
-                        "Keep listings fresh, share pickup details, and confirm checkout when buyers are ready." :
-                        "Browse the shop gallery, open a listing, and confirm details before you pay."
+                        "Your sales come down the day after they end. Edit, end early or post your next one anytime." :
+                        "Open a sale for dates, directions and ways to pay."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -158,7 +139,7 @@ struct SponsoredGarageShopProfileView: View {
             }
 
             HStack(spacing: 10) {
-                statChip(value: "\(shopListings.count)", label: "Listings", tint: .green)
+                statChip(value: "\(shopListings.count)", label: "Sales", tint: .green)
                 statChip(value: "\(mediaTiles.count)", label: "Media", tint: .teal)
                 statChip(value: "\(activeAreasCount)", label: "Areas", tint: .mint)
             }
@@ -251,9 +232,9 @@ struct SponsoredGarageShopProfileView: View {
             Image(systemName: "bolt.shield.fill")
                 .foregroundStyle(.green)
             VStack(alignment: .leading, spacing: 4) {
-                Text("Checkout stays listing-led")
+                Text("Pay per sale")
                     .font(.subheadline.weight(.semibold))
-                Text("Buyers confirm payment from each listing they open, and pickup details stay attached to that sale.")
+                Text("Each sale lists how the seller takes payment. Card payments in the app go straight to the seller's payout account.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -329,16 +310,16 @@ struct SponsoredGarageShopProfileView: View {
     private var listingsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                Text("All Listings")
+                Text("Sales")
                     .font(.headline.weight(.semibold))
                 Spacer(minLength: 0)
-                Text("Tap for contact and checkout")
+                Text("Soonest first")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             if shopListings.isEmpty {
-                Text(profileSearchQuery.isEmpty ? "No active listings right now." : "No listings match your search.")
+                Text(profileSearchQuery.isEmpty ? "No sales coming up right now." : "No sales match your search.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
@@ -347,7 +328,11 @@ struct SponsoredGarageShopProfileView: View {
                         Button {
                             selectedSale = sale
                         } label: {
-                            SponsoredGarageCompactCard(sale: sale, badge: nil)
+                            SponsoredGarageCompactCard(
+                                sale: sale,
+                                badge: nil,
+                                isSaved: GarageSavedSales.ids(from: savedRaw).contains(sale.sponsoredStableRowId)
+                            )
                         }
                         .buttonStyle(.plain)
                     }

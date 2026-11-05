@@ -2679,6 +2679,16 @@ struct GarageSaleRecord: Codable, Identifiable {
     var media: [GarageSaleMediaRecord]?
     var ownerId: String?
     var timestamp: Timestamp?
+    var saleType: String?
+    /// First day at opening time; `endsAt` is the last day at closing time.
+    var startsAt: Timestamp?
+    var endsAt: Timestamp?
+    var categories: [String]?
+    var paymentOptions: [String]?
+    var notes: String?
+    var status: String?
+    var isDeleted: Bool?
+    var updatedAt: Timestamp?
 }
 
 struct GarageShopProfileRecord: Codable, Identifiable {

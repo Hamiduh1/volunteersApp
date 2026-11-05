@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import CoreLocation
 import FirebaseCore
 
 private enum SponsoredHubBrowseTab: String, CaseIterable, Identifiable {
@@ -19,13 +20,14 @@ struct SponsoredContentView: View {
     @State private var pendingDeleteAd: AdvertisementRecord?
     @State private var selectedBrowseAd: AdvertisementRecord?
     @State private var selectedBrowseGarageSale: GarageSaleRecord?
-    @State private var paymentTargetSale: GarageSaleRecord?
     @AppStorage("sponsored.adsFeedLayout") private var adsFeedLayoutRaw = SponsoredFeedLayout.shops.rawValue
     @AppStorage("sponsored.garageFeedLayout") private var garageFeedLayoutRaw = SponsoredFeedLayout.shops.rawValue
-    @State private var payAmountText = ""
-    @State private var isSubmittingGaragePayment = false
     @State private var adsSearchQuery = ""
     @State private var garageSearchQuery = ""
+    @State private var garageWhen: GarageWhenFilter = .all
+    @State private var garageNearMe = false
+    @StateObject private var garageLocation = MarketplaceLocationRequester()
+    @AppStorage(GarageSavedSales.storageKey) private var garageSavedRaw = ""
     @State private var feedMediaViewer: SponsoredFeedMediaViewerContext?
     @State private var showAIAssistant = false
     @State private var hubTab: SponsoredHubBrowseTab = .overview
@@ -61,11 +63,6 @@ struct SponsoredContentView: View {
 
     private var visibleGarageCount: Int {
         viewModel.visibleGarageSales(for: user.uid).count
-    }
-
-    private func beginGarageSalePayment(for sale: GarageSaleRecord) {
-        guard viewModel.prepareGarageSalePayment(buyer: user, sale: sale) else { return }
-        paymentTargetSale = sale
     }
 
     var body: some View {
@@ -112,7 +109,7 @@ struct SponsoredContentView: View {
                     } label: {
                         loopNavigatorCard(
                             title: "Garage Sale",
-                            subtitle: "Post local sales, chat with buyers, and manage payments.",
+                            subtitle: "Yard, moving and estate sales near you, soonest first.",
                             countText: "\(visibleGarageCount)",
                             icon: "storefront.fill",
                             gradient: [Color(red: 0.12, green: 0.30, blue: 0.24), Color(red: 0.17, green: 0.48, blue: 0.39)]
@@ -216,7 +213,7 @@ struct SponsoredContentView: View {
                 Button {
                     showCreateGarageSale = true
                 } label: {
-                    Label("Garage sale", systemImage: "storefront.fill")
+                    Label("Post a sale", systemImage: "storefront.fill")
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 16)
                         .frame(minHeight: 44)
@@ -247,7 +244,7 @@ struct SponsoredContentView: View {
         }
         .sheet(isPresented: $showCreateGarageSale) {
             NavigationStack {
-                CreateGarageSaleView(user: user, viewModel: viewModel) {
+                PostGarageSaleView(user: user, viewModel: viewModel) {
                     showCreateGarageSale = false
                 }
             }
@@ -285,55 +282,6 @@ struct SponsoredContentView: View {
                 }
             }
             Button("Cancel", role: .cancel) { pendingDeleteAd = nil }
-        }
-        .sheet(isPresented: Binding(
-            get: { paymentTargetSale != nil },
-            set: { if !$0 {
-                paymentTargetSale = nil
-                payAmountText = ""
-                isSubmittingGaragePayment = false
-            } }
-        )) {
-            if let sale = paymentTargetSale {
-                NavigationStack {
-                    GarageSalePaymentSheet(
-                        saleTitle: sale.title ?? "Garage Sale",
-                        platformFeeRate: viewModel.publicFees?.garageSalePlatformFeeRate ?? 0.02,
-                        amountText: $payAmountText,
-                        isSubmitting: isSubmittingGaragePayment,
-                        onCancel: {
-                            paymentTargetSale = nil
-                            payAmountText = ""
-                            isSubmittingGaragePayment = false
-                        },
-                        onPayNow: { fundingPreference in
-                            let trimmed = payAmountText.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard let amount = Double(trimmed),
-                                  amount.isFinite,
-                                  amount > 0,
-                                  amount <= 50_000,
-                                  let saleId = sale.id,
-                                  !saleId.isEmpty
-                            else { return }
-                            Task {
-                                isSubmittingGaragePayment = true
-                                defer { isSubmittingGaragePayment = false }
-                                let ok = await viewModel.submitGarageSalePayment(
-                                    buyer: user,
-                                    sellerId: sale.ownerId ?? "",
-                                    garageSaleId: saleId,
-                                    amount: amount,
-                                    fundingPreference: fundingPreference
-                                )
-                                if ok {
-                                    paymentTargetSale = nil
-                                    payAmountText = ""
-                                }
-                            }
-                        }
-                    )
-                }
-            }
         }
         .task {
             viewModel.startObservers(for: user)
@@ -396,15 +344,7 @@ struct SponsoredContentView: View {
         }
         .sheet(item: $selectedBrowseGarageSale) { sale in
             NavigationStack {
-                SponsoredGarageDetailSheet(
-                    user: user,
-                    viewModel: viewModel,
-                    sale: sale,
-                    onPay: {
-                        beginGarageSalePayment(for: sale)
-                        selectedBrowseGarageSale = nil
-                    }
-                )
+                GarageSaleDetailView(user: user, viewModel: viewModel, listing: sale)
             }
         }
     }
@@ -489,13 +429,13 @@ struct SponsoredContentView: View {
         VStack(spacing: 14) {
             loopScreenHeader(
                 title: "Garage Sale",
-                subtitle: "Share listings, connect with buyers, and collect sales.",
+                subtitle: "Yard, moving and estate sales near you, soonest first.",
                 icon: "storefront.fill",
                 gradient: [Color(red: 0.12, green: 0.30, blue: 0.24), Color(red: 0.17, green: 0.48, blue: 0.39)],
                 feeFootnote: garageLoopFeeFootnote
             )
             SponsoredSearchBar(
-                placeholder: "Search garage sales…",
+                placeholder: "Search furniture, tools, a street…",
                 text: $garageSearchQuery
             )
             garageSalesSection
@@ -584,8 +524,7 @@ struct SponsoredContentView: View {
                                             startIndex: startIndex,
                                             backTitle: backTitle
                                         )
-                                    },
-                                    onPay: { beginGarageSalePayment(for: $0) }
+                                    }
                                 )
                             } label: {
                                 Label("My garage (\(myGarageCount))", systemImage: "storefront.fill")
@@ -727,7 +666,7 @@ struct SponsoredContentView: View {
             VStack(spacing: 14) {
                 loopScreenHeader(
                     title: "Garage Sale",
-                    subtitle: "Share listings, connect with buyers, and collect sales.",
+                    subtitle: "Yard, moving and estate sales near you, soonest first.",
                     icon: "storefront.fill",
                     gradient: [Color(red: 0.12, green: 0.30, blue: 0.24), Color(red: 0.17, green: 0.48, blue: 0.39)],
                     feeFootnote: garageLoopFeeFootnote
@@ -738,7 +677,7 @@ struct SponsoredContentView: View {
                 }
 
                 SponsoredSearchBar(
-                    placeholder: "Search garage sales…",
+                    placeholder: "Search furniture, tools, a street…",
                     text: $garageSearchQuery
                 )
 
@@ -997,23 +936,9 @@ struct SponsoredContentView: View {
     private var garageSalesSection: some View {
         let query = garageSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let baseSales = viewModel.visibleGarageSales(for: user.uid)
-        let filteredSales: [GarageSaleRecord] = {
-            guard !query.isEmpty else { return baseSales }
-            return baseSales.filter { sale in
-                let fields = [
-                    sale.title ?? "",
-                    sale.description ?? "",
-                    sale.contactName ?? "",
-                    sale.contactPhone ?? "",
-                    sale.contactEmail ?? "",
-                    sale.address ?? "",
-                    sale.city ?? "",
-                    sale.state ?? "",
-                    sale.postalCode ?? ""
-                ]
-                return fields.joined(separator: " ").lowercased().contains(query)
-            }
-        }()
+        let savedIds = GarageSavedSales.ids(from: garageSavedRaw)
+        let origin = garageNearMe ? garageOrigin : nil
+        let filteredSales = garageFilteredSales(base: baseSales, query: query, savedIds: savedIds, origin: origin)
         let collections = SponsoredHubSupport.garageCollections(
             from: filteredSales,
             shopProfiles: viewModel.garageShopProfilesByOwnerId,
@@ -1035,8 +960,8 @@ struct SponsoredContentView: View {
                 if !filteredSales.isEmpty {
                     Text(
                         garageFeedLayout == .shops
-                            ? "\(filteredSales.count) listings • \(collections.count) shops. Tap a seller for the full gallery."
-                            : "Browse every photo and video across garage sales. Tap a tile for listing details."
+                            ? "\(filteredSales.count) \(filteredSales.count == 1 ? "sale" : "sales") from \(collections.count) \(collections.count == 1 ? "seller" : "sellers"), soonest first."
+                            : "Every photo from sales near you. Tap one for dates and directions."
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -1049,6 +974,8 @@ struct SponsoredContentView: View {
                 }
                 .pickerStyle(.segmented)
 
+                garageWhenChips(base: baseSales, savedIds: savedIds)
+
                 if viewModel.isLoading && filteredSales.isEmpty {
                     if garageFeedLayout == .discover {
                         SponsoredDiscoverSkeletonGrid()
@@ -1057,11 +984,11 @@ struct SponsoredContentView: View {
                     }
                 } else if filteredSales.isEmpty {
                     SponsoredEmptyStateView(
-                        title: query.isEmpty ? "No garage sales yet" : "No results",
-                        subtitle: query.isEmpty
-                            ? "Create a listing so buyers can contact you and pay for total sales."
-                            : "Try a different search term.",
-                        actionTitle: "Create Garage Sale"
+                        title: garageEmptyTitle(query: query),
+                        subtitle: query.isEmpty && garageWhen == .all
+                            ? "Having a sale? Post it free and it comes down the day after it ends."
+                            : "Try another day or search term.",
+                        actionTitle: "Post a sale"
                     ) {
                         showCreateGarageSale = true
                     }
@@ -1117,8 +1044,7 @@ struct SponsoredContentView: View {
                             startIndex: startIndex,
                             backTitle: backTitle
                         )
-                    },
-                    onPay: { beginGarageSalePayment(for: $0) }
+                    }
                 )
             } label: {
                 garageCollectionHeader(collection)
@@ -1155,7 +1081,12 @@ struct SponsoredContentView: View {
                 Button {
                     selectedBrowseGarageSale = featured
                 } label: {
-                    SponsoredGarageCompactCard(sale: featured, badge: "Featured")
+                    SponsoredGarageCompactCard(
+                        sale: featured,
+                        badge: collection.items.count > 1 ? "Next up" : nil,
+                        distanceText: featured.distanceText(from: garageNearMe ? garageOrigin : nil),
+                        isSaved: GarageSavedSales.ids(from: garageSavedRaw).contains(featured.sponsoredStableRowId)
+                    )
                 }
                 .buttonStyle(.plain)
             }
@@ -1173,12 +1104,11 @@ struct SponsoredContentView: View {
                                 startIndex: startIndex,
                                 backTitle: backTitle
                             )
-                        },
-                        onPay: { beginGarageSalePayment(for: $0) }
+                        }
                     )
                 } label: {
                     HStack(spacing: 8) {
-                        Text("View all \(collection.items.count) listings")
+                        Text("View all \(collection.items.count) sales")
                             .font(.subheadline.weight(.semibold))
                         Spacer(minLength: 0)
                         Image(systemName: "arrow.right.circle.fill")
@@ -1227,7 +1157,7 @@ struct SponsoredContentView: View {
                 Text(collection.title)
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(.primary)
-                Text("\(collection.items.count) listings • \(collection.mediaCount) photos and videos")
+                Text(garageCollectionSubtitle(collection))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -1253,6 +1183,82 @@ struct SponsoredContentView: View {
                 .font(.caption.weight(.bold))
                 .foregroundStyle(.tertiary)
         }
+    }
+
+    private var garageOrigin: CLLocation? {
+        garageLocation.latestCoordinate.map { CLLocation(latitude: $0.latitude, longitude: $0.longitude) }
+    }
+
+    private func garageFilteredSales(
+        base: [GarageSaleRecord],
+        query: String,
+        savedIds: Set<String>,
+        origin: CLLocation?
+    ) -> [GarageSaleRecord] {
+        let matching = base.filter { sale in
+            (query.isEmpty || sale.garageSearchText.contains(query)) && sale.matches(garageWhen, savedIds: savedIds)
+        }
+        guard let origin else { return matching }
+        return matching.enumerated().sorted { lhs, rhs in
+            let a = lhs.element.garageCoordinate?.distance(from: origin) ?? .greatestFiniteMagnitude
+            let b = rhs.element.garageCoordinate?.distance(from: origin) ?? .greatestFiniteMagnitude
+            return a != b ? a < b : lhs.offset < rhs.offset
+        }
+        .map(\.element)
+    }
+
+    private func garageEmptyTitle(query: String) -> String {
+        if !query.isEmpty { return "No results" }
+        switch garageWhen {
+        case .all: return "No sales coming up"
+        case .today: return "Nothing on today"
+        case .weekend: return "Nothing this weekend yet"
+        case .upcoming: return "No upcoming sales"
+        case .saved: return "No saved sales"
+        }
+    }
+
+    private func garageCollectionSubtitle(_ collection: SponsoredGarageCollection) -> String {
+        let live = collection.items.filter { $0.timing().isLive }.count
+        let count = "\(collection.items.count) \(collection.items.count == 1 ? "sale" : "sales")"
+        if live > 0 { return "\(count) · \(live) open now" }
+        if let next = collection.items.first?.timing().shortLabel { return "\(count) · next \(next.lowercased())" }
+        return count
+    }
+
+    @ViewBuilder
+    private func garageWhenChips(base: [GarageSaleRecord], savedIds: Set<String>) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(GarageWhenFilter.allCases) { filter in
+                    let count = base.filter { $0.matches(filter, savedIds: savedIds) }.count
+                    garageChip(
+                        title: filter == .all ? filter.rawValue : "\(filter.rawValue) \(count)",
+                        icon: filter.iconName,
+                        isOn: garageWhen == filter
+                    ) {
+                        garageWhen = filter
+                    }
+                }
+                garageChip(title: "Near me", icon: "location.fill", isOn: garageNearMe) {
+                    garageNearMe.toggle()
+                    if garageNearMe { garageLocation.requestLocation() }
+                }
+            }
+        }
+    }
+
+    private func garageChip(title: String, icon: String, isOn: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .foregroundStyle(isOn ? Color(.systemBackground) : Color.primary)
+                .background(isOn ? Color.primary : Color(.tertiarySystemFill), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
     private var dynamicFeeSummaryLine: String {
@@ -1649,7 +1655,7 @@ private extension GarageSaleMediaRecord {
     }
 }
 
-private enum SponsoredHubFeeFormatting {
+enum SponsoredHubFeeFormatting {
     static func usd(_ value: Double) -> String {
         let f = NumberFormatter()
         f.numberStyle = .currency
@@ -1818,99 +1824,5 @@ private struct SponsoredSkeletonListView: View {
         }
         .allowsHitTesting(false)
         .blendMode(.plusLighter)
-    }
-}
-
-private struct GarageSalePaymentSheet: View {
-    let saleTitle: String
-    let platformFeeRate: Double
-    @Binding var amountText: String
-    let isSubmitting: Bool
-    let onCancel: () -> Void
-    let onPayNow: (GarageSaleCheckoutFundingPreference) -> Void
-    @State private var fundingPreference: GarageSaleCheckoutFundingPreference = .stripeCard
-
-    /// Parsed amount for display and Pay; rejects non-finite, non-positive, or absurdly large values.
-    private var validatedAmount: Double? {
-        let t = amountText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty, let v = Double(t), v.isFinite, v > 0, v <= 50_000 else { return nil }
-        return v
-    }
-
-    private var platformFee: Double { (validatedAmount ?? 0) * max(0, platformFeeRate) }
-    private var sellerNet: Double { max(0, (validatedAmount ?? 0) - platformFee) }
-
-    private var platformFeePercentLabel: String {
-        SponsoredHubFeeFormatting.percentLabel(platformFeeRate)
-    }
-
-    var body: some View {
-        Form {
-            Section("Garage Sale") {
-                Text(saleTitle)
-                    .font(.headline)
-            }
-
-            Section("Payment Amount") {
-                TextField("Total sales amount", text: $amountText)
-                    .keyboardType(.decimalPad)
-                if !amountText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, validatedAmount == nil {
-                    Text("Enter a positive number up to $50,000 (use a dot for decimals).")
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
-            }
-
-            Section("Pay With") {
-                Text("Saved card")
-                Text("Card payments settle directly to the seller's Stripe-connected account.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            if validatedAmount != nil {
-                Section("Breakdown") {
-                    HStack {
-                        Text("Platform fee (\(platformFeePercentLabel))")
-                        Spacer()
-                        Text(currency(platformFee))
-                    }
-                    HStack {
-                        Text("Seller net")
-                        Spacer()
-                        Text(currency(sellerNet))
-                    }
-                    Text("The same rate is applied on the server when payment completes. Staff sellers may be exempt.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .listStyle(.insetGrouped)
-        .navigationTitle("Pay Garage Sale")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button("Cancel") { onCancel() }
-                    .disabled(isSubmitting)
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(action: { onPayNow(fundingPreference) }) {
-                    if isSubmitting {
-                        ProgressView()
-                    } else {
-                        Text(fundingPreference.buttonTitle)
-                    }
-                }
-                .disabled(validatedAmount == nil || isSubmitting)
-            }
-        }
-    }
-
-    private func currency(_ value: Double) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .currency
-        formatter.currencyCode = "USD"
-        return formatter.string(from: NSNumber(value: value)) ?? String(format: "$%.2f", value)
     }
 }

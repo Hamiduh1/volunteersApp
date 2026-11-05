@@ -16,29 +16,6 @@ enum SponsoredAdFundingPreference: String {
     }
 }
 
-enum GarageSaleCheckoutFundingPreference: String {
-    case stripeCard = "STRIPE_CARD"
-    case afriexMobileMoney = "AFRIEX_MOBILE_MONEY"
-
-    var buttonTitle: String {
-        switch self {
-        case .stripeCard:
-            return "Pay by card"
-        case .afriexMobileMoney:
-            return "Pay by mobile money"
-        }
-    }
-
-    var submittedMessage: String {
-        switch self {
-        case .stripeCard:
-            return "Card checkout submitted. Stripe is processing your saved card."
-        case .afriexMobileMoney:
-            return "Mobile money collection started. Approve the prompt on your phone to complete this purchase."
-        }
-    }
-}
-
 @MainActor
 final class SponsoredContentViewModel: ObservableObject {
     @Published private(set) var advertisements: [AdvertisementRecord] = []
@@ -95,13 +72,16 @@ final class SponsoredContentViewModel: ObservableObject {
         SponsoredHubSupport.pendingAdvertisements(from: advertisements, ownerId: ownerId)
     }
 
+    /// Soonest first; collections keep this order.
     func visibleGarageSales(for viewerId: String) -> [GarageSaleRecord] {
-        SponsoredHubSupport.visibleGarageSales(
+        let now = Date()
+        return SponsoredHubSupport.visibleGarageSales(
             from: garageSales,
             shopProfiles: garageShopProfilesByOwnerId,
             viewerId: viewerId,
             blockedUserIds: blockedUserIds
         )
+        .sorted { GarageSaleRecord.timelineOrder($0, $1, now: now) }
     }
 
     func isInvitationSent(to userId: String) -> Bool {
@@ -504,18 +484,7 @@ final class SponsoredContentViewModel: ObservableObject {
     @discardableResult
     func createGarageSale(
         user: AppSessionUser,
-        shopName: String,
-        title: String,
-        description: String,
-        contactName: String,
-        contactPhone: String,
-        contactEmail: String,
-        address: String,
-        city: String,
-        state: String,
-        postalCode: String,
-        latitude: Double?,
-        longitude: Double?,
+        draft: GarageSaleDraft,
         media: [CommunityAttachmentDraft]
     ) async -> Bool {
         isSubmittingGarageSale = true
@@ -531,18 +500,7 @@ final class SponsoredContentViewModel: ObservableObject {
         do {
             try await repository.createGarageSale(
                 user: user,
-                shopName: shopName,
-                title: title,
-                description: description,
-                contactName: contactName,
-                contactPhone: contactPhone,
-                contactEmail: contactEmail,
-                address: address,
-                city: city,
-                state: state,
-                postalCode: postalCode,
-                latitude: latitude,
-                longitude: longitude,
+                draft: draft,
                 media: media,
                 uploadProgress: media.isEmpty
                     ? nil
@@ -551,10 +509,76 @@ final class SponsoredContentViewModel: ObservableObject {
                     }
             )
             await refresh(for: user)
-            statusMessage = "Shop listing published."
+            statusMessage = "Your \(draft.saleType.title.lowercased()) is live."
             return true
         } catch {
             garageSaleFormError = AppErrorMapper.message(from: error)
+            return false
+        }
+    }
+
+    @discardableResult
+    func updateGarageSale(
+        user: AppSessionUser,
+        sale: GarageSaleRecord,
+        draft: GarageSaleDraft,
+        retainedMedia: [GarageSaleMediaRecord],
+        newMedia: [CommunityAttachmentDraft]
+    ) async -> Bool {
+        isSubmittingGarageSale = true
+        garageSaleFormError = nil
+        statusMessage = nil
+        uploadProgressFraction = newMedia.isEmpty ? nil : 0
+        defer {
+            isSubmittingGarageSale = false
+            uploadProgressFraction = nil
+        }
+
+        do {
+            try await repository.updateGarageSale(
+                user: user,
+                sale: sale,
+                draft: draft,
+                retainedMedia: retainedMedia,
+                newMedia: newMedia,
+                uploadProgress: newMedia.isEmpty
+                    ? nil
+                    : { [weak self] value in
+                        Task { @MainActor in self?.uploadProgressFraction = value }
+                    }
+            )
+            statusMessage = "Sale updated."
+            return true
+        } catch {
+            garageSaleFormError = AppErrorMapper.message(from: error)
+            return false
+        }
+    }
+
+    @discardableResult
+    func endGarageSale(_ sale: GarageSaleRecord) async -> Bool {
+        guard let saleId = sale.id, !saleId.isEmpty else { return false }
+        errorMessage = nil
+        do {
+            try await repository.endGarageSale(saleId: saleId)
+            statusMessage = "Sale ended. It's hidden now and removed tomorrow."
+            return true
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+            return false
+        }
+    }
+
+    @discardableResult
+    func deleteGarageSale(_ sale: GarageSaleRecord) async -> Bool {
+        guard let saleId = sale.id, !saleId.isEmpty else { return false }
+        errorMessage = nil
+        do {
+            try await repository.deleteGarageSale(saleId: saleId)
+            statusMessage = "Sale deleted."
+            return true
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
             return false
         }
     }
@@ -604,45 +628,23 @@ final class SponsoredContentViewModel: ObservableObject {
         return true
     }
 
-    @discardableResult
-    func submitGarageSalePayment(
-        buyer: AppSessionUser,
-        sellerId: String,
-        garageSaleId: String,
-        amount: Double,
-        fundingPreference: GarageSaleCheckoutFundingPreference
-    ) async -> Bool {
+    /// Returns the Stripe Checkout page, or nil with `errorMessage` set.
+    func startGarageSaleCheckout(buyer: AppSessionUser, sale: GarageSaleRecord, amount: Double) async -> URL? {
         errorMessage = nil
         statusMessage = nil
-
-        guard fundingPreference == .stripeCard else {
-            errorMessage = "Mobile money checkout is not available for seller payments. Use a card so the seller is paid through Stripe Connect."
-            return false
+        guard prepareGarageSalePayment(buyer: buyer, sale: sale), let saleId = sale.id, !saleId.isEmpty else {
+            if errorMessage == nil { errorMessage = "This sale can't take payments right now." }
+            return nil
         }
-
-        let cleanSellerId = sellerId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanSellerId.isEmpty else {
-            errorMessage = "Seller information is missing."
-            return false
+        guard !sale.timing().isEnded else {
+            errorMessage = "This sale has ended."
+            return nil
         }
-        guard isGarageShopPubliclyOpen(ownerId: cleanSellerId) else {
-            errorMessage = "This garage shop is closed right now. Try again when the seller reopens."
-            return false
-        }
-
         do {
-            try await repository.submitGarageSalePayment(
-                buyerUid: buyer.uid,
-                sellerUid: sellerId,
-                garageSaleId: garageSaleId,
-                amount: amount,
-                fundingPreference: fundingPreference.rawValue
-            )
-            statusMessage = fundingPreference.submittedMessage
-            return true
+            return try await repository.startGarageSaleCheckout(saleId: saleId, amount: amount)
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
-            return false
+            return nil
         }
     }
 

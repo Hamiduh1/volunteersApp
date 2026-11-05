@@ -1894,76 +1894,18 @@ final class CommunityRepository {
 
     func createGarageSale(
         user: AppSessionUser,
-        shopName: String,
-        title: String,
-        description: String,
-        contactName: String,
-        contactPhone: String,
-        contactEmail: String,
-        address: String,
-        city: String,
-        state: String,
-        postalCode: String,
-        latitude: Double?,
-        longitude: Double?,
+        draft: GarageSaleDraft,
         media: [CommunityAttachmentDraft],
         uploadProgress: ((Double) -> Void)? = nil
     ) async throws {
-        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanContactName = contactName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanShopName = shopName.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        guard !cleanTitle.isEmpty, !cleanDescription.isEmpty, !cleanContactName.isEmpty else {
-            throw NSError(
-                domain: "CommunityRepository",
-                code: 9005,
-                userInfo: [NSLocalizedDescriptionKey: "Title, description, and contact name are required."]
-            )
-        }
-
-        var mediaPayload: [[String: String]] = []
-        let mediaCount = max(media.count, 1)
-        for (idx, item) in media.enumerated() {
-            let uploadedUrl = try await uploadGenericAttachment(
-                ownerUid: user.uid,
-                attachment: item,
-                rootFolder: StorageFolder.garageSales.rawValue,
-                progress: uploadProgress.map { handler in
-                    { frac in
-                        handler((Double(idx) + frac) / Double(mediaCount))
-                    }
-                } ?? nil
-            )
-            mediaPayload.append([
-                "url": uploadedUrl,
-                "type": item.type.storageType,
-                "name": item.fileName
-            ])
-        }
-
-        var doc: [String: Any] = [
-            "title": cleanTitle,
-            "description": cleanDescription,
-            "contactName": cleanContactName,
-            "contactPhone": contactPhone.trimmingCharacters(in: .whitespacesAndNewlines),
-            "contactEmail": contactEmail.trimmingCharacters(in: .whitespacesAndNewlines),
-            "address": address.trimmingCharacters(in: .whitespacesAndNewlines),
-            "city": city.trimmingCharacters(in: .whitespacesAndNewlines),
-            "state": state.trimmingCharacters(in: .whitespacesAndNewlines),
-            "postalCode": postalCode.trimmingCharacters(in: .whitespacesAndNewlines),
-            "media": mediaPayload,
-            "ownerId": user.uid,
-            "timestamp": FieldValue.serverTimestamp()
-        ]
-        if !cleanShopName.isEmpty {
-            doc["shopName"] = cleanShopName
-        }
-        if let latitude {
-            doc["latitude"] = latitude
-        }
-        if let longitude {
-            doc["longitude"] = longitude
+        var doc = garageSalePayload(from: draft)
+        doc["media"] = try await uploadGarageMedia(user: user, media: media, uploadProgress: uploadProgress)
+        doc["ownerId"] = user.uid
+        doc["status"] = "ACTIVE"
+        doc["timestamp"] = FieldValue.serverTimestamp()
+        if draft.latitude == nil || draft.longitude == nil {
+            doc.removeValue(forKey: "latitude")
+            doc.removeValue(forKey: "longitude")
         }
 
         try await db.collection(FirestoreCollection.garageSales.rawValue)
@@ -1972,125 +1914,130 @@ final class CommunityRepository {
 
         try await upsertGarageShopProfileOnPublish(
             ownerId: user.uid,
-            shopName: cleanShopName,
-            contactName: cleanContactName
+            shopName: draft.shopName,
+            contactName: draft.contactName
         )
     }
 
-    func submitGarageSalePayment(
-        buyerUid: String,
-        sellerUid: String,
-        garageSaleId: String,
-        amount: Double,
-        fundingPreference: String
+    func updateGarageSale(
+        user: AppSessionUser,
+        sale: GarageSaleRecord,
+        draft: GarageSaleDraft,
+        retainedMedia: [GarageSaleMediaRecord],
+        newMedia: [CommunityAttachmentDraft],
+        uploadProgress: ((Double) -> Void)? = nil
     ) async throws {
-        let cleanBuyerUid = buyerUid.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanSellerUid = sellerUid.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanGarageSaleId = garageSaleId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanFundingPreference = fundingPreference
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .uppercased()
+        guard let saleId = sale.id, !saleId.isEmpty, sale.ownerId == user.uid else {
+            throw NSError(
+                domain: "CommunityRepository",
+                code: 9091,
+                userInfo: [NSLocalizedDescriptionKey: "Only the seller can edit this sale."]
+            )
+        }
+        let allowed = Set(sale.normalizedSponsoredMedia.compactMap(\.url))
+        var rows: [[String: String]] = retainedMedia.compactMap { record in
+            guard let url = record.url, allowed.contains(url) else { return nil }
+            return ["url": url, "type": record.type ?? "image", "name": record.name ?? "Attachment"]
+        }
+        rows += try await uploadGarageMedia(user: user, media: newMedia, uploadProgress: uploadProgress)
 
-        guard !cleanBuyerUid.isEmpty else {
-            throw NSError(
-                domain: "CommunityRepository",
-                code: 9012,
-                userInfo: [NSLocalizedDescriptionKey: "You must be logged in."]
-            )
-        }
-        guard !cleanSellerUid.isEmpty else {
-            throw NSError(
-                domain: "CommunityRepository",
-                code: 9013,
-                userInfo: [NSLocalizedDescriptionKey: "Seller information is missing."]
-            )
-        }
-        guard cleanBuyerUid != cleanSellerUid else {
-            throw NSError(
-                domain: "CommunityRepository",
-                code: 9051,
-                userInfo: [NSLocalizedDescriptionKey: "You cannot pay yourself."]
-            )
-        }
-        guard !cleanGarageSaleId.isEmpty else {
-            throw NSError(
-                domain: "CommunityRepository",
-                code: 9014,
-                userInfo: [NSLocalizedDescriptionKey: "Garage sale ID is missing."]
-            )
-        }
-        guard amount > 0 else {
-            throw NSError(
-                domain: "CommunityRepository",
-                code: 9015,
-                userInfo: [NSLocalizedDescriptionKey: "Enter a valid amount."]
-            )
-        }
-        guard amount <= 50_000 else {
-            throw NSError(
-                domain: "CommunityRepository",
-                code: 9063,
-                userInfo: [NSLocalizedDescriptionKey: "Payment amount exceeds the maximum allowed ($50,000)."]
-            )
-        }
-        guard ["STRIPE_CARD", "AFRIEX_MOBILE_MONEY"].contains(cleanFundingPreference) else {
-            throw NSError(
-                domain: "CommunityRepository",
-                code: 9071,
-                userInfo: [NSLocalizedDescriptionKey: "Select a supported garage sale payment method."]
-            )
-        }
+        var updates = garageSalePayload(from: draft)
+        updates["media"] = rows
+        updates["latitude"] = draft.latitude ?? NSNull()
+        updates["longitude"] = draft.longitude ?? NSNull()
+        updates["updatedAt"] = FieldValue.serverTimestamp()
+        try await db.collection(FirestoreCollection.garageSales.rawValue).document(saleId).updateData(updates)
 
-        // Validate the sale exists and is owned by the expected seller before recording a payment request.
-        let saleRef = db.collection(FirestoreCollection.garageSales.rawValue).document(cleanGarageSaleId)
-        let saleSnap = try await saleRef.getDocument()
-        guard saleSnap.exists else {
-            throw NSError(
-                domain: "CommunityRepository",
-                code: 9052,
-                userInfo: [NSLocalizedDescriptionKey: "Garage sale not found."]
-            )
-        }
-        let saleData = saleSnap.data() ?? [:]
-        let ownerId = (saleData["ownerId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !ownerId.isEmpty, ownerId == cleanSellerUid else {
-            throw NSError(
-                domain: "CommunityRepository",
-                code: 9053,
-                userInfo: [NSLocalizedDescriptionKey: "Seller mismatch for this garage sale."]
-            )
-        }
-        if (saleData["isDeleted"] as? Bool) == true {
-            throw NSError(
-                domain: "CommunityRepository",
-                code: 9054,
-                userInfo: [NSLocalizedDescriptionKey: "This garage sale is no longer available."]
-            )
-        }
+        try await upsertGarageShopProfileOnPublish(
+            ownerId: user.uid,
+            shopName: draft.shopName,
+            contactName: draft.contactName
+        )
+    }
 
-        let shopProfileSnap = try await db.collection(FirestoreCollection.garageShopProfiles.rawValue)
-            .document(cleanSellerUid)
-            .getDocument()
-        let shopIsOpen = (shopProfileSnap.data()?["isOpen"] as? Bool) ?? true
-        if !shopIsOpen {
+    /// Hides the sale now; the server removes it and its photos a day later.
+    func endGarageSale(saleId: String) async throws {
+        try await db.collection(FirestoreCollection.garageSales.rawValue).document(saleId).updateData([
+            "status": "ENDED",
+            "endsAt": FieldValue.serverTimestamp(),
+            "updatedAt": FieldValue.serverTimestamp()
+        ])
+    }
+
+    func deleteGarageSale(saleId: String) async throws {
+        try await db.collection(FirestoreCollection.garageSales.rawValue).document(saleId).updateData([
+            "isDeleted": true,
+            "status": "DELETED",
+            "updatedAt": FieldValue.serverTimestamp()
+        ])
+    }
+
+    /// Starts Stripe Checkout on the server, which re-checks the sale, the seller's payout account and the fee.
+    func startGarageSaleCheckout(saleId: String, amount: Double) async throws -> URL {
+        let response = try await FunctionsService.shared.callMap(
+            function: .requestGarageSalePurchase,
+            data: ["garageSaleId": saleId, "amount": amount],
+            requiresAppCheck: true
+        )
+        guard let raw = response["checkoutUrl"] as? String,
+              let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            let message = (response["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             throw NSError(
                 domain: "CommunityRepository",
-                code: 9055,
-                userInfo: [NSLocalizedDescriptionKey: "This garage shop is closed right now. Try again when the seller reopens."]
+                code: 9092,
+                userInfo: [NSLocalizedDescriptionKey: (message?.isEmpty == false ? message : nil)
+                    ?? "Couldn't start checkout. Try again in a moment."]
             )
         }
+        return url
+    }
 
-        try await db.collection(FirestoreCollection.garageSalePayments.rawValue)
-            .document()
-            .setData([
-                "buyerId": cleanBuyerUid,
-                "sellerId": cleanSellerUid,
-                "garageSaleId": cleanGarageSaleId,
-                "amount": amount,
-                "fundingPreference": cleanFundingPreference,
-                "status": "pending",
-                "timestamp": FieldValue.serverTimestamp()
-            ])
+    private func uploadGarageMedia(
+        user: AppSessionUser,
+        media: [CommunityAttachmentDraft],
+        uploadProgress: ((Double) -> Void)?
+    ) async throws -> [[String: String]] {
+        var rows: [[String: String]] = []
+        let count = max(media.count, 1)
+        for (idx, item) in media.enumerated() {
+            let url = try await uploadGenericAttachment(
+                ownerUid: user.uid,
+                attachment: item,
+                rootFolder: StorageFolder.garageSales.rawValue,
+                progress: uploadProgress.map { handler in
+                    { fraction in handler((Double(idx) + fraction) / Double(count)) }
+                }
+            )
+            rows.append(["url": url, "type": item.type.storageType, "name": item.fileName])
+        }
+        return rows
+    }
+
+    private func garageSalePayload(from draft: GarageSaleDraft) -> [String: Any] {
+        let trim: (String) -> String = { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var payload: [String: Any] = [
+            "saleType": draft.saleType.rawValue,
+            "title": trim(draft.title),
+            "description": trim(draft.description),
+            "shopName": trim(draft.shopName),
+            "contactName": trim(draft.contactName),
+            "contactPhone": trim(draft.contactPhone),
+            "contactEmail": trim(draft.contactEmail),
+            "address": trim(draft.address),
+            "city": trim(draft.city),
+            "state": trim(draft.state),
+            "postalCode": trim(draft.postalCode),
+            "startsAt": Timestamp(date: draft.startsAt),
+            "endsAt": Timestamp(date: draft.endsAt),
+            "categories": draft.categories.map(\.rawValue),
+            "paymentOptions": draft.paymentOptions.map(\.rawValue),
+            "notes": trim(draft.notes)
+        ]
+        if let latitude = draft.latitude, let longitude = draft.longitude {
+            payload["latitude"] = latitude
+            payload["longitude"] = longitude
+        }
+        return payload
     }
 
     func sendSponsoredChatInvitation(

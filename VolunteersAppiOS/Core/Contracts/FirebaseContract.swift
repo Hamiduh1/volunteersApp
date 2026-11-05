@@ -91,6 +91,7 @@ enum CallableFunction: String, CaseIterable {
     case declineBlindDateInvitation
     case rejoinBlindDate
     case requestMarketplacePurchase
+    case requestGarageSalePurchase
     case getPlatformFeeMobileMoneyOptions
     case getSecureExchangeRate
     case getWalletTransferQuote

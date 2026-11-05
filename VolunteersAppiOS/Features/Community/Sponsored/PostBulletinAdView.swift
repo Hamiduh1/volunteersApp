@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import CoreLocation
 import FirebaseCore
 import FirebaseFirestore
 
@@ -29,6 +30,8 @@ struct PostBulletinAdView: View {
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var formError: String?
     @State private var checkoutLink: BulletinCheckoutLink?
+    @State private var isLocating = false
+    @StateObject private var locationRequester = MarketplaceLocationRequester()
     @FocusState private var focusedField: Field?
 
     private enum Field: Hashable { case title, details, place, time, link, phone }
@@ -137,7 +140,7 @@ struct PostBulletinAdView: View {
             Task { await addPhotos(picked) }
         }
         .sheet(item: $checkoutLink, onDismiss: {
-            viewModel.statusMessage = "Your ad goes live as soon as Stripe confirms the payment."
+            viewModel.statusMessage = "If you paid, your ad goes live as soon as Stripe confirms it. If you cancelled, you weren't charged and nothing was posted."
             onClose()
         }) { link in
             MarketplaceCheckoutSafariView(url: link.url)
@@ -145,6 +148,10 @@ struct PostBulletinAdView: View {
         }
         .task {
             if viewModel.publicFees == nil { await viewModel.refresh(for: user) }
+        }
+        .onChange(of: locationRequester.latestCoordinate?.latitude) { _, _ in
+            guard isLocating, let coordinate = locationRequester.latestCoordinate else { return }
+            Task { await fillPlace(from: coordinate) }
         }
     }
 
@@ -318,7 +325,26 @@ struct PostBulletinAdView: View {
                     TextField(selectedType.wherePlaceholder, text: $locationName)
                         .focused($focusedField, equals: .place)
                         .textContentType(.fullStreetAddress)
+                    Button {
+                        isLocating = true
+                        if let coordinate = locationRequester.latestCoordinate {
+                            Task { await fillPlace(from: coordinate) }
+                        } else {
+                            locationRequester.requestLocation()
+                        }
+                    } label: {
+                        if isLocating {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "location.fill")
+                        }
+                    }
+                    .foregroundStyle(selectedType.tint)
+                    .accessibilityLabel("Use my current location")
                 }
+            }
+            if selectedType == .found || isFoundDocument {
+                hint("A nearby landmark is enough. You don't have to share your exact address.")
             }
 
             if selectedType.usesDate {
@@ -621,6 +647,16 @@ struct PostBulletinAdView: View {
         case nil:
             takeError()
         }
+    }
+
+    private func fillPlace(from coordinate: CLLocationCoordinate2D) async {
+        defer { isLocating = false }
+        guard let name = await SponsoredPlaceLookup.placeName(for: coordinate) else {
+            formError = "Couldn't find a place name here. Type it in instead."
+            return
+        }
+        locationName = String(name.prefix(200))
+        formError = nil
     }
 
     /// Errors show inline because the hub's alert can't present over this sheet.

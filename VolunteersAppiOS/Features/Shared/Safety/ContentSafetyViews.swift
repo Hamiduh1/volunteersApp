@@ -36,6 +36,7 @@ struct ContentReportTarget: Identifiable {
         case liveStream = "live_stream"
         case liveComment = "live_comment"
         case bulletinAd = "bulletin_ad"
+        case garageSale = "garage_sale"
     }
 
     let kind: Kind
@@ -52,6 +53,7 @@ struct ContentReportTarget: Identifiable {
         case .mindLoomPost, .mindLoomComment, .mindLoomProfile: return "MindLoom"
         case .liveStream, .liveComment: return "Live"
         case .bulletinAd: return "Ads"
+        case .garageSale: return "Garage Sale"
         }
     }
 
@@ -62,6 +64,7 @@ struct ContentReportTarget: Identifiable {
         case .mindLoomProfile: return reportedName
         case .liveStream: return "this live stream"
         case .bulletinAd: return "this ad"
+        case .garageSale: return "this sale"
         }
     }
 
