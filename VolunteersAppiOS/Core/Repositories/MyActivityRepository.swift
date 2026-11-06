@@ -84,7 +84,7 @@ final class MyActivityRepository {
                 type: .event,
                 referenceId: eventId,
                 title: eventTitle,
-                subtitle: "Event application",
+                subtitle: status == .pendingPayment ? "Finish payment to hold your spot" : "Event application",
                 status: status,
                 appliedAt: appliedDate
             )
@@ -201,7 +201,7 @@ final class MyActivityRepository {
             return 3
         case .waitlisted, .viewed:
             return 2
-        case .pending:
+        case .pending, .pendingPayment:
             return 1
         case .unknown:
             return 0

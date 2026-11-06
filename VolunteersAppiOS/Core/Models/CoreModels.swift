@@ -94,6 +94,7 @@ extension AppUserRole {
 
 enum ApplicationStatus: String, Codable, CaseIterable {
     case pending = "PENDING"
+    case pendingPayment = "PENDING_PAYMENT"
     case viewed = "VIEWED"
     case approved = "APPROVED"
     case accepted = "ACCEPTED"
@@ -124,7 +125,8 @@ enum ApplicationStatus: String, Codable, CaseIterable {
 
 extension ApplicationStatus {
     var displayTitle: String {
-        rawValue
+        if self == .pendingPayment { return "Payment pending" }
+        return rawValue
             .replacingOccurrences(of: "_", with: " ")
             .lowercased()
             .split(separator: " ")
@@ -133,7 +135,7 @@ extension ApplicationStatus {
     }
 
     var isPendingLike: Bool {
-        self == .pending || self == .viewed || self == .waitlisted
+        self == .pending || self == .pendingPayment || self == .viewed || self == .waitlisted
     }
 
     var isApprovedLike: Bool {

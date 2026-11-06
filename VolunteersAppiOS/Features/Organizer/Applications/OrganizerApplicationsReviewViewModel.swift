@@ -81,7 +81,7 @@ final class OrganizerApplicationsReviewViewModel: ObservableObject {
             return
         }
         guard item.canOrganizerReviewStatus else {
-            statusMessage = "This paid application is updated automatically after provider collection and settlement."
+            statusMessage = "Paid registrations are confirmed automatically when payment completes."
             return
         }
 

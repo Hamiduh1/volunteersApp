@@ -461,62 +461,6 @@ final class OrganizerRepository {
             ],
             merge: true
         )
-
-        // Best-effort sync to root applications for volunteer activity parity.
-        let eventAppSnap = try? await eventAppRef.getDocument()
-        let eventData = eventAppSnap?.data() ?? [:]
-        let volunteerCandidates = Set(
-            [
-                eventData.firstNonEmptyString(keys: ["userId"]),
-                eventData.firstNonEmptyString(keys: ["volunteerUid"]),
-                eventData.firstNonEmptyString(keys: ["volunteerId"])
-            ].compactMap { $0 }
-        )
-        let appIdCandidates = Set(
-            ([documentId] + [
-                eventData.firstNonEmptyString(keys: ["applicationId"]),
-                eventData.firstNonEmptyString(keys: ["rootApplicationId"]),
-                eventData.firstNonEmptyString(keys: ["id"])
-            ].compactMap { $0 }).filter { !$0.isEmpty }
-        )
-
-        for appId in appIdCandidates where !appId.isEmpty {
-            let rootRef = db.collection(FirestoreCollection.applications.rawValue).document(appId)
-            try? await rootRef.setData(
-                [
-                    "status": status.rawValue,
-                    "lastUpdatedAt": FieldValue.serverTimestamp()
-                ],
-                merge: true
-            )
-        }
-
-        do {
-            let rootByEvent = try await db.collection(FirestoreCollection.applications.rawValue)
-                .whereField("eventId", isEqualTo: eventId)
-                .limit(to: 120)
-                .getDocuments()
-
-            for doc in rootByEvent.documents {
-                let data = doc.data()
-                let docVolunteerId = data.firstNonEmptyString(keys: ["userId", "volunteerUid", "volunteerId"])
-                let docAppId = data.firstNonEmptyString(keys: ["applicationId", "id"]) ?? doc.documentID
-                let matchesVolunteer = docVolunteerId.map { volunteerCandidates.contains($0) } ?? false
-                let matchesAppId = appIdCandidates.contains(docAppId)
-                let matchesDocId = appIdCandidates.contains(doc.documentID)
-                guard matchesVolunteer || matchesAppId || matchesDocId else { continue }
-
-                try? await doc.reference.setData(
-                    [
-                        "status": status.rawValue,
-                        "lastUpdatedAt": FieldValue.serverTimestamp()
-                    ],
-                    merge: true
-                )
-            }
-        } catch {
-            // Ignore root sync failures; event application update already succeeded.
-        }
     }
 
     func createHostedEvent(
@@ -553,6 +497,7 @@ final class OrganizerRepository {
             "eventTimestamp": Timestamp(date: eventDate),
             "volunteerLimit": volunteerLimit,
             "participantsCount": 0,
+            "participantsCountVersion": 2,
             "payment": payment,
             "eventFee": payment,
             "requirements": cleanRequirements,
@@ -623,7 +568,6 @@ final class OrganizerRepository {
             "eventFee": payment,
             "requirements": cleanRequirements,
             "contactInfo": cleanContactInfo,
-            "isActive": true,
             "opportunityType": "EVENT",
             "organizerId": uid,
             "organizerUid": uid,
@@ -640,36 +584,28 @@ final class OrganizerRepository {
             "eventName": cleanTitle,
             "title": cleanTitle,
             "location": cleanLocationName.isEmpty ? cleanLocationAddress : cleanLocationName,
-            "status": "OPEN",
             "timestamp": FieldValue.serverTimestamp(),
             "eventDateTime": Timestamp(date: eventDate)
         ], merge: true)
     }
 
-    func deleteHostedEvent(eventId: String, uid: String) async throws {
-        let ref = db.collection(FirestoreCollection.events.rawValue).document(eventId)
-        let event = try await ref.getDocument()
-        guard let participantsCount = (event.data() ?? [:]).firstInt(keys: ["participantsCount"]) else {
-            throw NSError(
-                domain: "OrganizerRepository",
-                code: 409,
-                userInfo: [NSLocalizedDescriptionKey: "This event needs a participant-status check before it can be deleted. Close new entries and contact support if participants may already be registered."]
-            )
-        }
-        if participantsCount > 0 {
-            throw NSError(
-                domain: "OrganizerRepository",
-                code: 409,
-                userInfo: [NSLocalizedDescriptionKey: "Events with participants cannot be deleted. Close new entries and contact support to arrange any required provider refunds."]
-            )
-        }
-        try await ref.delete()
+    /// The server closes events that have registrations or a linked stream and deletes unused ones.
+    func deleteHostedEvent(eventId: String) async throws -> String {
+        let result = try await FunctionsService.shared.callMap(
+            function: .deleteOrganizerEvent,
+            data: ["eventId": eventId],
+            requiresAppCheck: true
+        )
+        return (result["message"] as? String) ?? "Event removed."
+    }
 
-        try? await db.collection(FirestoreCollection.users.rawValue)
-            .document(uid)
-            .collection(FirestoreSubcollection.hostedEvents.rawValue)
+    func setEntriesClosed(eventId: String, closed: Bool) async throws {
+        try await db.collection(FirestoreCollection.events.rawValue)
             .document(eventId)
-            .delete()
+            .updateData([
+                "closeEntries": closed,
+                "lastUpdatedAt": FieldValue.serverTimestamp()
+            ])
     }
 
     private func fetchEventTitles(ids: [String]) async throws -> [String: String] {
@@ -728,6 +664,8 @@ final class OrganizerRepository {
             requirements: data.firstNonEmptyString(keys: ["requirements"]),
             contactInfo: data.firstNonEmptyString(keys: ["contactInfo", "contact", "organizerContact"]),
             status: data.firstNonEmptyString(keys: ["status"]),
+            isActive: data["isActive"] as? Bool,
+            closeEntries: data["closeEntries"] as? Bool,
             organizerId: data.firstNonEmptyString(keys: ["organizerId"]),
             organizerUid: data.firstNonEmptyString(keys: ["organizerUid"]),
             organizerName: data.firstNonEmptyString(keys: ["organizerName", "hostName"]),

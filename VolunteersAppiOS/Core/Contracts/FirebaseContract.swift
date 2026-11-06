@@ -79,6 +79,9 @@ enum CallableFunction: String, CaseIterable {
     case createCallSession
     case getAgoraRtcToken
     case applyForEvent
+    case withdrawEventApplication
+    case deleteOrganizerEvent
+    case getMyEventLiveSessions
     case postSponsoredAd
     case requestPasswordResetLink
     case requestEmailVerificationCode

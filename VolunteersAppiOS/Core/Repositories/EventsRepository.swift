@@ -16,6 +16,15 @@ enum EventTicketFundingPreference: String {
     }
 }
 
+struct EventLiveSessionSummary: Identifiable, Equatable {
+    let id: String
+    let eventId: String
+    let hostId: String
+    let hostName: String
+    let title: String
+    let startedAt: Date?
+}
+
 final class EventsRepository {
     private let db = Firestore.firestore()
 
@@ -59,24 +68,30 @@ final class EventsRepository {
         return try? snapshot.data(as: EventRecord.self)
     }
 
+    /// Returns the Stripe Checkout link for paid events; free registrations return nil.
+    @discardableResult
     func applyToEvent(
         eventId: String,
         user: AppSessionUser,
         fundingPreference: EventTicketFundingPreference = .stripeCard,
         userName: String? = nil
-    ) async throws {
+    ) async throws -> URL? {
         let normalizedEventId = normalizeDocumentId(eventId)
-        guard !normalizedEventId.isEmpty else { return }
+        guard !normalizedEventId.isEmpty else { return nil }
         let result = try await FunctionsService.shared.callMap(
             function: .applyForEvent,
             data: [
                 "eventId": normalizedEventId,
                 "fundingPreference": fundingPreference.rawValue
-            ]
+            ],
+            requiresAppCheck: true
         )
 
         let success = (result["success"] as? Bool) ?? false
-        if success { return }
+        if success {
+            let link = (result["checkoutUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return link.isEmpty ? nil : URL(string: link)
+        }
 
         let explicitMessage = (result["message"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -85,6 +100,38 @@ final class EventsRepository {
         }
 
         throw EventApplyError(message: "Event signup failed. Please try again.")
+    }
+
+    func withdrawFromEvent(eventId: String) async throws {
+        let normalizedEventId = normalizeDocumentId(eventId)
+        guard !normalizedEventId.isEmpty else { return }
+        _ = try await FunctionsService.shared.callMap(
+            function: .withdrawEventApplication,
+            data: ["eventId": normalizedEventId],
+            requiresAppCheck: true
+        )
+    }
+
+    /// Event-only streams stay out of the public Live directory; the server lists the ones this volunteer may watch.
+    func fetchMyEventLiveSessions() async throws -> [EventLiveSessionSummary] {
+        let result = try await FunctionsService.shared.callMap(
+            function: .getMyEventLiveSessions,
+            requiresAppCheck: true
+        )
+        let rows = result["sessions"] as? [[String: Any]] ?? []
+        return rows.compactMap { row in
+            let sessionId = (row["sessionId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard DeepLinkManager.isValidDocumentId(sessionId) else { return nil }
+            let startedMillis = (row["startedAtMillis"] as? NSNumber)?.doubleValue
+            return EventLiveSessionSummary(
+                id: sessionId,
+                eventId: row["eventId"] as? String ?? "",
+                hostId: row["hostId"] as? String ?? "",
+                hostName: row["hostName"] as? String ?? "Organizer",
+                title: row["title"] as? String ?? "Live now",
+                startedAt: startedMillis.map { Date(timeIntervalSince1970: $0 / 1000) }
+            )
+        }
     }
 
     func fetchEventApplication(eventId: String, uid: String) async throws -> EventApplicationRecord? {

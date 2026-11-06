@@ -521,13 +521,27 @@ struct LiveSessionsView: View {
         let upcoming = viewModel.upcomingSessions
         let past = viewModel.pastStreamSessions
 
+        if !viewModel.eventGuestSessions.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                LiveShelfHeader(
+                    title: "Your events are live",
+                    systemImage: "ticket.fill",
+                    tint: LivePalette.onAir,
+                    trailing: nil
+                )
+                ForEach(viewModel.eventGuestSessions) { session in
+                    eventGuestRow(session)
+                }
+            }
+        }
+
         if viewModel.isLoading && viewModel.discoverSessions.isEmpty {
             LazyVGrid(columns: streamGridColumns, spacing: 20) {
                 ForEach(0..<3, id: \.self) { _ in
                     LiveModernSkeletonCard()
                 }
             }
-        } else if viewModel.discoverSessions.isEmpty {
+        } else if viewModel.discoverSessions.isEmpty && viewModel.eventGuestSessions.isEmpty {
             VStack(spacing: 10) {
                 Image(systemName: "play.tv")
                     .font(.system(size: 40, weight: .semibold))
@@ -582,6 +596,44 @@ struct LiveSessionsView: View {
                 }
             }
         }
+    }
+
+    private func eventGuestRow(_ session: EventLiveSessionSummary) -> some View {
+        Button {
+            deepLinkManager.openLiveSession(sessionId: session.id, hostId: session.hostId)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "dot.radiowaves.left.and.right")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(Circle().fill(LivePalette.onAir))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(session.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text("\(session.hostName) · for registered guests")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Text("Watch")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Capsule(style: .continuous).fill(LivePalette.onAir))
+            }
+            .padding(12)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color(.secondarySystemBackground))
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Watch \(session.title), live for your event")
     }
 
     @ViewBuilder

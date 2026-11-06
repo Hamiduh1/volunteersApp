@@ -4,7 +4,10 @@ struct EventDetailView: View {
     let eventId: String
     let user: AppSessionUser
     @StateObject private var viewModel = EventDetailViewModel()
+    @EnvironmentObject private var deepLinkManager: DeepLinkManager
     @State private var showPaymentMethodChoice = false
+    @State private var showWithdrawConfirm = false
+    @State private var checkoutLink: BulletinCheckoutLink?
 
     var body: some View {
         ScrollView {
@@ -45,11 +48,24 @@ struct EventDetailView: View {
                         }
                     }
 
+                    if let live = viewModel.liveSession {
+                        liveNowCard(live)
+                    }
+
+                    if let status = viewModel.statusMessage {
+                        Label(status, systemImage: "checkmark.circle.fill")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.green)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .background(Color.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+
                     if viewModel.isApplied {
-                        surfaceCard(background: Color.green.opacity(0.10)) {
+                        surfaceCard(background: applicationTint.opacity(0.10)) {
                             HStack(alignment: .top, spacing: 10) {
-                                Image(systemName: "checkmark.seal.fill")
-                                    .foregroundStyle(.green)
+                                Image(systemName: applicationIcon)
+                                    .foregroundStyle(applicationTint)
                                     .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(applicationHeadline)
@@ -59,6 +75,16 @@ struct EventDetailView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer(minLength: 0)
+                            }
+                            if viewModel.canWithdraw {
+                                Button(role: .destructive) {
+                                    showWithdrawConfirm = true
+                                } label: {
+                                    Text(viewModel.isWithdrawing ? "Cancelling…" : "Cancel registration")
+                                        .font(.subheadline.weight(.semibold))
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(viewModel.isWithdrawing)
                             }
                         }
                     }
@@ -102,6 +128,27 @@ struct EventDetailView: View {
         .safeAreaInset(edge: .bottom) {
             applyBar
         }
+        .onChange(of: viewModel.checkoutURL) { _, url in
+            if let url { checkoutLink = BulletinCheckoutLink(url: url) }
+        }
+        .sheet(item: $checkoutLink, onDismiss: {
+            Task { await viewModel.checkoutClosed(eventId: eventId, user: user) }
+        }) { link in
+            MarketplaceCheckoutSafariView(url: link.url)
+                .ignoresSafeArea()
+        }
+        .confirmationDialog(
+            "Cancel your registration?",
+            isPresented: $showWithdrawConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Cancel registration", role: .destructive) {
+                Task { await viewModel.withdraw(eventId: eventId, user: user) }
+            }
+            Button("Keep my spot", role: .cancel) {}
+        } message: {
+            Text("Your spot goes back to other volunteers. You can register again while entries are open.")
+        }
         .confirmationDialog(
             "Choose payment method",
             isPresented: $showPaymentMethodChoice,
@@ -118,7 +165,7 @@ struct EventDetailView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Pay by card. Funds go directly to the organizer's Stripe-connected account, and card acceptance is checked securely before the event application is created.")
+            Text("You'll pay securely by card in Stripe Checkout. Your spot is confirmed as soon as payment completes.")
         }
     }
 
@@ -168,7 +215,9 @@ struct EventDetailView: View {
         surfaceCard(background: .clear, padding: 0, shadow: false) {
             HStack(spacing: 10) {
                 Button {
-                    if eventRequiresPayment {
+                    if viewModel.actionState == .paymentPending {
+                        Task { await viewModel.apply(eventId: eventId, user: user) }
+                    } else if eventRequiresPayment {
                         showPaymentMethodChoice = true
                     } else {
                         Task { await viewModel.apply(eventId: eventId, user: user) }
@@ -211,9 +260,54 @@ struct EventDetailView: View {
         if user.role.isStaff {
             return String(format: "Ticket: Staff free • Standard price $%.2f", payment)
         }
-        let ownerFee = payment * 0.05
-        let organizerNet = max(payment - ownerFee, 0)
-        return String(format: "Ticket: $%.2f • Charged through the active checkout route • Organizer receives $%.2f after 5%% owner fee", payment, organizerNet)
+        return String(format: "Ticket: $%.2f • Paid by card through Stripe", payment)
+    }
+
+    @ViewBuilder
+    private func liveNowCard(_ live: EventLiveSessionSummary) -> some View {
+        surfaceCard(background: Color.red.opacity(0.10)) {
+            HStack(spacing: 10) {
+                Image(systemName: "dot.radiowaves.left.and.right")
+                    .font(.headline)
+                    .foregroundStyle(.red)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Live now")
+                        .font(.headline)
+                    Text("\(live.hostName) is streaming \(live.title) for registered guests.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            Button {
+                deepLinkManager.openLiveSession(sessionId: live.id, hostId: live.hostId)
+            } label: {
+                Label("Watch live", systemImage: "play.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.red)
+        }
+    }
+
+    private var applicationTint: Color {
+        switch viewModel.actionState {
+        case .paymentPending: return .orange
+        case .applicationPending: return .blue
+        case .rejected: return .red
+        default: return .green
+        }
+    }
+
+    private var applicationIcon: String {
+        switch viewModel.actionState {
+        case .paymentPending: return "creditcard.trianglebadge.exclamationmark"
+        case .applicationPending: return "clock.fill"
+        case .rejected: return "xmark.octagon.fill"
+        default: return "checkmark.seal.fill"
+        }
     }
 
     private var applyButtonTitle: String {
@@ -236,7 +330,9 @@ struct EventDetailView: View {
     private var applicationHeadline: String {
         switch viewModel.actionState {
         case .approved:
-            return "Application approved"
+            return viewModel.hasPaidTicket ? "Ticket confirmed" : "You're going"
+        case .paymentPending:
+            return "Payment not finished"
         case .applicationPending:
             return "Application received"
         case .rejected:
@@ -252,8 +348,12 @@ struct EventDetailView: View {
             return "Status: \(statusTitle) • Waiting for payment approval on your phone."
         }
         switch viewModel.actionState {
+        case .paymentPending:
+            return "Your spot isn't held until payment completes. Continue payment or cancel."
         case .applicationPending:
             return "Status: \(statusTitle) • Waiting for organizer confirmation."
+        case .approved:
+            return "Status: \(statusTitle) • If the organizer streams this event, you can watch it here and in Live."
         default:
             return "Status: \(statusTitle)"
         }
@@ -284,10 +384,12 @@ struct EventDetailView: View {
         switch viewModel.actionState {
         case .canApply:
             return (applyButtonTitle, .blue, true)
+        case .paymentPending:
+            return ("Continue payment", .orange, true)
         case .applicationPending:
             return ("Application received", .gray, false)
         case .approved:
-            return ("Application approved", .green, false)
+            return (viewModel.hasPaidTicket ? "Ticket confirmed" : "You're going", .green, false)
         case .rejected:
             return ("Application closed", .red, false)
         case .eventFull:

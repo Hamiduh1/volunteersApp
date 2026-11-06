@@ -24,6 +24,8 @@ enum LiveSessionStatusFilter: String, CaseIterable, Identifiable {
 @MainActor
 final class LiveSessionsViewModel: ObservableObject {
     @Published private(set) var sessions: [LiveSessionRecord] = []
+    /// Live event-only streams for events this user is approved for; they never appear in the public directory.
+    @Published private(set) var eventGuestSessions: [EventLiveSessionSummary] = []
     @Published var query = ""
     @Published var statusFilter: LiveSessionStatusFilter = .all
     @Published var hostSessionTitle = ""
@@ -312,6 +314,8 @@ final class LiveSessionsViewModel: ObservableObject {
                 // Discovery context is best-effort; a denied side read must not block the Live screen.
                 followingIds = (try? await repository.fetchFollowingIds(currentUserId: currentUserId)) ?? followingIds
                 blockedUserIds = (try? await safetyRepository.fetchBlockedUserIds(uid: currentUserId)) ?? blockedUserIds
+                let guestSessions = (try? await EventsRepository().fetchMyEventLiveSessions()) ?? eventGuestSessions
+                eventGuestSessions = guestSessions.filter { !blockedUserIds.contains($0.hostId) }
             }
             restartSessionsListener()
             let fetched = try await repository.fetchLiveSessions(
