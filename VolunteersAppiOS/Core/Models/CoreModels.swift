@@ -2766,15 +2766,25 @@ struct BeneficiaryRecord: Codable, Identifiable {
     var accountRouteVerified: Bool? = nil
     var providerRouteValidation: String? = nil
 
+    /// Afriex returns mobile money account names only in these countries. Elsewhere the
+    /// number is validated when the payout is created, so a pending route is still usable.
+    private static let mobileMoneyNameEnquiryRegions: Set<String> = ["NG", "GH"]
+
     /// Server-saved recipients carry provider-specific statuses such as
     /// `VERIFIED_AFRIEX_NAME_CONFIRMED`; only `UNVERIFIED` or empty means unconfirmed.
+    /// Mirrors the backend's `hasServerIssuedBeneficiaryProof`.
     var hasServerVerifiedStatus: Bool {
-        if accountRouteVerified == false ||
-            providerRouteValidation?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ==
-                "PENDING_AFRIEX_PAYOUT_VALIDATION" {
+        guard Self.isServerVerifiedStatus(verificationStatus) else { return false }
+        let kind = (type ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let routeValidation = (providerRouteValidation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if routeValidation == "PENDING_AFRIEX_PAYOUT_VALIDATION" {
+            guard let region = CountryDirectory.regionCode(forCountryName: country) else { return false }
+            return !Self.mobileMoneyNameEnquiryRegions.contains(region)
+        }
+        if accountRouteVerified == false && kind != "SWIFT_BANK" {
             return false
         }
-        return Self.isServerVerifiedStatus(verificationStatus)
+        return true
     }
 
     static func isServerVerifiedStatus(_ rawStatus: String?) -> Bool {
