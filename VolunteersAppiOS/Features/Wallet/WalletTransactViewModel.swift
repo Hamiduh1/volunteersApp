@@ -2967,13 +2967,18 @@ final class WalletTransactViewModel: ObservableObject {
             )
 
             beneficiaries = try await repository.fetchBeneficiaries(uid: currentUserId)
-            if let createdId = created.id, !createdId.isEmpty {
+            let createdDigits = phone.filter(\.isNumber)
+            if let createdId = created.id, !createdId.isEmpty,
+               beneficiaries.contains(where: { $0.id == createdId }) {
                 selectedBeneficiaryId = createdId
+            } else if let samePhone = beneficiaries.first(where: { $0.mobileMoneyPhoneDigits == createdDigits }),
+                      let samePhoneId = samePhone.id {
+                selectedBeneficiaryId = samePhoneId
             } else {
-                selectedBeneficiaryId = beneficiaries.first?.id ?? ""
+                selectedBeneficiaryId = created.id ?? beneficiaries.first?.id ?? ""
             }
             destinationType = .beneficiary
-            statusMessage = "\(created.name ?? "Recipient") added successfully."
+            statusMessage = "\(created.name ?? "Recipient") saved."
             scheduleConversionQuoteRefresh()
         } catch {
             errorMessage = AppErrorMapper.message(from: error)

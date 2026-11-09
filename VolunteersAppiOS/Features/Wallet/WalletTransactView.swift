@@ -4954,6 +4954,15 @@ private struct AddBeneficiarySheet: View {
         !normalizedPhone.isEmpty && normalizedPhone == normalizedConfirmPhone
     }
 
+    /// Another saved recipient already uses the entered number.
+    private var savedRecipientWithSamePhone: BeneficiaryRecord? {
+        guard payoutKind == .mobileMoney, normalizedPhone.count >= 7 else { return nil }
+        let enteredDigits = mobileRecipientPhoneE164.filter(\.isNumber)
+        return viewModel.beneficiaries.first { saved in
+            saved.id != editingBeneficiary?.id && saved.mobileMoneyPhoneDigits == enteredDigits
+        }
+    }
+
     private var mobileRecipientVerificationReady: Bool {
         if reusableSavedMobileVerificationId != nil {
             return mobileRecipientPhonesMatch
@@ -5054,6 +5063,7 @@ private struct AddBeneficiarySheet: View {
             return !network.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                 !normalizedPhone.isEmpty &&
                 phoneValidationMessage == nil &&
+                savedRecipientWithSamePhone == nil &&
                 mobileRecipientVerificationReady &&
                 !viewModel.isVerifyingMobileRecipient
         case .bankAccount:
@@ -5787,6 +5797,33 @@ private struct AddBeneficiarySheet: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
+            if let existing = savedRecipientWithSamePhone {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "person.crop.circle.badge.checkmark")
+                        .foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("This number is already saved as \(existing.name?.trimmedNonEmpty ?? "a recipient").")
+                            .font(.footnote.weight(.semibold))
+                        Text("Each mobile number is saved once. Use the saved recipient, or edit it to change its details.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("Use saved recipient") {
+                            if let id = existing.id?.trimmedNonEmpty {
+                                viewModel.selectedBeneficiaryId = id
+                            }
+                            isPresented = false
+                        }
+                        .font(.footnote.weight(.semibold))
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.orange.opacity(0.10))
+                )
+            }
+
             Button {
                 localErrorMessage = nil
                 let requestedName = fullName
@@ -5837,6 +5874,7 @@ private struct AddBeneficiarySheet: View {
                 fullName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                 !mobileRecipientPhonesMatch ||
                 phoneValidationMessage != nil ||
+                savedRecipientWithSamePhone != nil ||
                 viewModel.isVerifyingMobileRecipient
             )
 

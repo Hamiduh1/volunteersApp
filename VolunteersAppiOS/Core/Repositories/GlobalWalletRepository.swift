@@ -456,33 +456,40 @@ final class GlobalWalletRepository {
         .map { $0 }
     }
 
-    func fetchBeneficiaries(uid: String, limit: Int = 60) async throws -> [BeneficiaryRecord] {
+    func fetchBeneficiaries(uid: String, limit: Int = 300) async throws -> [BeneficiaryRecord] {
         try assertCurrentUser(uid: uid)
-        let collection = db.collection(FirestoreCollection.users.rawValue)
+        // No orderBy: Firestore drops documents missing the ordered field, and
+        // recipients saved by Android or older callables have no createdAt.
+        let snapshot = try await db.collection(FirestoreCollection.users.rawValue)
             .document(uid)
             .collection(FirestoreSubcollection.beneficiaries.rawValue)
+            .limit(to: max(limit, 300))
+            .getDocuments()
+        return Self.collapsedBeneficiaries(snapshot.documents.compactMap(parseBeneficiary))
+    }
 
-        let queries: [Query] = [
-            collection.order(by: "createdAt", descending: true).limit(to: limit),
-            collection.limit(to: limit)
-        ]
-
-        var docsByPath: [String: QueryDocumentSnapshot] = [:]
-        for query in queries {
-            do {
-                let snapshot = try await query.getDocuments()
-                for doc in snapshot.documents {
-                    docsByPath[doc.reference.path] = doc
-                }
-                if !docsByPath.isEmpty { break }
-            } catch {
+    /// One mobile number is one recipient. Older saves could create several
+    /// documents for the same number; show the verified one only.
+    static func collapsedBeneficiaries(_ records: [BeneficiaryRecord]) -> [BeneficiaryRecord] {
+        var keptIndexByPhone: [String: Int] = [:]
+        var kept: [BeneficiaryRecord] = []
+        for record in records {
+            guard let digits = record.mobileMoneyPhoneDigits else {
+                kept.append(record)
                 continue
             }
+            if let index = keptIndexByPhone[digits] {
+                if !kept[index].hasServerVerifiedStatus && record.hasServerVerifiedStatus {
+                    kept[index] = record
+                }
+            } else {
+                keptIndexByPhone[digits] = kept.count
+                kept.append(record)
+            }
         }
-
-        return docsByPath.values
-            .compactMap(parseBeneficiary)
-            .sorted { ($0.name ?? "").localizedCaseInsensitiveCompare($1.name ?? "") == .orderedAscending }
+        return kept.sorted {
+            ($0.name ?? "").localizedCaseInsensitiveCompare($1.name ?? "") == .orderedAscending
+        }
     }
 
     /// Keeps recipients added from another signed-in device visible without
@@ -498,18 +505,16 @@ final class GlobalWalletRepository {
             .collection(FirestoreSubcollection.beneficiaries.rawValue)
             // Do not order on createdAt here. A legacy recipient without that
             // field must still appear alongside a recipient saved on Android.
-            .limit(to: limit)
+            .limit(to: max(limit, 300))
             .addSnapshotListener { [weak self] snapshot, error in
                 if let error {
                     onChange(.failure(error))
                     return
                 }
                 guard let self, let snapshot else { return }
-                let beneficiaries = snapshot.documents
-                    .compactMap(self.parseBeneficiary)
-                    .sorted {
-                        ($0.name ?? "").localizedCaseInsensitiveCompare($1.name ?? "") == .orderedAscending
-                    }
+                let beneficiaries = Self.collapsedBeneficiaries(
+                    snapshot.documents.compactMap(self.parseBeneficiary)
+                )
                 onChange(.success(beneficiaries))
             }
     }

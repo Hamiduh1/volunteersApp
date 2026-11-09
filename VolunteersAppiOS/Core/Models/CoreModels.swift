@@ -2794,6 +2794,20 @@ struct BeneficiaryRecord: Codable, Identifiable {
             || status.hasPrefix("VERIFIED_")
             || status == "CUSTOMER_CONFIRMED_AFRIEX_BANK_INSTITUTION"
     }
+
+    /// E.164 digits of a mobile money recipient; nil for bank and SWIFT recipients.
+    /// Matches the backend's one-recipient-per-number key.
+    var mobileMoneyPhoneDigits: String? {
+        let kind = (type ?? "").uppercased()
+        if kind.contains("BANK") || kind.contains("SWIFT") { return nil }
+        if kind.isEmpty,
+           bankName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+           accountNumber?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+            return nil
+        }
+        let digits = (phone ?? accountNumber ?? "").filter(\.isNumber)
+        return digits.count >= 7 ? digits : nil
+    }
 }
 
 struct WalletQuoteRecord {
