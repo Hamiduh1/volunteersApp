@@ -5996,6 +5996,38 @@ private struct AddBeneficiarySheet: View {
         didConfirmBankRecipient = false
     }
 
+    /// NG and GH banks return the account holder's name, and the server rejects any other spelling
+    /// without saying what the bank has on file. Look the name up first so verification can succeed;
+    /// the sender still confirms the provider-confirmed account before saving.
+    private func bankHolderNameForVerification() async -> String? {
+        let typedName = fullName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard effectiveBankProviderChannel != "SWIFT",
+              ["NG", "GH"].contains(bankCountryCode) else {
+            return typedName
+        }
+        do {
+            let resolved = try await bankInstitutionRepository.resolveAccount(
+                channel: "BANK_ACCOUNT",
+                countryCode: bankCountryCode,
+                accountNumber: normalizedAccountNumber,
+                institutionCode: sanitizedBankInstitutionCode
+            )
+            guard let providerName = resolved.recipientName?.trimmedNonEmpty else {
+                return typedName
+            }
+            let normalize: (String) -> String = {
+                $0.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+            }
+            if normalize(providerName) != normalize(typedName) {
+                fullName = providerName
+            }
+            return providerName
+        } catch {
+            localErrorMessage = AppErrorMapper.message(from: error)
+            return nil
+        }
+    }
+
     @ViewBuilder
     private var bankRecipientVerificationSection: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -6006,8 +6038,9 @@ private struct AddBeneficiarySheet: View {
             Button {
                 localErrorMessage = nil
                 Task {
+                    guard let verifyName = await bankHolderNameForVerification() else { return }
                     let verification = await viewModel.verifyBankRecipient(
-                        name: fullName,
+                        name: verifyName,
                         country: country,
                         institutionCode: sanitizedBankInstitutionCode,
                         accountNumber: normalizedAccountNumber,

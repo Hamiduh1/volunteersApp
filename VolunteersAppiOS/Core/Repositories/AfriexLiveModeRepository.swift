@@ -100,7 +100,7 @@ final class AfriexLiveModeRepository {
             data: payload,
             requiresAppCheck: true
         )
-        let resolved = (map["resolved"] as? [String: Any]) ?? [:]
+        let resolved = (map["resolved"] as? [String: Any]) ?? map
         return AfriexResolvedAccountRecord(
             recipientName: resolved["recipientName"] as? String,
             institutionName: resolved["institutionName"] as? String,
