@@ -13,11 +13,11 @@ struct PaymentMethodsView: View {
     @State private var showAddMobileMoneySheet = false
     @State private var addBankInitialCountry: String?
     @State private var relinkCardMethod: PaymentMethodRecord?
-    @State private var relinkBankMethod: PaymentMethodRecord?
     @State private var verifyMobileMoneyMethod: PaymentMethodRecord?
     @State private var pendingPayoutOnboardingReturn = false
     @StateObject private var payoutOnboarding = StripeConnectOnboardingCoordinator()
-    @State private var showResetPayoutSetupConfirm = false
+    @State private var showCommerceServicePicker = false
+    @State private var methodPendingRemoval: PaymentMethodRecord?
     @State private var payoutDetailsExpanded = false
     @State private var expandedActivity: PaymentActivity? = .funding
 
@@ -31,11 +31,11 @@ struct PaymentMethodsView: View {
     @EnvironmentObject private var deepLinkManager: DeepLinkManager
 
     private var fundingMethodCount: Int {
-        viewModel.cardMethods.count + viewModel.fundingBankMethods.count + viewModel.fundingMobileMoneyMethods.count
+        viewModel.readyFundingMethodCount
     }
 
     private var receiveRouteCount: Int {
-        viewModel.receiveBankMethods.count + viewModel.receiveMobileMoneyMethods.count
+        viewModel.readyReceiveRouteCount
     }
 
     private var businessPayoutsShortStatus: String {
@@ -51,7 +51,6 @@ struct PaymentMethodsView: View {
             || showAddBankSheet
             || showAddMobileMoneySheet
             || relinkCardMethod != nil
-            || relinkBankMethod != nil
             || verifyMobileMoneyMethod != nil
     }
 
@@ -162,8 +161,28 @@ struct PaymentMethodsView: View {
         .sheet(item: $relinkCardMethod) { method in
             RelinkCardSheet(viewModel: viewModel, method: method)
         }
-        .sheet(item: $relinkBankMethod) { method in
-            RelinkBankSheet(viewModel: viewModel, method: method)
+        .confirmationDialog(
+            "Remove this payment method?",
+            isPresented: Binding(
+                get: { methodPendingRemoval != nil },
+                set: { if !$0 { methodPendingRemoval = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: methodPendingRemoval
+        ) { method in
+            Button("Remove", role: .destructive) {
+                Task {
+                    let result = await viewModel.deletePaymentMethod(methodId: viewModel.methodId(method))
+                    if result.success {
+                        viewModel.statusMessage = result.message
+                    } else {
+                        viewModel.errorMessage = result.message
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { method in
+            Text("\(viewModel.displayName(method)) will no longer be available for transfers or payouts. You can add it again later.")
         }
         .sheet(item: $verifyMobileMoneyMethod) { method in
             VerifyMobileMoneyMethodSheet(viewModel: viewModel, method: method)
@@ -183,16 +202,6 @@ struct PaymentMethodsView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(viewModel.statusMessage ?? "")
-        }
-        .alert("Reset payout setup?", isPresented: $showResetPayoutSetupConfirm) {
-            Button("Cancel", role: .cancel) {}
-            Button("Reset", role: .destructive) {
-                Task {
-                    await viewModel.resetPayoutSetup()
-                }
-            }
-        } message: {
-            Text("Clears saved seller payout links. Saved funding methods stay on file. Tap Continue Seller Setup only when you receive commerce earnings.")
         }
     }
 
@@ -294,13 +303,27 @@ struct PaymentMethodsView: View {
             HStack(spacing: 10) {
                 if let primaryActionTitle = viewModel.payoutSetupPrimaryActionTitle {
                     Button(primaryActionTitle) {
-                        Task {
-                            await viewModel.startPayoutSetup()
-                            openPayoutOnboardingLinkIfAvailable()
-                        }
+                        showCommerceServicePicker = true
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(viewModel.isWorking || payoutOnboarding.isPresenting)
+                    .confirmationDialog(
+                        "Which earnings is this for?",
+                        isPresented: $showCommerceServicePicker,
+                        titleVisibility: .visible
+                    ) {
+                        ForEach(StripeConnectCommerceService.allCases) { service in
+                            Button(service.label) {
+                                Task {
+                                    await viewModel.startPayoutSetup(commerceService: service)
+                                    openPayoutOnboardingLinkIfAvailable()
+                                }
+                            }
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("Seller payouts are enabled per in-app service. Run setup again to add another service.")
+                    }
                 }
 
                 Button("Refresh") {
@@ -337,49 +360,8 @@ struct PaymentMethodsView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    if viewModel.payoutStatus?.payoutsEnabled == true {
-                        let readyCount = viewModel.payoutCount(for: .readyToWithdraw)
-                        let linkCount = viewModel.payoutCount(for: .methodUnlinked)
-                        let unsupportedCount = viewModel.payoutCount(for: .countryNotSupported)
-
-                        if readyCount > 0 || linkCount > 0 || unsupportedCount > 0 {
-                            HStack(spacing: 8) {
-                                if readyCount > 0 {
-                                    payoutCountPill(
-                                        title: "\(readyCount) Ready",
-                                        kind: .readyToWithdraw
-                                    )
-                                }
-                                if linkCount > 0 {
-                                    payoutCountPill(
-                                        title: "\(linkCount) Need Link",
-                                        kind: .methodUnlinked
-                                    )
-                                }
-                                if unsupportedCount > 0 {
-                                    payoutCountPill(
-                                        title: "\(unsupportedCount) Unsupported",
-                                        kind: .countryNotSupported
-                                    )
-                                }
-                            }
-                        }
-                    }
-
                     if pendingPayoutOnboardingReturn {
-                        Text("After setup in Safari, return here and tap Refresh.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    if viewModel.canResetPayoutSetup {
-                        Button("Reset setup", role: .destructive) {
-                            showResetPayoutSetupConfirm = true
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(viewModel.isWorking)
-
-                        Text("Use this when switching between live and test setup. Saved payout links will be cleared so you can start fresh.")
+                        Text("After finishing setup, return here and tap Refresh.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -414,7 +396,10 @@ struct PaymentMethodsView: View {
                 openAddMobileMoney(section: .funding)
             }
 
-            if fundingMethodCount == 0 && viewModel.pendingMobileMoneyMethods.isEmpty {
+            if viewModel.cardMethods.isEmpty
+                && viewModel.fundingBankMethods.isEmpty
+                && viewModel.fundingMobileMoneyMethods.isEmpty
+                && viewModel.pendingMobileMoneyMethods.isEmpty {
                 emptySectionText("No funding methods yet. Add a card, a verified US bank, or mobile money in a supported country.")
             }
 
@@ -426,7 +411,7 @@ struct PaymentMethodsView: View {
             )
             methodGroup(
                 "US banks (ACH)",
-                subtitle: "Verified US banks only. Local and SWIFT receive routes never fund.",
+                subtitle: "US banks linked through secure bank login. Local and SWIFT receive routes never fund.",
                 methods: viewModel.fundingBankMethods,
                 tint: .green
             )
@@ -438,7 +423,7 @@ struct PaymentMethodsView: View {
             )
             methodGroup(
                 "Mobile money setup in progress",
-                subtitle: "Verify these numbers before they can pay for transfers or receive money.",
+                subtitle: "These numbers still need phone verification or payment provider activation before they can pay or receive.",
                 methods: viewModel.pendingMobileMoneyMethods,
                 tint: .orange
             )
@@ -451,7 +436,7 @@ struct PaymentMethodsView: View {
             .receive,
             number: 2,
             title: "App User receive routes",
-            summary: receiveRouteCount == 0 ? "No route yet" : "\(receiveRouteCount) saved",
+            summary: receiveRouteCount == 0 ? "No verified route yet" : "\(receiveRouteCount) verified",
             subtitle: "Where money from other app members arrives: a local bank, a SWIFT bank, or mobile money verified with the payment provider. Stripe Connect is not needed.",
             icon: "arrow.down.circle.fill",
             tint: .green
@@ -465,7 +450,7 @@ struct PaymentMethodsView: View {
                 }
             }
 
-            if receiveRouteCount == 0 {
+            if viewModel.receiveBankMethods.isEmpty && viewModel.receiveMobileMoneyMethods.isEmpty {
                 emptySectionText("No receive routes yet. Add a local bank, a SWIFT bank, or a verified mobile money number.")
             }
 
@@ -649,8 +634,24 @@ struct PaymentMethodsView: View {
 
     private func openAddBank(country: String?, section: PaymentActivity) {
         expandedActivity = section
-        addBankInitialCountry = country
+        addBankInitialCountry = country ?? (section == .receive ? defaultReceiveBankCountry : nil)
         showAddBankSheet = true
+    }
+
+    /// US banks only fund transfers, so receive routes start on the member's own non-US country when possible.
+    private var defaultReceiveBankCountry: String? {
+        let options = MobileMoneyCountryProfile.bankRecipientCountries.filter {
+            CountryDirectory.regionCode(forCountryName: $0) != "US"
+        }
+        let profileRaw = viewModel.profileCountry?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let profileRegion = profileRaw.count == 2
+            ? profileRaw.uppercased()
+            : CountryDirectory.regionCode(forCountryName: profileRaw)
+        if let profileRegion,
+           let match = options.first(where: { CountryDirectory.regionCode(forCountryName: $0) == profileRegion }) {
+            return match
+        }
+        return options.first
     }
 
     private func openAddMobileMoney(section: PaymentActivity) {
@@ -660,8 +661,6 @@ struct PaymentMethodsView: View {
 
     @ViewBuilder
     private func methodRow(_ method: PaymentMethodRecord, tint: Color) -> some View {
-        let payoutState = viewModel.shouldShowPayoutControls(for: method) ? viewModel.payoutDisplayState(for: method) : nil
-        let payoutActionTitle = payoutState?.actionTitle
         let receiveRouteState = viewModel.receiveRouteDisplayState(for: method)
 
         VStack(alignment: .leading, spacing: 10) {
@@ -685,7 +684,7 @@ struct PaymentMethodsView: View {
                         .foregroundStyle(.secondary)
 
                     if let status = method.status, !status.isEmpty {
-                        Text(status)
+                        Text(status.replacingOccurrences(of: "_", with: " ").localizedCapitalized)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -695,13 +694,6 @@ struct PaymentMethodsView: View {
                         Text(receiveRouteState.message)
                             .font(.caption)
                             .foregroundStyle(receiveRouteTextColor(for: receiveRouteState.kind))
-                    }
-
-                    if let payoutState {
-                        payoutStatePill(title: payoutState.label, kind: payoutState.kind)
-                        Text(payoutState.message)
-                            .font(.caption)
-                            .foregroundStyle(payoutStateTextColor(for: payoutState.kind))
                     }
 
                     if let setupStatus = viewModel.setupStatusMessage(method) {
@@ -730,21 +722,7 @@ struct PaymentMethodsView: View {
                     .disabled(viewModel.isWorking || viewModel.methodId(method).isEmpty)
                 }
 
-                if let payoutActionTitle {
-                    Button(payoutActionTitle) {
-                        switch normalizedType(method) {
-                        case "CARD":
-                            relinkCardMethod = method
-                        case "BANK":
-                            relinkBankMethod = method
-                        default:
-                            break
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(payoutButtonTint(for: payoutState?.kind))
-                    .disabled(viewModel.isWorking || viewModel.methodId(method).isEmpty)
-                } else if normalizedType(method) == "CARD" && method.requiresRelinkForCharges == true {
+                if normalizedType(method) == "CARD" && method.requiresRelinkForCharges == true {
                     Button("Refresh Charge Link") {
                         relinkCardMethod = method
                     }
@@ -771,7 +749,7 @@ struct PaymentMethodsView: View {
                     .disabled(viewModel.isWorking || viewModel.methodId(method).isEmpty)
                 }
 
-                if normalizedType(method) == "MOBILE_MONEY" && viewModel.normalizedVerificationStatus(method) != "VERIFIED" {
+                if viewModel.canRequestMobileMoneyVerification(method) {
                     Button("Verify Now") {
                         verifyMobileMoneyMethod = method
                     }
@@ -781,14 +759,7 @@ struct PaymentMethodsView: View {
                 }
 
                 Button("Remove", role: .destructive) {
-                    Task {
-                        let result = await viewModel.deletePaymentMethod(methodId: viewModel.methodId(method))
-                        if result.success {
-                            viewModel.statusMessage = result.message
-                        } else {
-                            viewModel.errorMessage = result.message
-                        }
-                    }
+                    methodPendingRemoval = method
                 }
                 .buttonStyle(.bordered)
                 .disabled(viewModel.isWorking || viewModel.methodId(method).isEmpty)
@@ -858,17 +829,6 @@ struct PaymentMethodsView: View {
             .clipShape(Capsule())
     }
 
-    @ViewBuilder
-    private func payoutCountPill(title: String, kind: StripePayoutDisplayKind) -> some View {
-        Text(title)
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(payoutPillBackground(for: kind))
-            .foregroundStyle(payoutStateTextColor(for: kind))
-            .clipShape(Capsule())
-    }
-
     private func payoutPillBackground(for kind: StripePayoutDisplayKind) -> Color {
         switch kind {
         case .countryNotSupported:
@@ -922,23 +882,6 @@ struct PaymentMethodsView: View {
             return .orange
         case .saved:
             return .indigo
-        }
-    }
-
-    private func payoutButtonTint(for kind: StripePayoutDisplayKind?) -> Color {
-        switch kind {
-        case .some(.countryNotSupported):
-            return .red
-        case .some(.incompleteAccount):
-            return .orange
-        case .some(.methodUnlinked):
-            return .blue
-        case .some(.readyToWithdraw):
-            return .green
-        case .some(.topUpOnly):
-            return .cyan
-        case .some(.statusUnavailable), .none:
-            return .blue
         }
     }
 
@@ -1005,7 +948,7 @@ struct PaymentMethodsView: View {
                     Text("One or more cards require re-linking before instant charges can be used.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                Text("Use Re-link Card on the affected method.")
+                Text("Tap Refresh Charge Link on the affected card.")
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
@@ -1394,20 +1337,13 @@ private struct AddBankSheet: View {
                                         .foregroundStyle(.secondary)
                                 }
 
-                                TextField(usesUsRoutingNumber ? "Account Number" : "Account Number or IBAN", text: $accountNumber)
-                                    .keyboardType(usesUsRoutingNumber ? .numberPad : .asciiCapable)
-                                    .textInputAutocapitalization(usesUsRoutingNumber ? .never : .characters)
-                                    .autocorrectionDisabled()
-
-                                if usesUsRoutingNumber {
-                                    TextField("Routing Number", text: $routingNumber)
-                                        .keyboardType(.numberPad)
+                                if !usesUsRoutingNumber {
+                                    TextField("Account Number or IBAN", text: $accountNumber)
+                                        .keyboardType(.asciiCapable)
+                                        .textInputAutocapitalization(.characters)
+                                        .autocorrectionDisabled()
                                 }
                             }
-                        }
-
-                        if usesUsRoutingNumber, StripePaymentsService.shared.isTestMode {
-                            StripeTestBankHintCard()
                         }
 
                         if let sheetErrorMessage,
@@ -1418,12 +1354,16 @@ private struct AddBankSheet: View {
                         if usesUsRoutingNumber {
                             PaymentCardContainer(background: Color.green.opacity(0.08)) {
                                 VStack(alignment: .leading, spacing: 10) {
-                                    Label("US Bank (Recommended)", systemImage: "link.circle.fill")
+                                    Label("Link a US Bank", systemImage: "link.circle.fill")
                                         .font(.headline.weight(.semibold))
                                         .foregroundStyle(.green)
 
-                                    Text("Use a secure bank connection to link a US bank.")
+                                    Text("Sign in to your bank through Stripe's secure connection. US banks are verified this way before they can fund transfers.")
                                         .font(.footnote)
+                                        .foregroundStyle(.secondary)
+
+                                    Text("By linking this account, you authorize SoftSolutions to debit it through Stripe for transfers you confirm in the app, under the ACH rules. You can remove the bank at any time.")
+                                        .font(.caption)
                                         .foregroundStyle(.secondary)
 
                                     Button {
@@ -1486,6 +1426,7 @@ private struct AddBankSheet: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
+                if !usesUsRoutingNumber {
                 PaymentCardContainer(background: Color(.secondarySystemGroupedBackground).opacity(0.55)) {
                     Button {
                         Task {
@@ -1518,6 +1459,7 @@ private struct AddBankSheet: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 10)
+                }
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -1552,7 +1494,7 @@ private struct AddBankSheet: View {
 
     private var bankHelperText: String {
         if usesUsRoutingNumber {
-            return "US banks receive Send Money and, once ACH-verified, can fund transfers in USD. Stripe seller payout setup is separate and optional."
+            return "Linked US banks fund Send Money in USD through ACH. Stripe seller payout setup is separate and optional."
         }
         return "Local banks receive Send Money payouts where available. Bank funding is limited to verified US ACH banks. SWIFT banks are payout-only. This app does not hold funds."
     }
@@ -1682,212 +1624,6 @@ private struct RelinkCardSheet: View {
     private func clearSheetError() {
         if sheetErrorMessage != nil {
             sheetErrorMessage = nil
-        }
-    }
-}
-
-private struct RelinkBankSheet: View {
-    @ObservedObject var viewModel: PaymentMethodsViewModel
-    let method: PaymentMethodRecord
-
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var bankName: String
-    @State private var accountHolder: String
-    @State private var country: String
-    @State private var accountNumber = ""
-    @State private var routingNumber = ""
-    @State private var sheetErrorMessage: String?
-
-    init(viewModel: PaymentMethodsViewModel, method: PaymentMethodRecord) {
-        self._viewModel = ObservedObject(wrappedValue: viewModel)
-        self.method = method
-
-        let resolvedCountry =
-            CountryDirectory.canonicalGlobalCountry(from: method.country)
-            ?? CountryDirectory.localizedCountryName(forRegionCode: method.country)
-            ?? MobileMoneyCountryProfile.preferredBankPayoutCountry
-        let afriexCountry: String = {
-            if MobileMoneyCountryProfile.bankRecipientCountries.contains(resolvedCountry) {
-                return resolvedCountry
-            }
-            return MobileMoneyCountryProfile.preferredBankPayoutCountry
-        }()
-
-        _bankName = State(initialValue: method.bankName ?? method.label ?? "")
-        _accountHolder = State(initialValue: method.accountHolderName ?? method.holderName ?? "")
-        _country = State(initialValue: afriexCountry)
-        _routingNumber = State(initialValue: method.routingNumber?.filter(\.isNumber) ?? "")
-    }
-
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                LinearGradient(
-                    colors: [
-                        Color(.systemGroupedBackground),
-                        Color(.secondarySystemGroupedBackground).opacity(0.55)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .ignoresSafeArea()
-
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: 14) {
-                        PaymentCardContainer {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Label("Bank Details", systemImage: "building.columns.fill")
-                                    .font(.headline.weight(.semibold))
-                                    .foregroundStyle(.blue)
-
-                                TextField("Bank Name", text: $bankName)
-                                TextField("Account Holder", text: $accountHolder)
-                                    .textContentType(.name)
-
-                                CountrySelectionField(
-                                    title: "Country",
-                                    selection: $country,
-                                    options: MobileMoneyCountryProfile.bankRecipientCountries,
-                                    searchPrompt: "Search supported countries"
-                                )
-
-                                HStack {
-                                    Text("Currency")
-                                    Spacer()
-                                    Text(selectedCurrency)
-                                        .foregroundStyle(.secondary)
-                                }
-
-                                TextField(usesUsRoutingNumber ? "Account Number" : "Account Number or IBAN", text: $accountNumber)
-                                    .keyboardType(usesUsRoutingNumber ? .numberPad : .asciiCapable)
-                                    .textInputAutocapitalization(usesUsRoutingNumber ? .never : .characters)
-                                    .autocorrectionDisabled()
-
-                                if usesUsRoutingNumber {
-                                    TextField("Routing Number", text: $routingNumber)
-                                        .keyboardType(.numberPad)
-                                }
-                            }
-                        }
-
-                        if usesUsRoutingNumber, StripePaymentsService.shared.isTestMode {
-                            StripeTestBankHintCard()
-                        }
-
-                        if let sheetErrorMessage,
-                           !sheetErrorMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            PaymentSheetFeedbackBanner(message: sheetErrorMessage, isError: true)
-                        }
-
-                        PaymentCardContainer(background: Color.blue.opacity(0.06)) {
-                            HStack(alignment: .top, spacing: 10) {
-                                Image(systemName: "link.circle.fill")
-                                    .foregroundStyle(.blue)
-                                    .accessibilityHidden(true)
-                                Text("Re-enter the full bank details to refresh this saved bank.")
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                                Spacer(minLength: 0)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
-                    .padding(.bottom, 110)
-                }
-            }
-            .navigationTitle("Link Bank")
-            .navigationBarTitleDisplayMode(.inline)
-            .onChange(of: country) { _, _ in
-                if !usesUsRoutingNumber {
-                    routingNumber = ""
-                }
-            }
-            .safeAreaInset(edge: .bottom) {
-                PaymentCardContainer(background: Color(.secondarySystemGroupedBackground).opacity(0.55)) {
-                    Button {
-                        Task {
-                            sheetErrorMessage = nil
-                            viewModel.errorMessage = nil
-                            let result = await viewModel.relinkBankAccount(
-                                methodId: viewModel.methodId(method),
-                                bankName: bankName,
-                                accountHolderName: accountHolder,
-                                accountNumber: accountNumber,
-                                routingNumber: routingNumber,
-                                countryCode: selectedCountryCode,
-                                currency: selectedCurrency
-                            )
-                            if result.success {
-                                viewModel.statusMessage = result.message
-                                dismiss()
-                            } else {
-                                sheetErrorMessage = result.message
-                            }
-                        }
-                    } label: {
-                        Text(viewModel.isWorking ? "Saving..." : "Link Bank")
-                            .font(.headline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.blue)
-                    .disabled(viewModel.isWorking || viewModel.methodId(method).isEmpty)
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 10)
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Cancel") { dismiss() }
-                }
-            }
-            .onChange(of: bankName) { _, _ in clearSheetError() }
-            .onChange(of: accountHolder) { _, _ in clearSheetError() }
-            .onChange(of: country) { _, _ in clearSheetError() }
-            .onChange(of: accountNumber) { _, _ in clearSheetError() }
-            .onChange(of: routingNumber) { _, _ in clearSheetError() }
-        }
-    }
-
-    private func clearSheetError() {
-        if sheetErrorMessage != nil {
-            sheetErrorMessage = nil
-        }
-    }
-
-    private var selectedCountryCode: String {
-        CountryDirectory.regionCode(forCountryName: country) ?? ""
-    }
-
-    private var selectedCurrency: String {
-        CountryDirectory.currencyCode(forCountryName: country) ?? "USD"
-    }
-
-    private var usesUsRoutingNumber: Bool {
-        selectedCountryCode == "US"
-    }
-}
-
-private struct StripeTestBankHintCard: View {
-    var body: some View {
-        PaymentCardContainer(background: Color.orange.opacity(0.08)) {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "flask.fill")
-                    .foregroundStyle(.orange)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Stripe test mode")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.orange)
-                    Text("Use routing 110000000 and account 000123456789.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-            }
         }
     }
 }

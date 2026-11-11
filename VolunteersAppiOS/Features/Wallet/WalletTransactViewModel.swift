@@ -4208,6 +4208,7 @@ final class WalletTransactViewModel: ObservableObject {
     }
 
     private func isAchVerifiedBankFundingMethod(_ method: PaymentMethodRecord) -> Bool {
+        guard method.requiresRelinkForCharges != true else { return false }
         let sourceStatus = (method.chargeSourceStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return method.chargeSourceId?.trimmedNonEmpty != nil && sourceStatus == "verified"
     }

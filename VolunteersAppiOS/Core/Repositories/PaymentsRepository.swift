@@ -17,6 +17,32 @@ struct CardFundingSetupIntent {
     let clientSecret: String
 }
 
+/// In-app commerce services that can receive business earnings through Stripe Connect.
+/// Raw values match the backend's STRIPE_CONNECT_COMMERCE_SERVICES.
+enum StripeConnectCommerceService: String, CaseIterable, Identifiable {
+    case marketplace = "MARKETPLACE"
+    case garageSale = "GARAGE_SALE"
+    case datingServices = "DATING_SERVICES"
+    case sponsoredAds = "SPONSORED_ADS"
+    case paidEvents = "PAID_EVENTS"
+    case organizerEarnings = "ORGANIZER_EARNINGS"
+    case otherInAppCommerce = "OTHER_IN_APP_COMMERCE"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .marketplace: return "Marketplace"
+        case .garageSale: return "Garage Sales"
+        case .datingServices: return "Dating services"
+        case .sponsoredAds: return "Sponsored ads"
+        case .paidEvents: return "Paid events"
+        case .organizerEarnings: return "Organizer earnings"
+        case .otherInAppCommerce: return "Other in-app commerce"
+        }
+    }
+}
+
 struct AfriexPayoutMethodSyncResult {
     let success: Bool
     let syncedCount: Int
@@ -158,13 +184,29 @@ final class PaymentsRepository {
         )
     }
 
-    func createConnectAccount() async throws {
-        _ = try await FunctionsService.shared.call(function: .createConnectAccount, requiresAppCheck: true)
+    /// The server enables Connect per in-app commerce service and rejects calls without one.
+    /// `platform: ANDROID` selects the hosted return pages that redirect to `volunteersapp://`,
+    /// which closes the in-app authentication session.
+    private func connectSetupPayload(commerceService: StripeConnectCommerceService) -> [String: Any] {
+        [
+            "purpose": "BUSINESS_EARNINGS",
+            "commerceService": commerceService.rawValue,
+            "platform": "ANDROID"
+        ]
     }
 
-    func createOnboardingLink() async throws -> String {
+    func createConnectAccount(commerceService: StripeConnectCommerceService) async throws {
+        _ = try await FunctionsService.shared.call(
+            function: .createConnectAccount,
+            data: connectSetupPayload(commerceService: commerceService),
+            requiresAppCheck: true
+        )
+    }
+
+    func createOnboardingLink(commerceService: StripeConnectCommerceService) async throws -> String {
         let map = try await FunctionsService.shared.callMap(
             function: .createConnectOnboardingLink,
+            data: connectSetupPayload(commerceService: commerceService),
             requiresAppCheck: true
         )
         let data = (map["data"] as? [String: Any]) ?? map

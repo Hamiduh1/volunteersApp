@@ -166,104 +166,33 @@ final class PaymentMethodsViewModel: ObservableObject {
             )
         }
 
-        let topUpOnlyCount = payoutCount(for: .topUpOnly)
-        let fundingReadyLabel = WalletProductReleasePolicy.presentsAsPassThroughTransfers ? "funding ready" : "top-up ready"
-        let fundingOnlyLabel = WalletProductReleasePolicy.presentsAsPassThroughTransfers ? "funding only" : "top-up only"
         guard payoutStatus.payoutsEnabled else {
             let message: String
             if !payoutStatus.currentlyDue.isEmpty {
                 let requirementList = formattedRequirementList(from: payoutStatus.currentlyDue)
-                if topUpOnlyCount > 0 {
-                    message = "Continue seller setup. Stripe still needs a supported seller payout destination: \(requirementList). \(topUpOnlyCount) saved \(topUpOnlyCount == 1 ? "method is" : "methods are") already \(fundingReadyLabel)."
-                } else {
-                    message = "Continue seller setup. Your seller payout account still needs: \(requirementList)."
-                }
+                message = "Continue seller setup. Stripe still needs: \(requirementList)."
             } else if payoutStatus.detailsSubmitted {
-                if topUpOnlyCount > 0 {
-                    message = "Your seller payout details were submitted, but Stripe still does not have a supported payout destination. \(topUpOnlyCount) saved \(topUpOnlyCount == 1 ? "method is" : "methods are") \(fundingOnlyLabel)."
-                } else {
-                    message = "Seller setup is still pending while your payout account is reviewed or waits for final requirements to clear."
-                }
+                message = "Seller setup is pending while Stripe reviews your account or waits for final requirements to clear."
             } else if payoutStatus.hasAccount {
-                if topUpOnlyCount > 0 {
-                    message = "Your seller payout account exists, but commerce payouts stay blocked until you add a supported payout destination. \(topUpOnlyCount) saved \(topUpOnlyCount == 1 ? "method is" : "methods are") still \(fundingOnlyLabel)."
-                } else {
-                    message = "Your seller payout account exists, but commerce payouts stay blocked until the remaining setup details are completed."
-                }
+                message = "Your seller account exists. Continue seller setup to finish your details and payout bank."
             } else {
-                message = "Create your seller payout account before adding a payout destination for commerce earnings."
+                message = "Only needed if you earn money in the app, such as Marketplace, Garage Sales or paid events. Stripe collects your details and payout bank."
             }
 
             return StripePayoutDisplayState(
                 kind: .incompleteAccount,
-                label: "Continue Seller Setup",
+                label: payoutStatus.hasAccount ? "Continue Seller Setup" : "Not Set Up",
                 message: message,
-                actionTitle: "Continue Seller Setup"
+                actionTitle: payoutStatus.hasAccount ? "Continue Seller Setup" : "Start Seller Setup"
             )
         }
 
-        let readyCount = payoutCount(for: .readyToWithdraw)
-        let unlinkedCount = payoutCount(for: .methodUnlinked)
-        let unsupportedCount = payoutCount(for: .countryNotSupported)
-
-        if readyCount > 0 {
-            var message = "Seller payout is ready to \(readyCount) linked \(readyCount == 1 ? "method" : "methods")."
-            if unlinkedCount > 0 {
-                message += " \(unlinkedCount) saved \(unlinkedCount == 1 ? "method still needs linking" : "methods still need linking")."
-            } else if topUpOnlyCount > 0 {
-                message += " \(topUpOnlyCount) saved \(topUpOnlyCount == 1 ? "method is" : "methods are") still \(fundingOnlyLabel)."
-            } else if unsupportedCount > 0 {
-                message += " \(unsupportedCount) saved \(unsupportedCount == 1 ? "method is" : "methods are") in an unsupported payout country."
-            }
-
-            return StripePayoutDisplayState(
-                kind: .readyToWithdraw,
-                label: "Seller Payout Ready",
-                message: message,
-                actionTitle: nil
-            )
-        }
-
-        if unlinkedCount > 0 {
-            var message = "Seller setup is complete. Add a payout destination in the hosted seller setup for commerce earnings."
-            if topUpOnlyCount > 0 {
-                message += " \(topUpOnlyCount) saved \(topUpOnlyCount == 1 ? "method is" : "methods are") \(fundingReadyLabel) but not payout-ready yet."
-            }
-            if unsupportedCount > 0 {
-                message += " \(unsupportedCount) saved \(unsupportedCount == 1 ? "method is" : "methods are") in an unsupported payout country."
-            }
-
-            return StripePayoutDisplayState(
-                kind: .methodUnlinked,
-                label: "Seller Setup Needed",
-                message: message,
-                actionTitle: nil
-            )
-        }
-
-        if topUpOnlyCount > 0 {
-            return StripePayoutDisplayState(
-                kind: .topUpOnly,
-                label: "Funding Only",
-                message: topUpOnlyOverviewMessage(count: topUpOnlyCount),
-                actionTitle: nil
-            )
-        }
-
-        if unsupportedCount > 0 {
-            return StripePayoutDisplayState(
-                kind: .countryNotSupported,
-                label: "Country Not Supported",
-                message: "Seller setup is complete, but the payout destination country is not supported. Add a supported payout destination in the hosted seller setup.",
-                actionTitle: nil
-            )
-        }
-
+        // Express accounts keep the payout bank inside Stripe, so payoutsEnabled is the readiness signal.
         return StripePayoutDisplayState(
-            kind: .methodUnlinked,
-            label: "Seller Setup Needed",
-            message: "Seller setup is complete. Manage the payout destination in the hosted Stripe seller setup.",
-            actionTitle: nil
+            kind: .readyToWithdraw,
+            label: "Seller Payout Ready",
+            message: "Stripe pays your in-app commerce earnings to the bank you added during seller setup. Add another earnings service whenever you start selling somewhere new.",
+            actionTitle: "Add Earnings Service"
         )
     }
 
@@ -299,7 +228,6 @@ final class PaymentMethodsViewModel: ObservableObject {
 
         do {
             let payoutStatusError = try await loadLatestState(for: user, toleratePayoutStatusFailure: true)
-            let syncedMethodCount = payoutStatusError == nil ? await syncConnectPayoutMethodsIfAvailable() : nil
             let afriexSync = await syncAfriexPayoutMethodsIfAvailable()
             if showStatusMessage {
                 if payoutStatusError != nil {
@@ -309,7 +237,7 @@ final class PaymentMethodsViewModel: ObservableObject {
                     )
                 } else {
                     statusMessage = paymentMethodsRefreshMessage(
-                        base: payoutStatusMessageAfterManualRefresh(syncedMethodCount: syncedMethodCount),
+                        base: payoutStatusMessageAfterManualRefresh(),
                         afriexSync: afriexSync
                     )
                 }
@@ -338,33 +266,24 @@ final class PaymentMethodsViewModel: ObservableObject {
                 return
             }
 
-            let syncedMethodCount = await syncConnectPayoutMethodsIfAvailable()
-            let syncedMethodMessage: String = {
-                guard let syncedMethodCount else { return "" }
-                if syncedMethodCount == 0 {
-                    return " Stripe has not reported a payout destination yet."
-                }
-                return " Updated \(syncedMethodCount) Stripe payout \(syncedMethodCount == 1 ? "method" : "methods")."
-            }()
-
             switch outcome {
             case .refreshRequired:
                 if payoutStatus?.payoutsEnabled == true {
-                    statusMessage = payoutOverviewState.message + syncedMethodMessage
+                    statusMessage = payoutOverviewState.message
                 } else {
                     statusMessage = "Seller setup asked for a refreshed payout session. Continue Seller Setup again to finish the remaining account steps."
                 }
             case .failure:
                 if payoutStatus?.payoutsEnabled == true {
-                    statusMessage = payoutOverviewState.message + syncedMethodMessage
+                    statusMessage = payoutOverviewState.message
                 } else {
                     errorMessage = "Setup returned before payout setup finished. Review the account status below and continue setup again if needed."
                 }
             case .returned, .success:
                 if payoutStatus?.payoutsEnabled == true {
-                    statusMessage = "Payout setup is complete. " + payoutOverviewState.message + syncedMethodMessage
+                    statusMessage = "Payout setup is complete. " + payoutOverviewState.message
                 } else if payoutStatus?.detailsSubmitted == true {
-                    statusMessage = "Your payout details were received. Payouts remain blocked until the account review completes or any final requirements are cleared." + syncedMethodMessage
+                    statusMessage = "Your payout details were received. Payouts remain blocked until the account review completes or any final requirements are cleared."
                 } else if payoutStatus?.hasAccount == true {
                     statusMessage = "Payout setup returned, but more account information is still needed before payouts can be enabled."
                 } else {
@@ -376,32 +295,22 @@ final class PaymentMethodsViewModel: ObservableObject {
         }
     }
 
-    func startPayoutSetup() async {
+    func startPayoutSetup(commerceService: StripeConnectCommerceService) async {
         isWorking = true
         errorMessage = nil
         statusMessage = nil
         defer { isWorking = false }
         do {
-            try await repository.createConnectAccount()
-            onboardingUrl = try await repository.createOnboardingLink()
+            try await repository.createConnectAccount(commerceService: commerceService)
+            if payoutStatus?.payoutsEnabled == true {
+                payoutStatus = try? await repository.fetchPayoutStatus()
+                statusMessage = "\(commerceService.label) earnings now pay out to your Stripe seller account."
+                return
+            }
+            onboardingUrl = try await repository.createOnboardingLink(commerceService: commerceService)
             payoutStatus = try? await repository.fetchPayoutStatus()
-            statusMessage = onboardingUrl.isEmpty ? "Payout setup started." : nil
-        } catch {
-            errorMessage = AppErrorMapper.message(from: error)
-        }
-    }
-
-    func createOnboardingLink() async {
-        isWorking = true
-        errorMessage = nil
-        statusMessage = nil
-        defer { isWorking = false }
-        do {
-            onboardingUrl = try await repository.createOnboardingLink()
             if onboardingUrl.isEmpty {
-                errorMessage = "Onboarding URL was not returned."
-            } else {
-                statusMessage = "Onboarding link generated."
+                errorMessage = "Seller setup did not return a Stripe link. Try again in a moment."
             }
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
@@ -476,19 +385,6 @@ final class PaymentMethodsViewModel: ObservableObject {
         methods = try await methodsTask
         profileCountry = try? await countryTask
         payoutStatus = try? await repository.fetchPayoutStatus()
-    }
-
-    /// Stripe-hosted onboarding can add a destination directly to the connected account.
-    /// Mirror only that provider-confirmed destination; never infer one from a funding method.
-    private func syncConnectPayoutMethodsIfAvailable() async -> Int? {
-        guard payoutStatus?.hasAccount == true else { return 0 }
-        do {
-            let count = try await repository.syncConnectPayoutMethods()
-            methods = try await repository.fetchPaymentMethods(uid: currentUserId)
-            return count
-        } catch {
-            return nil
-        }
     }
 
     private func syncAfriexPayoutMethodsIfAvailable(
@@ -569,20 +465,14 @@ final class PaymentMethodsViewModel: ObservableObject {
         methods[index] = method
     }
 
-    private func payoutStatusMessageAfterManualRefresh(syncedMethodCount: Int?) -> String {
+    private func payoutStatusMessageAfterManualRefresh() -> String {
         guard shouldShowPayoutSetupCard else {
             return "Payment methods refreshed."
         }
-        guard let payoutStatus else {
+        guard payoutStatus != nil else {
             return "Payout status refreshed."
         }
-        let syncMessage: String
-        if let syncedMethodCount, syncedMethodCount > 0 {
-            syncMessage = " Updated \(syncedMethodCount) Stripe payout \(syncedMethodCount == 1 ? "method" : "methods")."
-        } else {
-            syncMessage = ""
-        }
-        return "Payout status updated. \(payoutOverviewState.message)\(syncMessage)"
+        return "Payout status updated. \(payoutOverviewState.message)"
     }
 
     /// Android parity (`AddCreditCardSheet` + `addPaymentMethodWithExternalAccount`): Stripe card token, then `addPaymentMethod` + `attachExternalAccount`.
@@ -900,23 +790,16 @@ final class PaymentMethodsViewModel: ObservableObject {
                             return
                         }
 
-                        if let paymentMethod = setupIntent.paymentMethod,
-                           !paymentMethod.stripeId.isEmpty {
-                            continuation.resume(returning: paymentMethod.stripeId)
+                        let paymentMethodId = (setupIntent.paymentMethod?.stripeId ?? setupIntent.paymentMethodID)?
+                            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        if paymentMethodId.hasPrefix("pm_") {
+                            continuation.resume(returning: paymentMethodId)
                             return
                         }
-                        let obj = setupIntent as AnyObject
-                        let candidateKeys = ["paymentMethodID", "paymentMethodId", "paymentMethod", "payment_method"]
-                        for key in candidateKeys {
-                            if let value = obj.value?(forKey: key) as? String,
-                               value.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("pm_") {
-                                continuation.resume(returning: value)
-                                return
-                            }
-                        }
 
+                        // The collector completes without a payment method when the user closes bank login.
                         continuation.resume(
-                            throwing: PaymentMethodsError.invalidResponse("The bank setup session did not return a linked payment method.")
+                            throwing: PaymentMethodsError.invalidResponse("Bank linking was cancelled. No bank was added.")
                         )
                     }
                 )
@@ -1227,6 +1110,12 @@ final class PaymentMethodsViewModel: ObservableObject {
             }
             return "Saved-card checkout is not linked for this card yet. Link charges to fund Send Money."
         case "BANK":
+            if isUsFundingBank(method) {
+                if isUsAchFundingReady(method) {
+                    return "US bank verified for ACH funding (USD). Stripe seller setup is separate."
+                }
+                return "This US bank can't fund transfers yet. Remove it, then tap Link US bank and sign in to your bank to verify it."
+            }
             if method.providerDestinationSyncStatus?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "FAILED" {
                 return method.lastProviderDestinationSyncError?.trimmedNonEmpty
                     ?? "This bank is saved, but provider route activation still needs attention."
@@ -1371,6 +1260,9 @@ final class PaymentMethodsViewModel: ObservableObject {
     func receiveRouteDisplayState(for method: PaymentMethodRecord) -> ReceiveRouteDisplayState? {
         switch normalizedType(method) {
         case "BANK":
+            if isUsBank(method) && !isSwiftBankMethod(method) && !isVerifiedAppUserBankReceiveRoute(method) {
+                return nil
+            }
             if isVerifiedAppUserBankReceiveRoute(method) {
                 return ReceiveRouteDisplayState(
                     kind: .ready,
@@ -1573,6 +1465,7 @@ final class PaymentMethodsViewModel: ObservableObject {
 
     func isUsAchFundingReady(_ method: PaymentMethodRecord) -> Bool {
         guard isUsBank(method), !isSwiftBankMethod(method) else { return false }
+        guard method.requiresRelinkForCharges != true else { return false }
         let status = (method.chargeSourceStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return method.chargeSourceId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false && status == "verified"
     }
@@ -1581,12 +1474,28 @@ final class PaymentMethodsViewModel: ObservableObject {
 
     /// Verified US ACH banks that can pay for Send Money.
     var fundingBankMethods: [PaymentMethodRecord] {
-        bankMethods.filter(isUsAchFundingReady)
+        bankMethods.filter(isUsFundingBank)
     }
 
     /// Local bank and SWIFT destinations where money from other app members arrives.
     var receiveBankMethods: [PaymentMethodRecord] {
-        bankMethods.filter { !isUsAchFundingReady($0) || $0.appUserReceiveRouteVerified == true }
+        bankMethods.filter { !isUsFundingBank($0) || $0.appUserReceiveRouteVerified == true }
+    }
+
+    /// Methods that can pay for Send Money right now.
+    var readyFundingMethodCount: Int {
+        cardMethods.filter(isChargeReadyForWalletTopUp).count
+            + bankMethods.filter(isUsAchFundingReady).count
+            + fundingMobileMoneyMethods.count
+    }
+
+    var readyReceiveRouteCount: Int {
+        methods.filter(isReceiveRouteReady).count
+    }
+
+    /// US banks only fund transfers; they list under funding even before ACH is ready so they stay visible.
+    private func isUsFundingBank(_ method: PaymentMethodRecord) -> Bool {
+        isUsBank(method) && !isSwiftBankMethod(method)
     }
 
     /// Verified numbers in a live mobile money deposit country.
@@ -1607,6 +1516,17 @@ final class PaymentMethodsViewModel: ObservableObject {
         guard method.phoneOwnershipVerified == true, normalizedVerificationStatus(method) == "VERIFIED" else {
             return false
         }
+        return isMobileMoneyDepositCountry(method)
+    }
+
+    /// The server only verifies saved numbers in live mobile-money deposit countries.
+    func canRequestMobileMoneyVerification(_ method: PaymentMethodRecord) -> Bool {
+        normalizedType(method) == "MOBILE_MONEY"
+            && normalizedVerificationStatus(method) != "VERIFIED"
+            && isMobileMoneyDepositCountry(method)
+    }
+
+    private func isMobileMoneyDepositCountry(_ method: PaymentMethodRecord) -> Bool {
         let code = normalizedCountryCode(for: method)
         guard !code.isEmpty else { return false }
         return MobileMoneyCountryProfile.mobileMoneyDepositCountries.contains {
