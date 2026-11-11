@@ -137,7 +137,8 @@ enum CallableFunction: String, CaseIterable {
     case requestMobileMoneyCashOut
     case getWalletTransferReceipt
     case sendWalletTransferReceipt
-    case listRecipientPayoutMethods
+    case getRecipientPayoutMethods
+    case saveAppUserReceiveRoute
     case requestMobileMoneyPhoneOtp
     case verifyMobileMoneyPhoneOtp
     case createConnectAccount

@@ -427,6 +427,41 @@ final class PaymentsRepository {
         return try await addPaymentMethod(payload: payload)
     }
 
+    /// Saves the member's own local bank or SWIFT bank as a route that receives app member transfers.
+    /// `institutionCode` is the Afriex bank code, the US ABA routing number, or the SWIFT/BIC.
+    func saveAppUserReceiveRoute(
+        isSwift: Bool,
+        countryCode: String,
+        accountHolderName: String,
+        accountNumber: String,
+        institutionCode: String,
+        swiftDetails: [String: String] = [:]
+    ) async throws -> (paymentMethodId: String, message: String) {
+        var payload: [String: Any] = [
+            "type": isSwift ? "SWIFT" : "BANK",
+            "country": countryCode,
+            "accountHolderName": accountHolderName,
+            "accountNumber": accountNumber.replacingOccurrences(of: " ", with: ""),
+            "institutionCode": institutionCode
+        ]
+        if isSwift {
+            payload["swiftCode"] = institutionCode
+            for (key, value) in swiftDetails where !value.isEmpty {
+                payload[key] = value
+            }
+        }
+        let map = try await FunctionsService.shared.callMap(
+            function: .saveAppUserReceiveRoute,
+            data: payload,
+            requiresAppCheck: true
+        )
+        let data = (map["data"] as? [String: Any]) ?? map
+        guard let paymentMethodId = data.string(keys: ["paymentMethodId"]), !paymentMethodId.isEmpty else {
+            throw PaymentMethodsError.invalidResponse("The receive route was not saved.")
+        }
+        return (paymentMethodId, data.string(keys: ["message"]) ?? "Receive route saved.")
+    }
+
     func addMobileMoneyAccount(
         phone: String,
         network: String,

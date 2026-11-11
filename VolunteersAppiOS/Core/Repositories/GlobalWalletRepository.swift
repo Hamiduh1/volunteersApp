@@ -657,7 +657,9 @@ final class GlobalWalletRepository {
         recipientPhone: String,
         recipientEmail: String? = nil,
         recipientAddress: String? = nil,
-        institutionAddress: String? = nil
+        institutionAddress: String? = nil,
+        correspondentBankName: String? = nil,
+        correspondentBankAccountNumber: String? = nil
     ) async throws -> BankRecipientVerification {
         let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -715,6 +717,10 @@ final class GlobalWalletRepository {
             request["recipientEmail"] = cleanRecipientEmail ?? ""
             request["recipientAddress"] = cleanRecipientAddress ?? ""
             request["bankAddress"] = cleanInstitutionAddress ?? ""
+            request["correspondentBankName"] =
+                correspondentBankName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            request["correspondentBankAccountNumber"] =
+                correspondentBankAccountNumber?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         } else if let cleanRecipientAddress, !cleanRecipientAddress.isEmpty {
             request["recipientAddress"] = cleanRecipientAddress
         }
@@ -1193,20 +1199,21 @@ final class GlobalWalletRepository {
     func fetchRecipientPaymentMethods(recipientUserId: String, limit: Int = 60) async throws -> [PaymentMethodRecord] {
         let recipientId = recipientUserId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !recipientId.isEmpty else { return [] }
-        let payload: [String: Any] = [
-            "recipientUserId": recipientId,
-            "limit": limit
-        ]
         let map = try await FunctionsService.shared.callMap(
-            function: .listRecipientPayoutMethods,
-            data: payload,
+            function: .getRecipientPayoutMethods,
+            data: ["recipientId": recipientId],
             requiresAppCheck: true
         )
         let data = (map["data"] as? [String: Any]) ?? map
-        let items = data["items"] as? [[String: Any]] ?? []
-        return items.compactMap { item in
+        let items = data["methods"] as? [[String: Any]] ?? []
+        return items.prefix(limit).compactMap { item in
             let methodId = item.string(keys: ["id"])
-            return parsePaymentMethodData(item, documentId: methodId)
+            guard var method = parsePaymentMethodData(item, documentId: methodId) else { return nil }
+            let deliveryRoute = item.string(keys: ["deliveryRoute"])?.uppercased()
+            method.providerChannel = deliveryRoute == "SWIFT" ? "SWIFT" :
+                (deliveryRoute == "BANK" ? "BANK_ACCOUNT" : deliveryRoute)
+            method.appUserReceiveRouteVerified = item.optionalBool(keys: ["appUserReceiveRouteVerified"])
+            return method
         }
     }
 
@@ -2219,7 +2226,7 @@ final class GlobalWalletRepository {
 
     /// Maps the recipient's receive method to an Afriex delivery rail (never wallet balance / card).
     /// Another member's payment_methods are owner-read-only in Firestore, so this uses the
-    /// payout-ready summaries from `listRecipientPayoutMethods`; the server re-resolves the
+    /// verified summaries from `getRecipientPayoutMethods`; the server re-resolves the
     /// verified route when the transfer is submitted.
     private func resolveAppUserReceiveRoute(
         recipientUserId: String,
@@ -2246,7 +2253,11 @@ final class GlobalWalletRepository {
         }
 
         if type.contains("BANK") || type.contains("ACCOUNT") {
-            return AppUserReceiveRoute(destinationType: "BANK", providerChannel: nil)
+            let isSwift = method.providerChannel == "SWIFT" || type.contains("SWIFT")
+            return AppUserReceiveRoute(
+                destinationType: "BANK",
+                providerChannel: isSwift ? "SWIFT" : "BANK_ACCOUNT"
+            )
         }
 
         throw WalletTransferError.transferFailed(

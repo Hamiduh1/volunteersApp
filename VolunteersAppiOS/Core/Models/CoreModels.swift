@@ -2759,6 +2759,8 @@ struct BeneficiaryRecord: Codable, Identifiable {
     var recipientEmail: String? = nil
     var recipientAddress: String? = nil
     var institutionAddress: String? = nil
+    var correspondentBankName: String? = nil
+    var correspondentBankAccountNumber: String? = nil
     var transactionInvoice: String? = nil
     var swiftBic: String? = nil
     /// A route is usable only after the payment partner validates the account

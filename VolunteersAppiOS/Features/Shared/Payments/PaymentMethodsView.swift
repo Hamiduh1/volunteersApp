@@ -12,6 +12,7 @@ struct PaymentMethodsView: View {
     @State private var showAddBankSheet = false
     @State private var showAddMobileMoneySheet = false
     @State private var addBankInitialCountry: String?
+    @State private var showAddReceiveBankSheet = false
     @State private var relinkCardMethod: PaymentMethodRecord?
     @State private var verifyMobileMoneyMethod: PaymentMethodRecord?
     @State private var pendingPayoutOnboardingReturn = false
@@ -154,6 +155,13 @@ struct PaymentMethodsView: View {
         }
         .sheet(isPresented: $showAddBankSheet) {
             AddBankSheet(viewModel: viewModel, isPresented: $showAddBankSheet, initialCountry: addBankInitialCountry)
+        }
+        .sheet(isPresented: $showAddReceiveBankSheet) {
+            AddReceiveBankSheet(
+                viewModel: viewModel,
+                isPresented: $showAddReceiveBankSheet,
+                initialCountry: addBankInitialCountry
+            )
         }
         .sheet(isPresented: $showAddMobileMoneySheet) {
             AddMobileMoneySheet(viewModel: viewModel, isPresented: $showAddMobileMoneySheet)
@@ -456,7 +464,7 @@ struct PaymentMethodsView: View {
 
             methodGroup(
                 "Bank and SWIFT routes",
-                subtitle: "SWIFT is payout-only. These routes never pay for a transfer.",
+                subtitle: "Local banks receive in local currency and SWIFT banks receive USD. These routes never pay for a transfer.",
                 methods: viewModel.receiveBankMethods,
                 tint: .green
             )
@@ -635,14 +643,16 @@ struct PaymentMethodsView: View {
     private func openAddBank(country: String?, section: PaymentActivity) {
         expandedActivity = section
         addBankInitialCountry = country ?? (section == .receive ? defaultReceiveBankCountry : nil)
-        showAddBankSheet = true
+        if section == .receive {
+            showAddReceiveBankSheet = true
+        } else {
+            showAddBankSheet = true
+        }
     }
 
-    /// US banks only fund transfers, so receive routes start on the member's own non-US country when possible.
+    /// Receive routes start on the member's own country when it has a bank route.
     private var defaultReceiveBankCountry: String? {
-        let options = MobileMoneyCountryProfile.bankRecipientCountries.filter {
-            CountryDirectory.regionCode(forCountryName: $0) != "US"
-        }
+        let options = AddReceiveBankSheet.localCountries
         let profileRaw = viewModel.profileCountry?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let profileRegion = profileRaw.count == 2
             ? profileRaw.uppercased()
@@ -1497,6 +1507,285 @@ private struct AddBankSheet: View {
             return "Linked US banks fund Send Money in USD through ACH. Stripe seller payout setup is separate and optional."
         }
         return "Local banks receive Send Money payouts where available. Bank funding is limited to verified US ACH banks. SWIFT banks are payout-only. This app does not hold funds."
+    }
+}
+
+/// The member's own local or SWIFT bank for receiving transfers from other app members.
+private struct AddReceiveBankSheet: View {
+    @ObservedObject var viewModel: PaymentMethodsViewModel
+    @Binding var isPresented: Bool
+    var initialCountry: String? = nil
+
+    private enum Rail: String, CaseIterable, Identifiable {
+        case local = "Local bank"
+        case swift = "SWIFT"
+        var id: String { rawValue }
+    }
+
+    @State private var rail: Rail = .local
+    @State private var country = ""
+    @State private var accountHolder = ""
+    @State private var accountNumber = ""
+    @State private var institutionCode = ""
+    @State private var routingNumber = ""
+    @State private var swiftCode = ""
+    @State private var recipientEmail = ""
+    @State private var recipientAddress = ""
+    @State private var bankAddress = ""
+    @State private var correspondentBankName = ""
+    @State private var correspondentBankAccountNumber = ""
+    @State private var confirmsOwnership = false
+    @State private var institutions: [AfriexInstitutionRecord] = []
+    @State private var isLoadingInstitutions = false
+    @State private var institutionsMessage: String?
+    @State private var sheetErrorMessage: String?
+
+    private let institutionRepository = AfriexLiveModeRepository()
+
+    /// Afriex local-bank countries plus the United States, which uses an ABA routing number.
+    static var localCountries: [String] {
+        let listed = Set(MobileMoneyCountryProfile.bankInstitutionListCountries)
+        let configured = MobileMoneyCountryProfile.bankPayoutCountries.filter { listed.contains($0) }
+        let base = configured.isEmpty ? Array(listed) : configured
+        return Array(Set(base).union(["United States"]))
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    private static var swiftCountries: [String] {
+        MobileMoneyCountryProfile.swiftPayoutCountries
+            .filter { CountryDirectory.regionCode(forCountryName: $0)?.uppercased() != "US" }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    private var countryOptions: [String] {
+        rail == .local ? Self.localCountries : Self.swiftCountries
+    }
+
+    private var countryCode: String {
+        CountryDirectory.regionCode(forCountryName: country)?.uppercased() ?? ""
+    }
+
+    private var isUnitedStates: Bool { countryCode == "US" }
+
+    private var sortedInstitutions: [AfriexInstitutionRecord] {
+        institutions
+            .filter { !($0.institutionCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .sorted {
+                ($0.institutionName ?? "").localizedStandardCompare($1.institutionName ?? "") == .orderedAscending
+            }
+    }
+
+    private var resolvedInstitutionCode: String {
+        switch rail {
+        case .swift:
+            return swiftCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        case .local:
+            return isUnitedStates ? routingNumber.filter(\.isNumber) : institutionCode
+        }
+    }
+
+    private var canSave: Bool {
+        guard confirmsOwnership,
+              !country.isEmpty,
+              !accountHolder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !accountNumber.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !resolvedInstitutionCode.isEmpty else { return false }
+        guard rail == .swift else { return true }
+        return [recipientEmail, recipientAddress, bankAddress, correspondentBankName, correspondentBankAccountNumber]
+            .allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 14) {
+                    Picker("Route", selection: $rail) {
+                        ForEach(Rail.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+
+                    PaymentCardContainer {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label("Your bank", systemImage: "building.columns.fill")
+                                .font(.headline.weight(.semibold))
+                                .foregroundStyle(.green)
+
+                            CountrySelectionField(
+                                title: "Country",
+                                selection: $country,
+                                options: countryOptions,
+                                searchPrompt: "Search supported countries"
+                            )
+
+                            if rail == .local {
+                                localBankFields
+                            } else {
+                                TextField("SWIFT/BIC code", text: $swiftCode)
+                                    .textInputAutocapitalization(.characters)
+                                    .autocorrectionDisabled()
+                            }
+
+                            TextField(rail == .swift ? "Account number or IBAN" : "Account number", text: $accountNumber)
+                                .keyboardType(isUnitedStates ? .numberPad : .asciiCapable)
+                                .textInputAutocapitalization(.characters)
+                                .autocorrectionDisabled()
+
+                            TextField("Account holder name", text: $accountHolder)
+                                .textContentType(.name)
+                            Text("Enter your name exactly as your bank shows it.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if rail == .swift {
+                        PaymentCardContainer {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Label("International wire details", systemImage: "globe")
+                                    .font(.headline.weight(.semibold))
+                                    .foregroundStyle(.green)
+                                TextField("Your email", text: $recipientEmail)
+                                    .keyboardType(.emailAddress)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                TextField("Your address (street, city, country)", text: $recipientAddress, axis: .vertical)
+                                TextField("Bank's official address", text: $bankAddress, axis: .vertical)
+                                TextField("Correspondent bank name", text: $correspondentBankName)
+                                TextField("Correspondent bank account number", text: $correspondentBankAccountNumber)
+                                    .textInputAutocapitalization(.characters)
+                                    .autocorrectionDisabled()
+                                Text("Your bank lists its USD correspondent (intermediary) bank in its wire instructions. SWIFT transfers arrive in USD.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
+                    PaymentCardContainer(background: Color.green.opacity(0.06)) {
+                        Toggle(isOn: $confirmsOwnership) {
+                            Text("This account is in my name, and I want other app members to be able to send money to it.")
+                                .font(.footnote)
+                        }
+                        .tint(.green)
+                    }
+
+                    if let institutionsMessage {
+                        PaymentSheetFeedbackBanner(message: institutionsMessage, isError: true)
+                    }
+                    if let sheetErrorMessage {
+                        PaymentSheetFeedbackBanner(message: sheetErrorMessage, isError: true)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 110)
+            }
+            .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .navigationTitle("Add Receive Bank")
+            .navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge: .bottom) {
+                Button {
+                    Task { await save() }
+                } label: {
+                    Text(viewModel.isWorking ? "Saving..." : "Save Receive Route")
+                        .font(.headline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+                .disabled(viewModel.isWorking || !canSave)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancel") { isPresented = false }
+                }
+            }
+            .onAppear {
+                guard country.isEmpty else { return }
+                let options = Self.localCountries
+                country = initialCountry.flatMap { candidate in options.first { $0 == candidate } }
+                    ?? options.first ?? ""
+            }
+            .onChange(of: rail) { _, _ in
+                sheetErrorMessage = nil
+                if !countryOptions.contains(country) {
+                    country = countryOptions.first ?? ""
+                }
+            }
+            .task(id: "\(rail.rawValue):\(countryCode)") {
+                await loadInstitutions()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var localBankFields: some View {
+        if isUnitedStates {
+            TextField("Routing number (9 digits)", text: $routingNumber)
+                .keyboardType(.numberPad)
+        } else if isLoadingInstitutions {
+            ProgressView("Loading banks...")
+        } else {
+            Picker("Bank", selection: $institutionCode) {
+                Text("Choose your bank").tag("")
+                ForEach(sortedInstitutions) { institution in
+                    Text(institution.institutionName ?? institution.institutionCode ?? "")
+                        .tag(institution.institutionCode ?? "")
+                }
+            }
+            .pickerStyle(.menu)
+        }
+    }
+
+    private func loadInstitutions() async {
+        institutionCode = ""
+        institutionsMessage = nil
+        guard rail == .local, !isUnitedStates, !countryCode.isEmpty else {
+            institutions = []
+            return
+        }
+        isLoadingInstitutions = true
+        defer { isLoadingInstitutions = false }
+        do {
+            institutions = try await institutionRepository.getInstitutions(
+                channel: "BANK_ACCOUNT",
+                countryCode: countryCode
+            )
+            if sortedInstitutions.isEmpty {
+                institutionsMessage = "No supported banks were returned for \(country). Try SWIFT instead."
+            }
+        } catch {
+            institutions = []
+            institutionsMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    private func save() async {
+        sheetErrorMessage = nil
+        let trimmed: (String) -> String = { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let result = await viewModel.addReceiveBankRoute(
+            isSwift: rail == .swift,
+            countryCode: countryCode,
+            accountHolderName: accountHolder,
+            accountNumber: accountNumber,
+            institutionCode: resolvedInstitutionCode,
+            swiftDetails: rail == .swift ? [
+                "recipientEmail": trimmed(recipientEmail),
+                "recipientAddress": trimmed(recipientAddress),
+                "bankAddress": trimmed(bankAddress),
+                "correspondentBankName": trimmed(correspondentBankName),
+                "correspondentBankAccountNumber": trimmed(correspondentBankAccountNumber)
+            ] : [:]
+        )
+        if result.success {
+            viewModel.statusMessage = result.message
+            isPresented = false
+        } else {
+            sheetErrorMessage = result.message
+        }
     }
 }
 

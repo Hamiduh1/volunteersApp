@@ -4687,6 +4687,8 @@ private struct AddBeneficiarySheet: View {
     @State private var recipientEmail = ""
     @State private var recipientAddress = ""
     @State private var institutionAddress = ""
+    @State private var correspondentBankName = ""
+    @State private var correspondentBankAccountNumber = ""
     @State private var bankInstitutions: [AfriexInstitutionRecord] = []
     @State private var bankInstitutionCountryCode = ""
     @State private var isLoadingBankInstitutions = false
@@ -4892,6 +4894,14 @@ private struct AddBeneficiarySheet: View {
         institutionAddress.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var normalizedCorrespondentBankName: String {
+        correspondentBankName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var normalizedCorrespondentBankAccountNumber: String {
+        correspondentBankAccountNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var recipientEmailValidationMessage: String? {
         guard requiresSwiftRecipientDetails, !normalizedRecipientEmail.isEmpty else { return nil }
         guard let atIndex = normalizedRecipientEmail.firstIndex(of: "@"),
@@ -4908,7 +4918,9 @@ private struct AddBeneficiarySheet: View {
         return !normalizedRecipientEmail.isEmpty &&
             recipientEmailValidationMessage == nil &&
             !normalizedRecipientAddress.isEmpty &&
-            !normalizedInstitutionAddress.isEmpty
+            !normalizedInstitutionAddress.isEmpty &&
+            !normalizedCorrespondentBankName.isEmpty &&
+            !normalizedCorrespondentBankAccountNumber.isEmpty
     }
 
     private var bankRouteGuidanceText: String {
@@ -5275,6 +5287,9 @@ private struct AddBeneficiarySheet: View {
                         recipientEmail = editingBeneficiary.recipientEmail?.trimmedNonEmpty ?? ""
                         recipientAddress = editingBeneficiary.recipientAddress?.trimmedNonEmpty ?? ""
                         institutionAddress = editingBeneficiary.institutionAddress?.trimmedNonEmpty ?? ""
+                        correspondentBankName = editingBeneficiary.correspondentBankName?.trimmedNonEmpty ?? ""
+                        correspondentBankAccountNumber =
+                            editingBeneficiary.correspondentBankAccountNumber?.trimmedNonEmpty ?? ""
                     } else {
                         network = editingBeneficiary.network
                             ?? MobileMoneyCountryProfile.profile(for: country)?.networks.first
@@ -6048,7 +6063,10 @@ private struct AddBeneficiarySheet: View {
                         recipientPhone: bankRecipientPhoneE164,
                         recipientEmail: requiresSwiftRecipientDetails ? normalizedRecipientEmail : nil,
                         recipientAddress: (requiresSwiftRecipientDetails || isUSRoutingBankRoute) ? normalizedRecipientAddress : nil,
-                        institutionAddress: requiresSwiftRecipientDetails ? normalizedInstitutionAddress : nil
+                        institutionAddress: requiresSwiftRecipientDetails ? normalizedInstitutionAddress : nil,
+                        correspondentBankName: requiresSwiftRecipientDetails ? normalizedCorrespondentBankName : nil,
+                        correspondentBankAccountNumber: requiresSwiftRecipientDetails ?
+                            normalizedCorrespondentBankAccountNumber : nil
                     )
                     bankRecipientVerification = verification
                     didConfirmBankRecipient = false
@@ -6285,6 +6303,32 @@ private struct AddBeneficiarySheet: View {
 
             addressLookupButton(for: .institution)
 
+            WalletFormField(
+                title: "Correspondent bank name",
+                icon: "arrow.left.arrow.right",
+                placeholder: "e.g. Citibank N.A. New York",
+                text: $correspondentBankName,
+                hint: "The intermediary bank in the recipient bank's USD wire instructions.",
+                isRequired: true,
+                accent: bankAccentColor
+            ) { _ in
+                invalidateBankRecipientVerification()
+            }
+
+            WalletFormField(
+                title: "Correspondent bank account number",
+                icon: "number",
+                placeholder: "Account the recipient bank holds there",
+                text: $correspondentBankAccountNumber,
+                hint: "Ask the recipient's bank for its USD correspondent account if it is not published.",
+                isRequired: true,
+                accent: bankAccentColor,
+                keyboardType: .asciiCapable,
+                textInputAutocapitalization: .characters
+            ) { _ in
+                invalidateBankRecipientVerification()
+            }
+
             Label(
                 "Do not use a branch address unless it is the bank's official published address.",
                 systemImage: "exclamationmark.triangle.fill"
@@ -6319,6 +6363,11 @@ private struct AddBeneficiarySheet: View {
             swiftRequirementRow(
                 "Bank official address",
                 isComplete: !normalizedInstitutionAddress.isEmpty
+            )
+            swiftRequirementRow(
+                "Correspondent bank",
+                isComplete: !normalizedCorrespondentBankName.isEmpty &&
+                    !normalizedCorrespondentBankAccountNumber.isEmpty
             )
         }
         .padding(12)

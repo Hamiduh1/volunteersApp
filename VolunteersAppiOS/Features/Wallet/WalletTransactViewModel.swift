@@ -3024,7 +3024,9 @@ final class WalletTransactViewModel: ObservableObject {
         recipientPhone: String,
         recipientEmail: String? = nil,
         recipientAddress: String? = nil,
-        institutionAddress: String? = nil
+        institutionAddress: String? = nil,
+        correspondentBankName: String? = nil,
+        correspondentBankAccountNumber: String? = nil
     ) async -> BankRecipientVerification? {
         guard !currentUserId.isEmpty else {
             errorMessage = "You must be logged in."
@@ -3047,7 +3049,9 @@ final class WalletTransactViewModel: ObservableObject {
                 recipientPhone: recipientPhone,
                 recipientEmail: recipientEmail,
                 recipientAddress: recipientAddress,
-                institutionAddress: institutionAddress
+                institutionAddress: institutionAddress,
+                correspondentBankName: correspondentBankName,
+                correspondentBankAccountNumber: correspondentBankAccountNumber
             )
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
@@ -4112,37 +4116,12 @@ final class WalletTransactViewModel: ObservableObject {
             .replacingOccurrences(of: " ", with: "_") ?? ""
     }
 
+    /// `getRecipientPayoutMethods` returns only enabled, server-verified receive routes and
+    /// omits phone numbers, holder names, and provider IDs, so readiness is the server's flag.
     private func isProviderHostedRecipientMethodReady(_ method: PaymentMethodRecord) -> Bool {
         switch fundingKind(for: method) {
-        case .mobileMoney:
-            let country = remittanceCountryName(from: method.country)
-                ?? inferredCountryFromPhone(method.phoneNumber)
-            guard let country, isAfriexLiveMobileMoneyCountry(country) else { return false }
-            let hasPhone = method.phoneNumber?.trimmedNonEmpty != nil
-            let hasNetwork = method.network?.trimmedNonEmpty != nil || method.brand?.trimmedNonEmpty != nil
-            let hasServerVerifiedRoute = method.payoutReady == true ||
-                method.providerDestinationPaymentMethodId?.trimmedNonEmpty != nil ||
-                method.afriexDestinationPaymentMethodId?.trimmedNonEmpty != nil ||
-                method.destinationId?.trimmedNonEmpty != nil
-            let isVerified = method.phoneOwnershipVerified == true &&
-                normalizedVerificationStatus(method) == "VERIFIED"
-            return hasPhone && hasNetwork && hasServerVerifiedRoute && isVerified
-        case .bank:
-            guard let country = remittanceCountryName(from: method.country),
-                  isAfriexBankRecipientCountry(country) else {
-                return false
-            }
-            let hasHolderName =
-                method.accountHolderName?.trimmedNonEmpty != nil ||
-                method.registeredName?.trimmedNonEmpty != nil ||
-                method.holderName?.trimmedNonEmpty != nil
-            let hasServerVerifiedRoute =
-                method.providerDestinationPaymentMethodId?.trimmedNonEmpty != nil ||
-                method.afriexDestinationPaymentMethodId?.trimmedNonEmpty != nil ||
-                method.destinationId?.trimmedNonEmpty != nil
-            // Mirror funding: unverified bank destinations cannot receive Send Money.
-            guard hasHolderName, hasServerVerifiedRoute else { return false }
-            return method.providerDestinationVerified != false
+        case .mobileMoney, .bank:
+            return method.appUserReceiveRouteVerified == true && method.payoutReady == true
         case .card, .other:
             return false
         }
@@ -4154,7 +4133,9 @@ final class WalletTransactViewModel: ObservableObject {
             let network = method.network?.trimmedNonEmpty
                 ?? method.brand?.trimmedNonEmpty
                 ?? "Mobile Money"
-            let phone = method.phoneNumber?.trimmedNonEmpty ?? "saved number"
+            let phone = method.phoneNumber?.trimmedNonEmpty
+                ?? method.last4?.trimmedNonEmpty.map { "••••\($0)" }
+                ?? "saved number"
             let country = canonicalCountryName(from: method.country) ?? "recipient route"
             return "\(network) • \(phone) • \(country)"
         case .bank:
