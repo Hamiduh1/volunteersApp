@@ -4817,6 +4817,10 @@ final class WalletTransactViewModel: ObservableObject {
     }
 
     private func resolvedBankProviderChannel(for beneficiary: BeneficiaryRecord) -> String {
+        // Server-saved SWIFT recipients carry type SWIFT_BANK but no providerChannel.
+        if beneficiary.type?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "SWIFT_BANK" {
+            return "SWIFT"
+        }
         let savedChannel = normalizedBeneficiaryRouteType(
             beneficiary.providerChannel ?? beneficiary.afriexProviderChannel
         )

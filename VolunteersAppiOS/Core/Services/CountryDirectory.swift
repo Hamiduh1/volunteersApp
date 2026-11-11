@@ -88,14 +88,59 @@ enum CountryDirectory {
             return normalized
         }
 
-        guard let canonical = canonicalGlobalCountry(from: trimmed) else {
-            return nil
+        if let canonical = canonicalGlobalCountry(from: trimmed) {
+            let locale = Locale.current
+            if let match = Locale.isoRegionCodes.first(where: { regionCode in
+                locale.localizedString(forRegionCode: regionCode) == canonical
+            }) {
+                return match
+            }
         }
 
-        let locale = Locale.current
-        return Locale.isoRegionCodes.first { regionCode in
-            locale.localizedString(forRegionCode: regionCode) == canonical
+        // Saved recipients and provider country lists use English names (e.g.
+        // "Cote d'Ivoire", "UAE") that differ from the device's display names.
+        return englishRegionCodeByName[normalizedCountryKey(trimmed)]
+    }
+
+    private static let englishRegionCodeByName: [String: String] = {
+        let english = Locale(identifier: "en_US")
+        var map: [String: String] = [:]
+        for regionCode in Locale.isoRegionCodes {
+            if let name = english.localizedString(forRegionCode: regionCode) {
+                map[normalizedCountryKey(name)] = regionCode
+            }
         }
+        let aliases: [String: String] = [
+            "cote d'ivoire": "CI", "ivory coast": "CI",
+            "congo": "CG", "republic of the congo": "CG", "republic of congo": "CG", "congo brazzaville": "CG",
+            "democratic republic of the congo": "CD", "democratic republic of congo": "CD",
+            "dr congo": "CD", "drc": "CD", "congo kinshasa": "CD", "congo (drc)": "CD",
+            "hong kong": "HK", "hong kong sar": "HK", "macau": "MO", "macao": "MO",
+            "uae": "AE", "united arab emirates": "AE",
+            "turkey": "TR", "turkiye": "TR",
+            "czech republic": "CZ", "czechia": "CZ",
+            "uk": "GB", "united kingdom": "GB", "great britain": "GB",
+            "usa": "US", "united states of america": "US",
+            "south korea": "KR", "russia": "RU", "vietnam": "VN", "laos": "LA",
+            "eswatini": "SZ", "swaziland": "SZ", "cabo verde": "CV", "cape verde": "CV",
+            "the gambia": "GM", "the bahamas": "BS", "north macedonia": "MK",
+            "myanmar": "MM", "burma": "MM", "palestine": "PS",
+            "sao tome and principe": "ST", "bosnia and herzegovina": "BA"
+        ]
+        for (alias, regionCode) in aliases {
+            map[alias] = regionCode
+        }
+        return map
+    }()
+
+    private static func normalizedCountryKey(_ raw: String) -> String {
+        raw.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US"))
+            .replacingOccurrences(of: "\u{2019}", with: "'")
+            .replacingOccurrences(of: "&", with: "and")
+            .replacingOccurrences(of: " - ", with: " ")
+            .lowercased()
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
     }
 
     /// Flag emoji for a country name or ISO2 region (e.g. "Uganda" / "UG" → 🇺🇬).

@@ -1577,6 +1577,43 @@ final class PaymentMethodsViewModel: ObservableObject {
         return method.chargeSourceId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false && status == "verified"
     }
 
+    // MARK: Activity sections (same split as Android Payment Methods)
+
+    /// Verified US ACH banks that can pay for Send Money.
+    var fundingBankMethods: [PaymentMethodRecord] {
+        bankMethods.filter(isUsAchFundingReady)
+    }
+
+    /// Local bank and SWIFT destinations where money from other app members arrives.
+    var receiveBankMethods: [PaymentMethodRecord] {
+        bankMethods.filter { !isUsAchFundingReady($0) || $0.appUserReceiveRouteVerified == true }
+    }
+
+    /// Verified numbers in a live mobile money deposit country.
+    var fundingMobileMoneyMethods: [PaymentMethodRecord] {
+        mobileMoneyMethods.filter(isMobileMoneyFundingReady)
+    }
+
+    var receiveMobileMoneyMethods: [PaymentMethodRecord] {
+        mobileMoneyMethods.filter { $0.appUserReceiveRouteVerified == true }
+    }
+
+    /// Numbers that still need verification before they can fund or receive.
+    var pendingMobileMoneyMethods: [PaymentMethodRecord] {
+        mobileMoneyMethods.filter { !isMobileMoneyFundingReady($0) && $0.appUserReceiveRouteVerified != true }
+    }
+
+    func isMobileMoneyFundingReady(_ method: PaymentMethodRecord) -> Bool {
+        guard method.phoneOwnershipVerified == true, normalizedVerificationStatus(method) == "VERIFIED" else {
+            return false
+        }
+        let code = normalizedCountryCode(for: method)
+        guard !code.isEmpty else { return false }
+        return MobileMoneyCountryProfile.mobileMoneyDepositCountries.contains {
+            CountryDirectory.regionCode(forCountryName: $0)?.uppercased() == code
+        }
+    }
+
     var localBankMethods: [PaymentMethodRecord] {
         bankMethods.filter { !isSwiftBankMethod($0) }
     }

@@ -252,6 +252,8 @@ private enum MobileMoneyTransferStep: Hashable {
 
 struct WalletTransactView: View {
     let user: AppSessionUser
+    /// Opens the verified add/edit recipient form for this saved recipient on first load.
+    var initialEditBeneficiary: BeneficiaryRecord? = nil
 
     @Environment(\.openURL) private var openURL
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -277,6 +279,7 @@ struct WalletTransactView: View {
     @State private var mobileMoneySearchQuery = ""
     @State private var selectedMobileMoneyBeneficiaryId = ""
     @State private var selectedBankBeneficiaryId = ""
+    @State private var didOpenInitialEdit = false
     private var isAppUserActiveFlow: Bool {
         selectedRoute == .appUser
     }
@@ -323,6 +326,7 @@ struct WalletTransactView: View {
         .task(id: user.uid) {
             await Task.yield()
             await viewModel.refresh(uid: user.uid)
+            openInitialEditIfNeeded()
         }
         .task(id: viewModel.activeTransferPayoutRequestId) {
             // Keep the Send Money screen accurate even after the customer closes
@@ -1379,6 +1383,18 @@ struct WalletTransactView: View {
         } else {
             showMobileHistorySheet = true
         }
+    }
+
+    private func openInitialEditIfNeeded() {
+        guard !didOpenInitialEdit, let beneficiary = initialEditBeneficiary else { return }
+        didOpenInitialEdit = true
+        activateRoute(beneficiary.walletBeneficiaryPayoutKind == .bankAccount ? .bankAccount : .mobileMoney)
+        if let id = beneficiary.id?.trimmedNonEmpty,
+           viewModel.beneficiaries.contains(where: { $0.id == id }) {
+            viewModel.selectedBeneficiaryId = id
+        }
+        editingBeneficiary = beneficiary
+        showAddRecipientSheet = true
     }
 
     private func activateRoute(_ lane: WalletRecipientLane) {
@@ -3204,8 +3220,13 @@ private struct WalletTransferReceiptSheet: View {
         }
     }
 
+    /// Sends rejected before a payout request exists have nothing for the server to email.
+    private var hasServerTransfer: Bool {
+        workingReceipt.payoutRequestId?.trimmedNonEmpty != nil
+    }
+
     private var canSendReceiptCopy: Bool {
-        workingReceipt.progressState.isTerminal
+        hasServerTransfer && workingReceipt.progressState.isTerminal
     }
 
     private var shouldAnimateRefreshIcon: Bool {
@@ -3393,26 +3414,28 @@ private struct WalletTransferReceiptSheet: View {
                                 .foregroundStyle(.orange)
                         }
 
-                        Button {
-                            Task {
-                                await viewModel.sendTransferReceipt(workingReceipt)
+                        if hasServerTransfer {
+                            Button {
+                                Task {
+                                    await viewModel.sendTransferReceipt(workingReceipt)
+                                }
+                            } label: {
+                                if viewModel.isSendingReceiptDelivery {
+                                    ProgressView()
+                                        .frame(maxWidth: .infinity)
+                                } else {
+                                    Label("Send receipt copy", systemImage: "paperplane.fill")
+                                        .frame(maxWidth: .infinity)
+                                }
                             }
-                        } label: {
-                            if viewModel.isSendingReceiptDelivery {
-                                ProgressView()
-                                    .frame(maxWidth: .infinity)
-                            } else {
-                                Label("Send receipt copy", systemImage: "paperplane.fill")
-                                    .frame(maxWidth: .infinity)
-                            }
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(!canSendReceiptCopy || viewModel.isSendingReceiptDelivery)
+                            .buttonStyle(.bordered)
+                            .disabled(!canSendReceiptCopy || viewModel.isSendingReceiptDelivery)
 
-                        if !canSendReceiptCopy {
-                            Text("Receipt copy becomes available after the transfer reaches a final status.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
+                            if !canSendReceiptCopy {
+                                Text("Receipt copy becomes available after the transfer reaches a final status.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
 
                         NavigationLink {
@@ -6623,6 +6646,9 @@ private struct AddBeneficiarySheet: View {
         let countryCode = CountryDirectory.regionCode(forCountryName: country)?.uppercased()
         if countryCode == "US" {
             return .local
+        }
+        if beneficiary.type?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "SWIFT_BANK" {
+            return .internationalSwift
         }
 
         let savedChannel = (

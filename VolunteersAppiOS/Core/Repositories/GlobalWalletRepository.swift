@@ -2279,9 +2279,9 @@ final class GlobalWalletRepository {
             "destinationRoute": deliveryRoute,
             "destinationType": deliveryRoute
         ]
-        if let beneficiaryId = beneficiary.id?.trimmedNonEmpty {
-            payload["recipientId"] = beneficiaryId
-        }
+        // The saved recipient id travels inside recipientBeneficiary. A top-level
+        // recipientId marks an App User send, and the server's card, bank and
+        // mobile money funding paths reject beneficiary sends that carry one.
         if !isBankBeneficiary(beneficiary) {
             let reuseSavedRecipientVerification = beneficiary.hasServerVerifiedStatus
             let verificationMap = try await FunctionsService.shared.callMap(
@@ -2498,7 +2498,7 @@ final class GlobalWalletRepository {
             requiresAppCheck: true
         )
         let receiptMap = (map["receipt"] as? [String: Any]) ?? map
-        return try parseTransferReceipt(receiptMap)
+        return try parseTransferReceipt(receiptMap, draft: draft)
     }
 
     private func shouldPollAfriexTransferStatus(
@@ -3130,9 +3130,15 @@ final class GlobalWalletRepository {
             reasonCode: data.string(keys: ["reasonCode"]),
             reasonMessage: data.string(keys: ["reasonMessage", "message"]),
             provider: providerData.string(keys: ["providerName", "name"]) ?? data.string(keys: ["provider"]),
-            providerAccountName: providerData.string(keys: ["providerAccountName", "recipientName"]),
-            providerInstitutionName: providerData.string(keys: ["resolvedInstitutionName", "institutionName", "predictedProvider"]),
-            providerInstitutionCode: providerData.string(keys: ["resolvedInstitutionCode", "institutionCode"]),
+            // The verification callables return these at the top level; recipientName
+            // is the provider's name only when accountNameVerified is true.
+            providerAccountName: providerData.string(keys: ["providerAccountName", "recipientName"])
+                ?? data.string(keys: ["providerResolvedName"])
+                ?? (data.optionalBool(keys: ["accountNameVerified"]) == true ? data.string(keys: ["recipientName"]) : nil),
+            providerInstitutionName: providerData.string(keys: ["resolvedInstitutionName", "institutionName", "predictedProvider"])
+                ?? data.string(keys: ["institutionName"]),
+            providerInstitutionCode: providerData.string(keys: ["resolvedInstitutionCode", "institutionCode"])
+                ?? data.string(keys: ["institutionCode"]),
             aml: aml
         )
     }
@@ -3258,63 +3264,115 @@ final class GlobalWalletRepository {
         return nil
     }
 
-    private func parseTransferReceipt(_ data: [String: Any]) throws -> WalletTransferReceiptRecord {
-        let rawLane = data.string(keys: ["lane", "transferLane"]) ?? WalletTransferReceiptLane.mobileMoney.rawValue
-        let lane = WalletTransferReceiptLane(
-            rawValue: rawLane.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        ) ?? .mobileMoney
-
-        let rawProgress = data.string(keys: ["progressState", "lifecycleState"]) ?? WalletTransferReceiptProgressState.pending.rawValue
-        let progressState = WalletTransferReceiptProgressState(
-            rawValue: rawProgress.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        ) ?? .pending
-
-        let createdAt = data.date(keys: ["createdAt", "createdAtMs", "submittedAt", "submittedAtMs", "timestamp"])
-            ?? Date()
-        let updatedAt = data.date(keys: ["updatedAt", "updatedAtMs", "processedAt", "processedAtMs", "lastUpdatedAt"])
-        let amount = data.double(keys: ["amount"]) ?? 0
-        let currency = data.string(keys: ["currency"]) ?? "USD"
-        let recipientName = sanitizePartnerFacingText(data.string(keys: ["recipientName"])) ?? "Recipient"
-        let deliveryMethod = sanitizePartnerFacingText(data.string(keys: ["deliveryMethod"])) ?? "Transfer"
-        let fundingMethod = sanitizePartnerFacingText(data.string(keys: ["fundingMethod"])) ?? "Saved balance"
-        let statusMessage = sanitizePartnerFacingText(data.string(keys: ["statusMessage", "message"])) ?? "Transfer update unavailable."
+    private func parseTransferReceipt(
+        _ data: [String: Any],
+        draft: WalletTransferReceiptRecord? = nil
+    ) throws -> WalletTransferReceiptRecord {
         let status = data.string(keys: ["status"]) ?? "PENDING_PROVIDER"
 
+        // getWalletTransferReceipt returns status/sendLane/fundingSource only;
+        // derive the client fields from them and keep the submitted draft's details.
+        let lane: WalletTransferReceiptLane = {
+            if let rawLane = data.string(keys: ["lane", "transferLane", "sendLane"]),
+               let parsed = WalletTransferReceiptLane(
+                   rawValue: rawLane.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+               ) {
+                return parsed
+            }
+            return draft?.lane ?? .mobileMoney
+        }()
+
+        let progressState: WalletTransferReceiptProgressState = {
+            if let rawProgress = data.string(keys: ["progressState", "lifecycleState"]),
+               let parsed = WalletTransferReceiptProgressState(
+                   rawValue: rawProgress.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+               ) {
+                return parsed
+            }
+            return Self.receiptProgressState(forStatus: status)
+        }()
+
+        let createdAt = data.date(keys: ["createdAt", "createdAtMs", "submittedAt", "submittedAtMs", "timestamp"])
+            ?? draft?.createdAt
+            ?? Date()
+        let updatedAt = data.date(keys: ["updatedAt", "updatedAtMs", "processedAt", "processedAtMs", "lastUpdatedAt"])
+        let amount = data.double(keys: ["amount"]) ?? draft?.amount ?? 0
+        let currency = data.string(keys: ["currency"]) ?? draft?.currency ?? "USD"
+        let recipientName = sanitizePartnerFacingText(data.string(keys: ["recipientName"]))
+            ?? draft?.recipientName
+            ?? "Recipient"
+        let deliveryMethod = sanitizePartnerFacingText(data.string(keys: ["deliveryMethod"]))
+            ?? draft?.deliveryMethod
+            ?? (lane == .appUser ? "App member" : (lane == .bankAccount ? "Bank account" : "Mobile money"))
+        let fundingMethod = sanitizePartnerFacingText(data.string(keys: ["fundingMethod"]))
+            ?? draft?.fundingMethod
+            ?? Self.receiptFundingLabel(forSource: data.string(keys: ["fundingSource", "fundingSourceType"]))
+        let statusMessage = sanitizePartnerFacingText(data.string(keys: ["statusMessage", "message"])) ?? "Transfer update unavailable."
+        let recipientAmount = data.double(keys: ["localAmount", "recipientAmount"])
+        let recipientCurrency = data.string(keys: ["localCurrency", "recipientCurrency"])
+
         return WalletTransferReceiptRecord(
-            id: data.string(keys: ["id", "receiptId", "payoutRequestId"]) ?? UUID().uuidString,
-            payoutRequestId: data.string(keys: ["payoutRequestId"]),
+            id: data.string(keys: ["id", "receiptId", "payoutRequestId"]) ?? draft?.id ?? UUID().uuidString,
+            payoutRequestId: data.string(keys: ["payoutRequestId"]) ?? draft?.payoutRequestId,
             lane: lane,
             progressState: progressState,
             amount: amount,
             currency: currency,
-            transferFeeAmount: data.double(keys: ["transferFeeAmount", "corridorFeeAmount"]),
-            transferFeeCurrency: data.string(keys: ["transferFeeCurrency", "corridorFeeCurrency"]),
-            totalDebitAmount: data.double(keys: ["totalDebitAmount"]),
-            totalDebitCurrency: data.string(keys: ["totalDebitCurrency"]),
-            localAmount: data.double(keys: ["localAmount"]),
-            localCurrency: data.string(keys: ["localCurrency"]),
+            transferFeeAmount: data.double(keys: ["transferFeeAmount", "corridorFeeAmount", "totalFee"]) ?? draft?.transferFeeAmount,
+            transferFeeCurrency: data.string(keys: ["transferFeeCurrency", "corridorFeeCurrency"]) ?? draft?.transferFeeCurrency ?? currency,
+            totalDebitAmount: data.double(keys: ["totalDebitAmount", "totalDebit"]) ?? draft?.totalDebitAmount,
+            totalDebitCurrency: data.string(keys: ["totalDebitCurrency"]) ?? draft?.totalDebitCurrency ?? currency,
+            localAmount: recipientAmount ?? draft?.localAmount,
+            localCurrency: recipientCurrency ?? draft?.localCurrency,
             recipientName: recipientName,
-            recipientDetail: sanitizePartnerFacingText(data.string(keys: ["recipientDetail", "recipientPhone"])),
+            recipientDetail: sanitizePartnerFacingText(data.string(keys: ["recipientDetail", "recipientPhone"])) ?? draft?.recipientDetail,
             recipientCountry: CountryDirectory.countryDisplayLabel(
                 forCountryName: sanitizePartnerFacingText(
                     data.string(keys: ["recipientCountry", "country", "beneficiaryCountry", "destinationCountry"])
                 )
-            ),
+            ) ?? draft?.recipientCountry,
             deliveryMethod: deliveryMethod,
-            deliveryRoute: sanitizePartnerFacingText(data.string(keys: ["deliveryRoute", "routeDetail"])),
+            deliveryRoute: sanitizePartnerFacingText(data.string(keys: ["deliveryRoute", "routeDetail"])) ?? draft?.deliveryRoute,
             fundingMethod: fundingMethod,
-            recipientGets: sanitizePartnerFacingText(data.string(keys: ["recipientGets"])),
-            customerName: sanitizePartnerFacingText(data.string(keys: ["customerName"])),
-            customerEmail: data.string(keys: ["customerEmail"]),
-            customerPhone: data.string(keys: ["customerPhone"]),
-            reference: data.string(keys: ["reference", "payoutRequestId"]),
-            providerReference: data.string(keys: ["providerReference"]),
+            recipientGets: sanitizePartnerFacingText(data.string(keys: ["recipientGets"])) ?? draft?.recipientGets,
+            customerName: sanitizePartnerFacingText(data.string(keys: ["customerName"])) ?? draft?.customerName,
+            customerEmail: data.string(keys: ["customerEmail"]) ?? draft?.customerEmail,
+            customerPhone: data.string(keys: ["customerPhone"]) ?? draft?.customerPhone,
+            reference: data.string(keys: ["reference", "payoutRequestId"]) ?? draft?.reference,
+            providerReference: data.string(keys: ["providerReference"]) ?? draft?.providerReference,
             status: status,
             providerStatus: data.string(keys: ["providerStatus"]),
             statusMessage: statusMessage,
             createdAt: createdAt,
             updatedAt: updatedAt
         )
+    }
+
+    /// Mirrors the backend's receipt statusLabel mapping (buildTransferReceiptPayload).
+    static func receiptProgressState(forStatus rawStatus: String) -> WalletTransferReceiptProgressState {
+        let status = rawStatus.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if status.contains("COMPLETE") || status.contains("SUCCESS") || status == "DELIVERED" {
+            return .delivered
+        }
+        if status == "RETURNED" || status == "REFUNDED" || status == "REVERSED"
+            || status.contains("RECONCILIATION_REQUIRED")
+            || status.contains("FAIL") || status.contains("CANCEL") || status.contains("DECLINE") {
+            return .failed
+        }
+        if status.contains("PROCESSING") || status == "IN_PROGRESS" {
+            return .inProgress
+        }
+        return .pending
+    }
+
+    private static func receiptFundingLabel(forSource rawSource: String?) -> String {
+        switch (rawSource ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "EXTERNAL_CARD", "CARD": return "Card"
+        case "EXTERNAL_BANK", "BANK": return "US bank account (ACH)"
+        case "EXTERNAL_MOBILE_MONEY", "MOBILE_MONEY": return "Mobile money"
+        case "WALLET": return "Saved balance"
+        default: return "Funding method"
+        }
     }
 
     private func parseTransaction(_ doc: QueryDocumentSnapshot) -> WalletTransactionRecord {
@@ -3467,6 +3525,17 @@ final class GlobalWalletRepository {
             let canonicalCountry = canonicalBeneficiaryCountry(decoded.country)
             decoded.country = canonicalCountry
             decoded.network = canonicalBeneficiaryNetwork(decoded.network, country: canonicalCountry)
+            // The backend saves SWIFT details as swiftCode / bankAddress / invoiceReference.
+            let raw = doc.data()
+            if decoded.swiftBic?.trimmedNonEmpty == nil {
+                decoded.swiftBic = raw.string(keys: ["swiftCode", "bic"])
+            }
+            if decoded.institutionAddress?.trimmedNonEmpty == nil {
+                decoded.institutionAddress = raw.string(keys: ["bankAddress"])
+            }
+            if decoded.transactionInvoice?.trimmedNonEmpty == nil {
+                decoded.transactionInvoice = raw.string(keys: ["invoiceReference"])
+            }
             return decoded
         }
 
@@ -3726,6 +3795,10 @@ final class GlobalWalletRepository {
     }
 
     private func resolvedBankProviderChannel(for beneficiary: BeneficiaryRecord) -> String {
+        // Server-saved SWIFT recipients carry type SWIFT_BANK but no providerChannel.
+        if beneficiary.type?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "SWIFT_BANK" {
+            return "SWIFT"
+        }
         let savedChannel = normalizedBankProviderChannel(
             beneficiary.providerChannel ?? beneficiary.afriexProviderChannel
         )

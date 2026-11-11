@@ -2778,7 +2778,7 @@ struct BeneficiaryRecord: Codable, Identifiable {
         let kind = (type ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let routeValidation = (providerRouteValidation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         if routeValidation == "PENDING_AFRIEX_PAYOUT_VALIDATION" {
-            guard let region = CountryDirectory.regionCode(forCountryName: country) else { return false }
+            guard let region = CountryDirectory.regionCode(forCountryName: country) else { return true }
             return !Self.mobileMoneyNameEnquiryRegions.contains(region)
         }
         if accountRouteVerified == false && kind != "SWIFT_BANK" {

@@ -11,27 +11,38 @@ struct PaymentMethodsView: View {
     @State private var showAddCardSheet = false
     @State private var showAddBankSheet = false
     @State private var showAddMobileMoneySheet = false
+    @State private var addBankInitialCountry: String?
     @State private var relinkCardMethod: PaymentMethodRecord?
     @State private var relinkBankMethod: PaymentMethodRecord?
+    @State private var verifyMobileMoneyMethod: PaymentMethodRecord?
     @State private var pendingPayoutOnboardingReturn = false
     @StateObject private var payoutOnboarding = StripeConnectOnboardingCoordinator()
     @State private var showResetPayoutSetupConfirm = false
     @State private var payoutDetailsExpanded = false
-    @State private var regionalChoicesExpanded = false
-    @State private var cardPayoutHelpExpanded = false
-    @State private var notesExpanded = false
-    @State private var expandedMethodSection: MethodAccordionSection? = .cards
+    @State private var expandedActivity: PaymentActivity? = .funding
 
-    private enum MethodAccordionSection: Hashable {
-        case cards, mobileMoney, localBank, swift
+    /// One section per job, so funding, receiving, and business earnings never mix.
+    private enum PaymentActivity: Hashable {
+        case funding, receive, businessPayouts
     }
 
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var deepLinkManager: DeepLinkManager
 
-    private var totalMethods: Int {
-        viewModel.cardMethods.count + viewModel.bankMethods.count + viewModel.mobileMoneyMethods.count
+    private var fundingMethodCount: Int {
+        viewModel.cardMethods.count + viewModel.fundingBankMethods.count + viewModel.fundingMobileMoneyMethods.count
+    }
+
+    private var receiveRouteCount: Int {
+        viewModel.receiveBankMethods.count + viewModel.receiveMobileMoneyMethods.count
+    }
+
+    private var businessPayoutsShortStatus: String {
+        guard viewModel.shouldShowPayoutSetupCard else { return "—" }
+        if viewModel.payoutStatus?.payoutsEnabled == true { return "Active" }
+        if viewModel.payoutStatus?.hasAccount == true { return "Setup" }
+        return "Off"
     }
 
     /// Parent-level alerts dismiss active sheets; suppress them while a payment-method sheet is open.
@@ -41,6 +52,7 @@ struct PaymentMethodsView: View {
             || showAddMobileMoneySheet
             || relinkCardMethod != nil
             || relinkBankMethod != nil
+            || verifyMobileMoneyMethod != nil
     }
 
     var body: some View {
@@ -50,7 +62,6 @@ struct PaymentMethodsView: View {
                 if WalletProductReleasePolicy.isTransactionOnlyRelease {
                     transactionOnlyReleaseCard
                 }
-                receiveMoneyCard
 
                 if let message = viewModel.statusMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !message.isEmpty {
@@ -65,13 +76,9 @@ struct PaymentMethodsView: View {
                     relinkWarningCard
                 }
 
-                methodsAccordion
-
-                if viewModel.shouldShowPayoutSetupCard {
-                    payoutSetupCard
-                }
-
-                supportInfoCard
+                fundingSection
+                receiveSection
+                businessPayoutsSection
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
@@ -136,17 +143,18 @@ struct PaymentMethodsView: View {
         .onReceive(deepLinkManager.$pendingRequest) { _ in
             handlePendingDeepLinkIfNeeded()
         }
-        .confirmationDialog("Add Payment Method", isPresented: $showAddOptions, titleVisibility: .visible) {
-            Button("Card") { showAddCardSheet = true }
-            Button("Bank Account") { showAddBankSheet = true }
-            Button("Mobile Money") { showAddMobileMoneySheet = true }
+        .confirmationDialog("What do you want to set up?", isPresented: $showAddOptions, titleVisibility: .visible) {
+            Button("Funding: card") { openAddCard() }
+            Button("Funding: US bank (ACH)") { openAddBank(country: "United States", section: .funding) }
+            Button("Funding or receiving: mobile money") { openAddMobileMoney(section: .funding) }
+            Button("Receiving: bank or SWIFT") { openAddBank(country: nil, section: .receive) }
             Button("Cancel", role: .cancel) {}
         }
         .sheet(isPresented: $showAddCardSheet) {
             AddCardSheet(viewModel: viewModel, isPresented: $showAddCardSheet)
         }
         .sheet(isPresented: $showAddBankSheet) {
-            AddBankSheet(viewModel: viewModel, isPresented: $showAddBankSheet)
+            AddBankSheet(viewModel: viewModel, isPresented: $showAddBankSheet, initialCountry: addBankInitialCountry)
         }
         .sheet(isPresented: $showAddMobileMoneySheet) {
             AddMobileMoneySheet(viewModel: viewModel, isPresented: $showAddMobileMoneySheet)
@@ -156,6 +164,9 @@ struct PaymentMethodsView: View {
         }
         .sheet(item: $relinkBankMethod) { method in
             RelinkBankSheet(viewModel: viewModel, method: method)
+        }
+        .sheet(item: $verifyMobileMoneyMethod) { method in
+            VerifyMobileMoneyMethodSheet(viewModel: viewModel, method: method)
         }
         .alert("Error", isPresented: Binding(
             get: { viewModel.errorMessage != nil && !isChildPaymentSheetPresented },
@@ -206,33 +217,31 @@ struct PaymentMethodsView: View {
                 )
 
             VStack(alignment: .leading, spacing: 12) {
-                Text("Funding methods & receive routes")
+                Text("Payment methods")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.88))
-                Text("Fund transfers. Choose delivery.")
+                Text("Choose what you want to do")
                     .font(.title3.weight(.bold))
                     .foregroundStyle(.white)
-                Text("Cards fund Send Money and Stripe services. One verified mobile-money number can receive and, where collection is enabled, fund Send Money. Local banks receive (US banks can fund by ACH). SWIFT is payout-only.")
+                Text("Each job has its own section: paying for transfers, receiving from app members, and business earnings.")
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.88))
 
                 HStack(spacing: 8) {
-                    dashboardMetric(value: "\(totalMethods)", label: "Total")
-                    dashboardMetric(value: "\(viewModel.cardMethods.count)", label: "Cards")
-                    dashboardMetric(value: "\(viewModel.localBankMethods.count)", label: "Local bank")
-                    dashboardMetric(value: "\(viewModel.swiftBankMethods.count)", label: "SWIFT")
-                    dashboardMetric(value: "\(viewModel.mobileMoneyMethods.count)", label: "Mobile")
+                    dashboardMetric(value: "\(fundingMethodCount)", label: "Funding")
+                    dashboardMetric(value: "\(receiveRouteCount)", label: "Receiving")
+                    dashboardMetric(value: businessPayoutsShortStatus, label: "Business")
                 }
 
                 HStack(spacing: 10) {
-                    quickAddPill(title: "Card", icon: "creditcard.fill") {
-                        showAddCardSheet = true
+                    quickAddPill(title: "Fund", icon: "creditcard.fill") {
+                        expand(.funding)
                     }
-                    quickAddPill(title: "Bank", icon: "building.columns.fill") {
-                        showAddBankSheet = true
+                    quickAddPill(title: "Receive", icon: "arrow.down.circle.fill") {
+                        expand(.receive)
                     }
-                    quickAddPill(title: "Mobile", icon: "iphone.gen3.radiowaves.left.and.right") {
-                        showAddMobileMoneySheet = true
+                    quickAddPill(title: "Business", icon: "briefcase.fill") {
+                        expand(.businessPayouts)
                     }
                 }
             }
@@ -269,381 +278,286 @@ struct PaymentMethodsView: View {
     }
 
     @ViewBuilder
-    private var payoutSetupCard: some View {
-        PaymentCardContainer {
-            VStack(alignment: .leading, spacing: 10) {
-                Label("Stripe seller setup (optional)", systemImage: "briefcase.fill")
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(.blue)
-                Text("Use this only when you receive your own Marketplace, Garage Sale, or paid Event sale proceeds. Stripe completes the seller identity and payout setup for those earnings.")
+    private var payoutSetupContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            payoutStatePill(
+                title: viewModel.payoutOverviewState.label,
+                kind: viewModel.payoutOverviewState.kind
+            )
+
+            if let summary = viewModel.payoutSetupSummaryMessage {
+                Text(summary)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("It is not needed to fund or receive Send Money, including App User, local-bank, SWIFT-bank, or mobile-money routes. Sponsored ads are a purchase, so they do not need seller setup.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(payoutStateTextColor(for: viewModel.payoutOverviewState.kind))
+            }
 
-                payoutStatePill(
-                    title: viewModel.payoutOverviewState.label,
-                    kind: viewModel.payoutOverviewState.kind
-                )
-
-                if let summary = viewModel.payoutSetupSummaryMessage {
-                    Text(summary)
-                        .font(.caption)
-                        .foregroundStyle(payoutStateTextColor(for: viewModel.payoutOverviewState.kind))
-                }
-
-                HStack(spacing: 10) {
-                    if let primaryActionTitle = viewModel.payoutSetupPrimaryActionTitle {
-                        Button(primaryActionTitle) {
-                            Task {
-                                await viewModel.startPayoutSetup()
-                                openPayoutOnboardingLinkIfAvailable()
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(viewModel.isWorking || payoutOnboarding.isPresenting)
-                    }
-
-                    Button("Refresh") {
+            HStack(spacing: 10) {
+                if let primaryActionTitle = viewModel.payoutSetupPrimaryActionTitle {
+                    Button(primaryActionTitle) {
                         Task {
-                            await viewModel.refreshPayoutStatus(user: user)
+                            await viewModel.startPayoutSetup()
+                            openPayoutOnboardingLinkIfAvailable()
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.borderedProminent)
                     .disabled(viewModel.isWorking || payoutOnboarding.isPresenting)
                 }
 
-                if viewModel.isWorking {
-                    ProgressView()
-                        .controlSize(.small)
-                }
-
-                DisclosureGroup(isExpanded: $payoutDetailsExpanded) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        if let payout = viewModel.payoutStatus {
-                            statusRow("Has account", payout.hasAccount)
-                            statusRow("Details submitted", payout.detailsSubmitted)
-                            statusRow("Payouts enabled", payout.payoutsEnabled)
-                            statusRow("Charges enabled", payout.chargesEnabled)
-                            if !payout.currentlyDue.isEmpty {
-                                Text("Still needed: \(payout.currentlyDue.prefix(4).map(prettyStripeRequirement).joined(separator: ", "))")
-                                    .font(.caption)
-                                    .foregroundStyle(.orange)
-                            }
-                        } else if viewModel.isLoading {
-                            ProgressView("Loading status...")
-                        } else {
-                            Text("Settlement status unavailable.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        if viewModel.payoutStatus?.payoutsEnabled == true {
-                            let readyCount = viewModel.payoutCount(for: .readyToWithdraw)
-                            let linkCount = viewModel.payoutCount(for: .methodUnlinked)
-                            let unsupportedCount = viewModel.payoutCount(for: .countryNotSupported)
-
-                            if readyCount > 0 || linkCount > 0 || unsupportedCount > 0 {
-                                HStack(spacing: 8) {
-                                    if readyCount > 0 {
-                                        payoutCountPill(
-                                            title: "\(readyCount) Ready",
-                                            kind: .readyToWithdraw
-                                        )
-                                    }
-                                    if linkCount > 0 {
-                                        payoutCountPill(
-                                            title: "\(linkCount) Need Link",
-                                            kind: .methodUnlinked
-                                        )
-                                    }
-                                    if unsupportedCount > 0 {
-                                        payoutCountPill(
-                                            title: "\(unsupportedCount) Unsupported",
-                                            kind: .countryNotSupported
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        if pendingPayoutOnboardingReturn {
-                            Text("After setup in Safari, return here and tap Refresh.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        if viewModel.canResetPayoutSetup {
-                            Button("Reset setup", role: .destructive) {
-                                showResetPayoutSetupConfirm = true
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(viewModel.isWorking)
-
-                            Text("Use this when switching between live and test setup. Saved payout links will be cleared so you can start fresh.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.top, 4)
-                } label: {
-                    infoDisclosureLabel("Setup details", systemImage: "list.bullet.rectangle")
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var receiveMoneyCard: some View {
-        PaymentCardContainer(background: Color.green.opacity(0.06)) {
-            VStack(alignment: .leading, spacing: 10) {
-                Label("Receive Send Money", systemImage: "arrow.down.circle.fill")
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(.green)
-                Text(viewModel.receiveMoneySummary)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("Add and verify a mobile-money or local-bank method once. A verified method is automatically reused as your App User receive route; Stripe seller setup is not required.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                HStack(spacing: 8) {
-                    routeMetric(
-                        value: "\(viewModel.bankMethods.filter { viewModel.isReceiveRouteReady($0) }.count)",
-                        label: "Banks ready",
-                        tint: .green
-                    )
-                    routeMetric(
-                        value: "\(viewModel.mobileMoneyMethods.filter { viewModel.isReceiveRouteReady($0) }.count)",
-                        label: "Mobile ready",
-                        tint: .indigo
-                    )
-                    routeMetric(
-                        value: "\(viewModel.cardMethods.count)",
-                        label: "Cards (Stripe)",
-                        tint: .blue
-                    )
-                }
-
-                Button("Refresh routes") {
+                Button("Refresh") {
                     Task {
-                        let result = await viewModel.syncAfriexPayoutRoute()
-                        if result.success {
-                            viewModel.statusMessage = result.message
-                        } else {
-                            viewModel.errorMessage = result.message
-                        }
+                        await viewModel.refreshPayoutStatus(user: user)
                     }
                 }
                 .buttonStyle(.bordered)
-                .tint(.green)
-                .disabled(viewModel.isWorking)
+                .disabled(viewModel.isWorking || payoutOnboarding.isPresenting)
             }
-        }
-    }
 
-    @ViewBuilder
-    private var supportInfoCard: some View {
-        PaymentCardContainer(background: Color.indigo.opacity(0.06)) {
-            VStack(alignment: .leading, spacing: 4) {
-                Label("How methods work", systemImage: "ellipsis.circle.fill")
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(.indigo)
-                Text("Funding, delivery, and seller earnings use separate setup steps.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            if viewModel.isWorking {
+                ProgressView()
+                    .controlSize(.small)
+            }
 
-                DisclosureGroup(isExpanded: $regionalChoicesExpanded) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        corridorChoiceRow(
-                            title: "Funding methods",
-                            icon: "building.columns.fill",
-                            detail: "Charge-ready Stripe cards, verified US banks (ACH, debits USD), and verified mobile money can fund Send Money. A mobile-money number is added once and reused for funding where collection is enabled and for payout receiving where its route is active. Mobile money cannot fund bank or SWIFT delivery. SWIFT banks cannot fund—they are payout-only."
-                        )
-
-                        corridorChoiceRow(
-                            title: "Mobile Money",
-                            icon: "iphone.gen3.radiowaves.left.and.right",
-                            detail: "Save and verify one number. It becomes the member's mobile-money receive route automatically, and is also available as a funding method only in approved collection corridors. Prefer a charge-ready Stripe card where collection is unavailable."
-                        )
-
-                        corridorChoiceRow(
-                            title: "Bank Route",
-                            icon: "building.columns.fill",
-                            detail: "A local bank with a provider-confirmed account owner automatically becomes an App User receive route. US ACH can also fund transfers when verified. SWIFT is payout-only until the provider can confirm the account owner; it never funds Send Money."
-                        )
-
-                        corridorChoiceRow(
-                            title: "Cards",
-                            icon: "creditcard.fill",
-                            detail: "Stripe charge funding for Send Money (including mobile money), plus checkout and Stripe withdrawals in supported countries. Cards do not receive Afriex Send Money payouts."
-                        )
-
-                        Text("Verified mobile-money and bank routes receive App User and direct Send Money transfers (local bank or SWIFT payout). They do not require Stripe seller setup. This app does not hold customer funds.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.top, 4)
-                } label: {
-                    infoDisclosureLabel("Funding and receive routes", systemImage: "arrow.left.arrow.right.circle")
-                }
-
-                if viewModel.shouldShowPayoutSetupCard {
-                    DisclosureGroup(isExpanded: $cardPayoutHelpExpanded) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Stripe seller setup is optional and only applies when you receive commerce earnings from Marketplace, Garage Sale, or paid Events.")
+            DisclosureGroup(isExpanded: $payoutDetailsExpanded) {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let payout = viewModel.payoutStatus {
+                        statusRow("Has account", payout.hasAccount)
+                        statusRow("Details submitted", payout.detailsSubmitted)
+                        statusRow("Payouts enabled", payout.payoutsEnabled)
+                        statusRow("Charges enabled", payout.chargesEnabled)
+                        if !payout.currentlyDue.isEmpty {
+                            Text("Still needed: \(payout.currentlyDue.prefix(4).map(prettyStripeRequirement).joined(separator: ", "))")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Text("It is not required to fund a transfer or receive an App User, local-bank, SWIFT-bank, or mobile-money transfer.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Text("If you plan to receive Stripe commerce earnings:")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            Text("1. Finish seller identity and payout setup.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Text("2. Add a payout destination in the hosted seller setup.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Text("3. Look for Seller Payout Ready. Funding Ready only means the saved method can fund eligible transfers.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Text("Sponsored ads are platform purchases, not seller earnings.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.orange)
                         }
-                        .padding(.top, 4)
-                    } label: {
-                        infoDisclosureLabel("When seller setup is needed", systemImage: "info.circle.fill")
-                    }
-                }
-
-                DisclosureGroup(isExpanded: $notesExpanded) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("This screen stores destinations and shows status updates. It does not hold customer funds.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text("Country support and verification steps only appear when needed.")
+                    } else if viewModel.isLoading {
+                        ProgressView("Loading status...")
+                    } else {
+                        Text("Settlement status unavailable.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    .padding(.top, 4)
-                } label: {
-                    infoDisclosureLabel("Notes & policies", systemImage: "shield.lefthalf.filled")
-                }
-            }
-        }
-    }
 
-    @ViewBuilder
-    private func methodsSection(
-        title: String,
-        subtitle: String,
-        methods: [PaymentMethodRecord],
-        icon: String,
-        tint: Color
-    ) -> some View {
-        PaymentCardContainer {
-            VStack(alignment: .leading, spacing: 10) {
-                Label(title, systemImage: icon)
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(tint)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    if viewModel.payoutStatus?.payoutsEnabled == true {
+                        let readyCount = viewModel.payoutCount(for: .readyToWithdraw)
+                        let linkCount = viewModel.payoutCount(for: .methodUnlinked)
+                        let unsupportedCount = viewModel.payoutCount(for: .countryNotSupported)
 
-                if methods.isEmpty {
-                    Text("No \(title.lowercased()) found.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 2)
-                } else {
-                    ForEach(Array(methods.enumerated()), id: \.offset) { index, method in
-                        methodRow(method, tint: tint)
-                        if index < methods.count - 1 {
-                            Divider()
+                        if readyCount > 0 || linkCount > 0 || unsupportedCount > 0 {
+                            HStack(spacing: 8) {
+                                if readyCount > 0 {
+                                    payoutCountPill(
+                                        title: "\(readyCount) Ready",
+                                        kind: .readyToWithdraw
+                                    )
+                                }
+                                if linkCount > 0 {
+                                    payoutCountPill(
+                                        title: "\(linkCount) Need Link",
+                                        kind: .methodUnlinked
+                                    )
+                                }
+                                if unsupportedCount > 0 {
+                                    payoutCountPill(
+                                        title: "\(unsupportedCount) Unsupported",
+                                        kind: .countryNotSupported
+                                    )
+                                }
+                            }
                         }
                     }
+
+                    if pendingPayoutOnboardingReturn {
+                        Text("After setup in Safari, return here and tap Refresh.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if viewModel.canResetPayoutSetup {
+                        Button("Reset setup", role: .destructive) {
+                            showResetPayoutSetupConfirm = true
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(viewModel.isWorking)
+
+                        Text("Use this when switching between live and test setup. Saved payout links will be cleared so you can start fresh.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .padding(.top, 4)
+            } label: {
+                infoDisclosureLabel("Setup details", systemImage: "list.bullet.rectangle")
             }
         }
     }
 
+    // MARK: Activity sections
+
     @ViewBuilder
-    private var methodsAccordion: some View {
-        accordionSection(
-            .cards,
-            title: "Cards",
-            railLabel: "Funding",
-            subtitle: "Fund Send Money (preferred for mobile money) and Stripe services: Marketplace, Dating, and Ads. Cards do not receive Send Money.",
-            methods: viewModel.cardMethods,
+    private var fundingSection: some View {
+        activitySection(
+            .funding,
+            number: 1,
+            title: "Remittance transfer funding",
+            summary: fundingMethodCount == 0 ? "Nothing set up yet" : "\(fundingMethodCount) ready to pay for Send Money",
+            subtitle: "How you pay for Send Money. Cards are preferred for mobile money delivery. Verified US banks (ACH) and mobile money in live deposit countries can also pay. SWIFT never funds, and nothing is kept in an app balance.",
             icon: "creditcard.fill",
             tint: .blue
-        )
-        accordionSection(
-            .mobileMoney,
-            title: "Mobile Money",
-            railLabel: "Funding + payout",
-            subtitle: "Add and verify one number once. It receives supported transfers and can fund where collection is enabled. Mobile money cannot fund bank or SWIFT delivery.",
-            methods: viewModel.mobileMoneyMethods,
-            icon: "iphone.gen3.radiowaves.left.and.right",
-            tint: .indigo
-        )
-        accordionSection(
-            .localBank,
-            title: "Local Bank",
-            railLabel: "Receive + US ACH",
-            subtitle: "Receive route for Send Money. Verified US banks can also fund transfers by ACH (USD).",
-            methods: viewModel.localBankMethods,
-            icon: "building.columns.fill",
-            tint: .green
-        )
-        accordionSection(
-            .swift,
-            title: "SWIFT",
-            railLabel: "Payout only",
-            subtitle: "International bank payout route. SWIFT is payout-only and cannot fund Send Money.",
-            methods: viewModel.swiftBankMethods,
-            icon: "globe",
-            tint: .teal
-        )
+        ) {
+            HStack(spacing: 8) {
+                sectionAddButton("Add card", icon: "creditcard.fill", tint: .blue) { openAddCard() }
+                sectionAddButton("Link US bank", icon: "building.columns.fill", tint: .blue) {
+                    openAddBank(country: "United States", section: .funding)
+                }
+            }
+            sectionAddButton("Add mobile money", icon: "iphone.gen3.radiowaves.left.and.right", tint: .blue) {
+                openAddMobileMoney(section: .funding)
+            }
+
+            if fundingMethodCount == 0 && viewModel.pendingMobileMoneyMethods.isEmpty {
+                emptySectionText("No funding methods yet. Add a card, a verified US bank, or mobile money in a supported country.")
+            }
+
+            methodGroup(
+                "Cards",
+                subtitle: "Pay for Send Money and in-app purchases. Cards never receive money.",
+                methods: viewModel.cardMethods,
+                tint: .blue
+            )
+            methodGroup(
+                "US banks (ACH)",
+                subtitle: "Verified US banks only. Local and SWIFT receive routes never fund.",
+                methods: viewModel.fundingBankMethods,
+                tint: .green
+            )
+            methodGroup(
+                "Mobile money",
+                subtitle: "Verified numbers in live deposit countries. The same number can also receive.",
+                methods: viewModel.fundingMobileMoneyMethods,
+                tint: .indigo
+            )
+            methodGroup(
+                "Mobile money setup in progress",
+                subtitle: "Verify these numbers before they can pay for transfers or receive money.",
+                methods: viewModel.pendingMobileMoneyMethods,
+                tint: .orange
+            )
+        }
     }
 
     @ViewBuilder
-    private func accordionSection(
-        _ section: MethodAccordionSection,
+    private var receiveSection: some View {
+        activitySection(
+            .receive,
+            number: 2,
+            title: "App User receive routes",
+            summary: receiveRouteCount == 0 ? "No route yet" : "\(receiveRouteCount) saved",
+            subtitle: "Where money from other app members arrives: a local bank, a SWIFT bank, or mobile money verified with the payment provider. Stripe Connect is not needed.",
+            icon: "arrow.down.circle.fill",
+            tint: .green
+        ) {
+            HStack(spacing: 8) {
+                sectionAddButton("Add bank or SWIFT", icon: "building.columns.fill", tint: .green) {
+                    openAddBank(country: nil, section: .receive)
+                }
+                sectionAddButton("Add mobile money", icon: "iphone.gen3.radiowaves.left.and.right", tint: .green) {
+                    openAddMobileMoney(section: .receive)
+                }
+            }
+
+            if receiveRouteCount == 0 {
+                emptySectionText("No receive routes yet. Add a local bank, a SWIFT bank, or a verified mobile money number.")
+            }
+
+            methodGroup(
+                "Bank and SWIFT routes",
+                subtitle: "SWIFT is payout-only. These routes never pay for a transfer.",
+                methods: viewModel.receiveBankMethods,
+                tint: .green
+            )
+            methodGroup(
+                "Mobile money routes",
+                subtitle: "Verified numbers that receive money from other app members.",
+                methods: viewModel.receiveMobileMoneyMethods,
+                tint: .indigo
+            )
+
+            Button {
+                Task {
+                    let result = await viewModel.syncAfriexPayoutRoute()
+                    if result.success {
+                        viewModel.statusMessage = result.message
+                    } else {
+                        viewModel.errorMessage = result.message
+                    }
+                }
+            } label: {
+                Label("Refresh receive routes", systemImage: "arrow.clockwise")
+                    .font(.footnote.weight(.semibold))
+            }
+            .buttonStyle(.bordered)
+            .tint(.green)
+            .disabled(viewModel.isWorking)
+        }
+    }
+
+    @ViewBuilder
+    private var businessPayoutsSection: some View {
+        activitySection(
+            .businessPayouts,
+            number: 3,
+            title: "Stripe business payouts",
+            summary: viewModel.shouldShowPayoutSetupCard ? viewModel.payoutOverviewState.label : "Not available for this account",
+            subtitle: "Only for receiving your own earnings from Marketplace, Garage Sales, paid events, and other in-app sales. It is never used for Send Money, and buying something or paying for an ad does not need it.",
+            icon: "briefcase.fill",
+            tint: .purple
+        ) {
+            if viewModel.shouldShowPayoutSetupCard {
+                payoutSetupContent
+            } else {
+                emptySectionText("Business payout setup is not available for this account right now. Send Money does not use Stripe Connect.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func activitySection<Content: View>(
+        _ activity: PaymentActivity,
+        number: Int,
         title: String,
-        railLabel: String,
+        summary: String,
         subtitle: String,
-        methods: [PaymentMethodRecord],
         icon: String,
-        tint: Color
+        tint: Color,
+        @ViewBuilder content: () -> Content
     ) -> some View {
-        let isExpanded = expandedMethodSection == section
+        let isExpanded = expandedActivity == activity
         PaymentCardContainer {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 12) {
                 Button {
                     withAnimation(.easeInOut(duration: 0.2)) {
-                        expandedMethodSection = isExpanded ? nil : section
+                        expandedActivity = isExpanded ? nil : activity
                     }
                 } label: {
-                    HStack(spacing: 8) {
-                        Label(title, systemImage: icon)
-                            .font(.headline.weight(.semibold))
-                            .foregroundStyle(tint)
-                        Text(railLabel)
-                            .font(.caption2.weight(.bold))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(tint.opacity(0.14))
-                            .foregroundStyle(tint)
-                            .clipShape(Capsule())
-                        Spacer()
-                        Text("\(methods.count)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                    HStack(alignment: .center, spacing: 12) {
+                        ZStack {
+                            Circle()
+                                .fill(tint.opacity(0.15))
+                                .frame(width: 38, height: 38)
+                            Image(systemName: icon)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(tint)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("\(number). \(title)")
+                                .font(.headline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.leading)
+                            Text(summary)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(tint)
+                        }
+                        Spacer(minLength: 0)
                         Image(systemName: "chevron.down")
                             .font(.caption.weight(.bold))
                             .foregroundStyle(.secondary)
@@ -652,30 +566,96 @@ struct PaymentMethodsView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(title), \(railLabel), \(methods.count) saved")
+                .accessibilityLabel("\(title), \(summary)")
                 .accessibilityHint(isExpanded ? "Collapse" : "Expand")
 
                 if isExpanded {
                     Text(subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-
-                    if methods.isEmpty {
-                        Text("No \(title.lowercased()) methods saved yet.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .padding(.top, 2)
-                    } else {
-                        ForEach(Array(methods.enumerated()), id: \.offset) { index, method in
-                            methodRow(method, tint: tint)
-                            if index < methods.count - 1 {
-                                Divider()
-                            }
-                        }
-                    }
+                        .fixedSize(horizontal: false, vertical: true)
+                    content()
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func methodGroup(
+        _ title: String,
+        subtitle: String,
+        methods: [PaymentMethodRecord],
+        tint: Color
+    ) -> some View {
+        if !methods.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(tint)
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(Array(methods.enumerated()), id: \.offset) { index, method in
+                    methodRow(method, tint: tint)
+                    if index < methods.count - 1 {
+                        Divider()
+                    }
+                }
+            }
+            .padding(12)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(tint.opacity(0.06))
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func sectionAddButton(
+        _ title: String,
+        icon: String,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.footnote.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .tint(tint)
+    }
+
+    private func emptySectionText(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+    }
+
+    private func expand(_ activity: PaymentActivity) {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            expandedActivity = activity
+        }
+    }
+
+    private func openAddCard() {
+        expandedActivity = .funding
+        showAddCardSheet = true
+    }
+
+    private func openAddBank(country: String?, section: PaymentActivity) {
+        expandedActivity = section
+        addBankInitialCountry = country
+        showAddBankSheet = true
+    }
+
+    private func openAddMobileMoney(section: PaymentActivity) {
+        expandedActivity = section
+        showAddMobileMoneySheet = true
     }
 
     @ViewBuilder
@@ -793,14 +773,7 @@ struct PaymentMethodsView: View {
 
                 if normalizedType(method) == "MOBILE_MONEY" && viewModel.normalizedVerificationStatus(method) != "VERIFIED" {
                     Button("Verify Now") {
-                        Task {
-                            let result = await viewModel.requestMobileMoneyVerification(methodId: viewModel.methodId(method))
-                            if result.success {
-                                viewModel.statusMessage = result.message
-                            } else {
-                                viewModel.errorMessage = result.message
-                            }
-                        }
+                        verifyMobileMoneyMethod = method
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(tint)
@@ -894,24 +867,6 @@ struct PaymentMethodsView: View {
             .background(payoutPillBackground(for: kind))
             .foregroundStyle(payoutStateTextColor(for: kind))
             .clipShape(Capsule())
-    }
-
-    @ViewBuilder
-    private func routeMetric(value: String, label: String, tint: Color) -> some View {
-        VStack(spacing: 3) {
-            Text(value)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(.primary)
-            Text(label)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(tint.opacity(0.10))
-        )
     }
 
     private func payoutPillBackground(for kind: StripePayoutDisplayKind) -> Color {
@@ -1087,24 +1042,6 @@ struct PaymentMethodsView: View {
             .foregroundStyle(.white)
         }
         .buttonStyle(.plain)
-    }
-
-    @ViewBuilder
-    private func corridorChoiceRow(title: String, icon: String, detail: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: icon)
-                .foregroundStyle(.indigo)
-                .accessibilityHidden(true)
-                .frame(width: 20)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-        }
     }
 
     private enum PaymentBannerTone {
@@ -1396,16 +1333,29 @@ private struct AddCardSheet: View {
 private struct AddBankSheet: View {
     @ObservedObject var viewModel: PaymentMethodsViewModel
     @Binding var isPresented: Bool
+    var initialCountry: String? = nil
 
     @State private var bankName = ""
     @State private var accountHolder = ""
     @State private var country = MobileMoneyCountryProfile.preferredBankPayoutCountry
+    @State private var didApplyInitialCountry = false
     @State private var accountNumber = ""
     @State private var routingNumber = ""
     @State private var presenter: UIViewController?
     @State private var sheetErrorMessage: String?
 
     var body: some View {
+        sheetContent
+            .onAppear {
+                guard !didApplyInitialCountry else { return }
+                didApplyInitialCountry = true
+                if let initialCountry, !initialCountry.isEmpty {
+                    country = initialCountry
+                }
+            }
+    }
+
+    private var sheetContent: some View {
         NavigationStack {
             ZStack {
                 LinearGradient(
@@ -1978,6 +1928,133 @@ private struct PresenterCaptureViewController: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
         DispatchQueue.main.async {
             presenter = uiViewController
+        }
+    }
+}
+
+/// Re-verifies a saved mobile money method. The server only accepts the request
+/// after a fresh OTP for the same number.
+private struct VerifyMobileMoneyMethodSheet: View {
+    @ObservedObject var viewModel: PaymentMethodsViewModel
+    let method: PaymentMethodRecord
+
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var code = ""
+    @State private var codeSent = false
+    @State private var isBusy = false
+    @State private var feedback: String?
+    @State private var feedbackIsError = false
+
+    private var dialCode: String {
+        let saved = (method.dialCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !saved.isEmpty {
+            return saved.hasPrefix("+") ? saved : "+\(saved)"
+        }
+        let country = (method.country ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return MobileMoneyCountryProfile.profile(for: country)?.dialCode ?? ""
+    }
+
+    private var nationalPhone: String {
+        var digits = (method.phoneNumber ?? method.accountNumber ?? "").filter(\.isNumber)
+        let dialDigits = dialCode.filter(\.isNumber)
+        if !dialDigits.isEmpty, digits.hasPrefix(dialDigits), digits.count - dialDigits.count >= 7 {
+            digits = String(digits.dropFirst(dialDigits.count))
+        }
+        return MobileMoneyCountryProfile.normalizedNationalPhone(digits, dialCode: dialCode)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent("Number", value: "\(dialCode) \(nationalPhone)")
+                    Text("We'll text a 6-digit code to this number to confirm you own it.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section {
+                    Button(codeSent ? "Resend code" : "Send code") {
+                        Task { await sendCode() }
+                    }
+                    .disabled(isBusy || nationalPhone.isEmpty || dialCode.isEmpty)
+
+                    TextField("6-digit code", text: $code)
+                        .keyboardType(.numberPad)
+                        .textContentType(.oneTimeCode)
+                        .onChange(of: code) { _, newValue in
+                            code = String(newValue.filter(\.isNumber).prefix(6))
+                        }
+                        .disabled(!codeSent || isBusy)
+                }
+
+                if let feedback {
+                    Section {
+                        PaymentSheetFeedbackBanner(message: feedback, isError: feedbackIsError)
+                    }
+                }
+
+                Section {
+                    Button {
+                        Task { await verify() }
+                    } label: {
+                        if isBusy {
+                            ProgressView().frame(maxWidth: .infinity)
+                        } else {
+                            Text("Verify").frame(maxWidth: .infinity)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isBusy || !codeSent || code.count != 6)
+                }
+            }
+            .navigationTitle("Verify mobile money")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func sendCode() async {
+        isBusy = true
+        defer { isBusy = false }
+        let result = await viewModel.requestMobileMoneyPhoneOtp(phone: nationalPhone, dialCode: dialCode)
+        if result.success && result.alreadyVerified {
+            await submitVerification()
+            return
+        }
+        codeSent = result.success || codeSent
+        feedback = result.message
+        feedbackIsError = !result.success
+    }
+
+    @MainActor
+    private func verify() async {
+        isBusy = true
+        defer { isBusy = false }
+        let otp = await viewModel.verifyMobileMoneyPhoneOtp(phone: nationalPhone, dialCode: dialCode, code: code)
+        guard otp.success else {
+            feedback = otp.message
+            feedbackIsError = true
+            return
+        }
+        await submitVerification()
+    }
+
+    @MainActor
+    private func submitVerification() async {
+        let result = await viewModel.requestMobileMoneyVerification(methodId: viewModel.methodId(method))
+        if result.success {
+            viewModel.statusMessage = result.message
+            dismiss()
+        } else {
+            feedback = result.message
+            feedbackIsError = true
         }
     }
 }
