@@ -4333,6 +4333,9 @@ final class WalletTransactViewModel: ObservableObject {
         if !GlobalWalletRepository.isUnitedStatesCountry(method.country) {
             return "Bank funding is available for verified US bank accounts (ACH) only. This bank can still receive payouts."
         }
+        if method.appUserReceiveRouteVerified == true, method.chargeSourceId?.trimmedNonEmpty == nil {
+            return "This bank is saved for receiving only. Use Link US bank in Payment Methods to pay by ACH."
+        }
         return "Verify this US bank for ACH in Payment Methods before funding Send Money."
     }
 

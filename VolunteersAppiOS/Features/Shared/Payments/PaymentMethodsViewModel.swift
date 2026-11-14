@@ -416,7 +416,7 @@ final class PaymentMethodsViewModel: ObservableObject {
                 }
                 return PaymentMethodActionResult(
                     success: true,
-                    message: "Provider route synced. To receive App User transfers, add this bank under Receive Methods."
+                    message: "Provider route synced. To receive App User transfers, add it with Add bank or SWIFT under App User receive routes."
                 )
             }
             if result.failedCount > 0 {
@@ -653,81 +653,8 @@ final class PaymentMethodsViewModel: ObservableObject {
             return PaymentMethodActionResult(
                 success: true,
                 message: sync?.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ?
-                    "Bank details saved for direct payouts. To receive App User transfers, add it under Receive Methods." :
-                    "Bank details saved. Refresh routes shortly, or add it under Receive Methods to receive App User transfers."
-            )
-        } catch {
-            return PaymentMethodActionResult(success: false, message: AppErrorMapper.message(from: error))
-        }
-    }
-
-    func addBankAccount(
-        bankName: String,
-        accountHolderName: String,
-        accountNumber: String,
-        routingNumber: String,
-        countryCode: String,
-        currency: String
-    ) async -> PaymentMethodActionResult {
-        let normalizedCountryCode = countryCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        let sanitized = normalizeBankAccountNumber(accountNumber, countryCode: normalizedCountryCode)
-        let sanitizedRouting = routingNumber.filter(\.isNumber)
-        let normalizedCurrency = currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        if bankName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return PaymentMethodActionResult(success: false, message: "Bank name is required.")
-        }
-        if accountHolderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return PaymentMethodActionResult(success: false, message: "Account holder name is required.")
-        }
-        if normalizedCountryCode.isEmpty {
-            return PaymentMethodActionResult(success: false, message: "Country is required.")
-        }
-        if !isAfriexSupportedBankCountryCode(normalizedCountryCode) {
-            return PaymentMethodActionResult(
-                success: false,
-                message: "Bank routes are limited to Afriex-supported Local and SWIFT countries. Pick a supported country."
-            )
-        }
-        if normalizedCurrency.isEmpty {
-            return PaymentMethodActionResult(success: false, message: "Currency is required.")
-        }
-        if let error = validateBankAccountNumber(sanitized, countryCode: normalizedCountryCode) {
-            return PaymentMethodActionResult(success: false, message: error)
-        }
-        if normalizedCountryCode == "US" && sanitizedRouting.count != 9 {
-            return PaymentMethodActionResult(success: false, message: "Routing number is required for US accounts.")
-        }
-        guard !currentUserId.isEmpty else {
-            return PaymentMethodActionResult(success: false, message: "Please wait for the screen to finish loading, then try again.")
-        }
-
-        isWorking = true
-        defer { isWorking = false }
-        do {
-            let response = try await repository.createBankAccountRecord(
-                bankName: bankName,
-                accountHolderName: accountHolderName,
-                accountNumber: sanitized,
-                routingNumber: normalizedCountryCode == "US" ? sanitizedRouting : nil,
-                countryCode: normalizedCountryCode,
-                currency: normalizedCurrency,
-                isDefault: methods.isEmpty
-            )
-            let afriexSync = await syncAfriexPayoutMethodsIfAvailable(paymentMethodId: response.paymentMethodId)
-            try await reloadLocalMethodAndPayoutState()
-            let afriexMessage: String
-            if let method = methods.first(where: { self.methodId($0) == response.paymentMethodId }),
-               isReceiveRouteReady(method) {
-                afriexMessage = "Bank saved and verified to receive App User transfers."
-            } else if let detail = afriexSync?.message.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !detail.isEmpty {
-                afriexMessage = "Bank saved for direct payouts. To receive App User transfers, add it under Receive Methods: \(detail)"
-            } else {
-                afriexMessage = "Bank saved for direct payouts. To receive App User transfers, add it under Receive Methods."
-            }
-            return PaymentMethodActionResult(
-                success: true,
-                message: "\(afriexMessage) \(savedMessageForBank(countryCode: normalizedCountryCode))"
+                    "Bank details saved for direct payouts. To receive App User transfers, add it with Add bank or SWIFT under App User receive routes." :
+                    "Bank details saved. To receive App User transfers, add it with Add bank or SWIFT under App User receive routes."
             )
         } catch {
             return PaymentMethodActionResult(success: false, message: AppErrorMapper.message(from: error))
@@ -1167,6 +1094,11 @@ final class PaymentMethodsViewModel: ObservableObject {
             }
             return "Saved-card checkout is not linked for this card yet. Link charges to fund Send Money."
         case "BANK":
+            if isVerifiedAppUserBankReceiveRoute(method) && !isUsFundingBank(method) {
+                return isSwiftBankMethod(method) ?
+                    "Receive-only SWIFT bank. Transfers arrive in USD. It cannot fund Send Money." :
+                    "Receive-only bank. It cannot fund Send Money."
+            }
             if isUsFundingBank(method) {
                 if isUsAchFundingReady(method) {
                     return "US bank verified for ACH funding (USD). Stripe seller setup is separate."
@@ -1333,7 +1265,7 @@ final class PaymentMethodsViewModel: ObservableObject {
                 kind: .saved,
                 label: "Saved Route",
                 message: method.lastProviderDestinationSyncError?.trimmedNonEmpty
-                    ?? "This bank is saved but not yet confirmed with the payment provider. Remove it and add it again under Receiving to use it for app member transfers."
+                    ?? "This bank is saved but not yet confirmed with the payment provider. Remove it, then add it again with Add bank or SWIFT to receive from app members."
             )
         case "MOBILE_MONEY":
             if isVerifiedProviderMobileMoneyMethod(method), method.appUserReceiveRouteVerified == true {

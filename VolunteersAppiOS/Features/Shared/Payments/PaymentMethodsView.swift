@@ -154,7 +154,7 @@ struct PaymentMethodsView: View {
             AddCardSheet(viewModel: viewModel, isPresented: $showAddCardSheet)
         }
         .sheet(isPresented: $showAddBankSheet) {
-            AddBankSheet(viewModel: viewModel, isPresented: $showAddBankSheet, initialCountry: addBankInitialCountry)
+            AddBankSheet(viewModel: viewModel, isPresented: $showAddBankSheet)
         }
         .sheet(isPresented: $showAddReceiveBankSheet) {
             AddReceiveBankSheet(
@@ -1283,32 +1283,18 @@ private struct AddCardSheet: View {
     }
 }
 
+/// Funding banks are US-only (ACH through Stripe Financial Connections). Banks outside
+/// the US are added as receive routes through `AddReceiveBankSheet`.
 private struct AddBankSheet: View {
     @ObservedObject var viewModel: PaymentMethodsViewModel
     @Binding var isPresented: Bool
-    var initialCountry: String? = nil
 
     @State private var bankName = ""
     @State private var accountHolder = ""
-    @State private var country = MobileMoneyCountryProfile.preferredBankPayoutCountry
-    @State private var didApplyInitialCountry = false
-    @State private var accountNumber = ""
-    @State private var routingNumber = ""
     @State private var presenter: UIViewController?
     @State private var sheetErrorMessage: String?
 
     var body: some View {
-        sheetContent
-            .onAppear {
-                guard !didApplyInitialCountry else { return }
-                didApplyInitialCountry = true
-                if let initialCountry, !initialCountry.isEmpty {
-                    country = initialCountry
-                }
-            }
-    }
-
-    private var sheetContent: some View {
         NavigationStack {
             ZStack {
                 LinearGradient(
@@ -1333,25 +1319,18 @@ private struct AddBankSheet: View {
                                 TextField("Account Holder", text: $accountHolder)
                                     .textContentType(.name)
 
-                                CountrySelectionField(
-                                    title: "Country",
-                                    selection: $country,
-                                    options: MobileMoneyCountryProfile.bankRecipientCountries,
-                                    searchPrompt: "Search supported countries"
-                                )
+                                HStack {
+                                    Text("Country")
+                                    Spacer()
+                                    Text("United States")
+                                        .foregroundStyle(.secondary)
+                                }
 
                                 HStack {
                                     Text("Currency")
                                     Spacer()
-                                    Text(selectedCurrency)
+                                    Text("USD")
                                         .foregroundStyle(.secondary)
-                                }
-
-                                if !usesUsRoutingNumber {
-                                    TextField("Account Number or IBAN", text: $accountNumber)
-                                        .keyboardType(.asciiCapable)
-                                        .textInputAutocapitalization(.characters)
-                                        .autocorrectionDisabled()
                                 }
                             }
                         }
@@ -1361,52 +1340,50 @@ private struct AddBankSheet: View {
                             PaymentSheetFeedbackBanner(message: sheetErrorMessage, isError: true)
                         }
 
-                        if usesUsRoutingNumber {
-                            PaymentCardContainer(background: Color.green.opacity(0.08)) {
-                                VStack(alignment: .leading, spacing: 10) {
-                                    Label("Link a US Bank", systemImage: "link.circle.fill")
-                                        .font(.headline.weight(.semibold))
-                                        .foregroundStyle(.green)
+                        PaymentCardContainer(background: Color.green.opacity(0.08)) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Label("Link a US Bank", systemImage: "link.circle.fill")
+                                    .font(.headline.weight(.semibold))
+                                    .foregroundStyle(.green)
 
-                                    Text("Sign in to your bank through Stripe's secure connection. US banks are verified this way before they can fund transfers.")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
+                                Text("Sign in to your bank through Stripe's secure connection. US banks are verified this way before they can fund transfers.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
 
-                                    Text("By linking this account, you authorize SoftSolutions to debit it through Stripe for transfers you confirm in the app, under the ACH rules. You can remove the bank at any time.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                Text("By linking this account, you authorize SoftSolutions to debit it through Stripe for transfers you confirm in the app, under the ACH rules. You can remove the bank at any time.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
 
-                                    Button {
-                                        guard let presenter else {
-                                            sheetErrorMessage = "Unable to start bank linking. Try again."
-                                            return
-                                        }
-                                        Task {
-                                            sheetErrorMessage = nil
-                                            viewModel.errorMessage = nil
-                                            let result = await viewModel.addUsBankAccountViaFinancialConnections(
-                                                label: bankName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "US Bank Account" : bankName,
-                                                accountHolderName: accountHolder,
-                                                email: nil,
-                                                presenter: presenter
-                                            )
-                                            if result.success {
-                                                viewModel.statusMessage = result.message
-                                                isPresented = false
-                                            } else {
-                                                sheetErrorMessage = result.message
-                                            }
-                                        }
-                                    } label: {
-                                        Text(viewModel.isWorking ? "Linking..." : "Link via Financial Connections")
-                                            .font(.headline.weight(.semibold))
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 12)
+                                Button {
+                                    guard let presenter else {
+                                        sheetErrorMessage = "Unable to start bank linking. Try again."
+                                        return
                                     }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(.green)
-                                    .disabled(viewModel.isWorking)
+                                    Task {
+                                        sheetErrorMessage = nil
+                                        viewModel.errorMessage = nil
+                                        let result = await viewModel.addUsBankAccountViaFinancialConnections(
+                                            label: bankName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "US Bank Account" : bankName,
+                                            accountHolderName: accountHolder,
+                                            email: nil,
+                                            presenter: presenter
+                                        )
+                                        if result.success {
+                                            viewModel.statusMessage = result.message
+                                            isPresented = false
+                                        } else {
+                                            sheetErrorMessage = result.message
+                                        }
+                                    }
+                                } label: {
+                                    Text(viewModel.isWorking ? "Linking..." : "Link via Financial Connections")
+                                        .font(.headline.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 12)
                                 }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.green)
+                                .disabled(viewModel.isWorking)
                             }
                         }
 
@@ -1415,7 +1392,7 @@ private struct AddBankSheet: View {
                                 Image(systemName: "info.circle.fill")
                                     .foregroundStyle(.green)
                                     .accessibilityHidden(true)
-                                Text(bankHelperText)
+                                Text("Linked US banks fund Send Money in USD through ACH. To receive money into a bank, use Add bank or SWIFT under App User receive routes.")
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
                                 Spacer(minLength: 0)
@@ -1427,50 +1404,9 @@ private struct AddBankSheet: View {
                     .padding(.bottom, 110)
                 }
             }
-            .navigationTitle("Add Bank")
+            .navigationTitle("Link US Bank")
             .navigationBarTitleDisplayMode(.inline)
             .background(PresenterCaptureViewController(presenter: $presenter).frame(width: 0, height: 0))
-            .onChange(of: country) { _, _ in
-                if !usesUsRoutingNumber {
-                    routingNumber = ""
-                }
-            }
-            .safeAreaInset(edge: .bottom) {
-                if !usesUsRoutingNumber {
-                PaymentCardContainer(background: Color(.secondarySystemGroupedBackground).opacity(0.55)) {
-                    Button {
-                        Task {
-                            sheetErrorMessage = nil
-                            viewModel.errorMessage = nil
-                            let result = await viewModel.addBankAccount(
-                                bankName: bankName,
-                                accountHolderName: accountHolder,
-                                accountNumber: accountNumber,
-                                routingNumber: routingNumber,
-                                countryCode: selectedCountryCode,
-                                currency: selectedCurrency
-                            )
-                            if result.success {
-                                viewModel.statusMessage = result.message
-                                isPresented = false
-                            } else {
-                                sheetErrorMessage = result.message
-                            }
-                        }
-                    } label: {
-                        Text(viewModel.isWorking ? "Saving..." : "Save Bank")
-                            .font(.headline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.green)
-                    .disabled(viewModel.isWorking)
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 10)
-                }
-            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Cancel") { isPresented = false }
@@ -1478,9 +1414,6 @@ private struct AddBankSheet: View {
             }
             .onChange(of: bankName) { _, _ in clearSheetError() }
             .onChange(of: accountHolder) { _, _ in clearSheetError() }
-            .onChange(of: country) { _, _ in clearSheetError() }
-            .onChange(of: accountNumber) { _, _ in clearSheetError() }
-            .onChange(of: routingNumber) { _, _ in clearSheetError() }
         }
     }
 
@@ -1488,25 +1421,6 @@ private struct AddBankSheet: View {
         if sheetErrorMessage != nil {
             sheetErrorMessage = nil
         }
-    }
-
-    private var selectedCountryCode: String {
-        CountryDirectory.regionCode(forCountryName: country) ?? ""
-    }
-
-    private var selectedCurrency: String {
-        CountryDirectory.currencyCode(forCountryName: country) ?? "USD"
-    }
-
-    private var usesUsRoutingNumber: Bool {
-        selectedCountryCode == "US"
-    }
-
-    private var bankHelperText: String {
-        if usesUsRoutingNumber {
-            return "Linked US banks fund Send Money in USD through ACH. Stripe seller payout setup is separate and optional."
-        }
-        return "Local banks receive Send Money payouts where available. Bank funding is limited to verified US ACH banks. SWIFT banks are payout-only. This app does not hold funds."
     }
 }
 
