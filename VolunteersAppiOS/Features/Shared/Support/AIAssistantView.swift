@@ -5,6 +5,8 @@ struct AIAssistantView: View {
     @FocusState private var queryFocused: Bool
     @Environment(\.openURL) private var openURL
 
+    private let typingIndicatorID = "assistant-typing"
+
     init(context: AIAssistantContext = .general) {
         _viewModel = StateObject(wrappedValue: AIAssistantViewModel(context: context))
     }
@@ -12,39 +14,67 @@ struct AIAssistantView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(spacing: 16) {
-                    heroCard
-                    composerCard
-                    conversationCard
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 24)
-            }
-            .onChange(of: viewModel.messages.count) { _, _ in
-                if let lastId = viewModel.messages.last?.id {
-                    withAnimation {
-                        proxy.scrollTo(lastId, anchor: .bottom)
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    header
+                        .padding(.bottom, 4)
+
+                    ForEach(viewModel.messages) { message in
+                        messageRow(message)
+                            .id(message.id)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+
+                    if viewModel.isThinking {
+                        TypingIndicatorRow()
+                            .id(typingIndicatorID)
+                            .transition(.opacity)
                     }
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .animation(.snappy, value: viewModel.messages)
+                .animation(.snappy, value: viewModel.isThinking)
             }
-            .background(
-                LinearGradient(
-                    colors: [
-                        Color(.systemGroupedBackground),
-                        Color(.secondarySystemGroupedBackground).opacity(0.38)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .ignoresSafeArea()
-            )
+            .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+            .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                composer
+            }
+            .onChange(of: viewModel.messages.count) { _, _ in
+                scrollToBottom(proxy)
+            }
+            .onChange(of: viewModel.isThinking) { _, _ in
+                scrollToBottom(proxy)
+            }
         }
         .navigationTitle("AI Assistant")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        viewModel.clearConversation()
+                    } label: {
+                        Label("New conversation", systemImage: "square.and.pencil")
+                    }
+                    .disabled(!viewModel.hasConversation || viewModel.isThinking)
+
+                    Button {
+                        if let url = viewModel.generalSupportDraft.mailtoURL {
+                            openURL(url)
+                        }
+                    } label: {
+                        Label("Email support", systemImage: "envelope")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel("Assistant options")
+            }
+        }
         .task {
             await viewModel.loadFaq()
-            queryFocused = true
         }
         .alert("Error", isPresented: Binding(
             get: { viewModel.errorMessage != nil },
@@ -56,277 +86,249 @@ struct AIAssistantView: View {
         }
     }
 
+    private var header: some View {
+        HStack(spacing: 12) {
+            AssistantAvatar(size: 44)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Volunteers Assistant")
+                    .font(.headline)
+                Text("Helping with \(viewModel.contextTitle) · Replies in seconds")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+    }
+
     @ViewBuilder
-    private var heroCard: some View {
-        ZStack(alignment: .topTrailing) {
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(
+    private func messageRow(_ message: AIAssistantMessage) -> some View {
+        if message.isUser {
+            HStack {
+                Spacer(minLength: 48)
+                Text(message.text)
+                    .font(.body)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(
+                        UnevenRoundedRectangle(
+                            topLeadingRadius: 20,
+                            bottomLeadingRadius: 20,
+                            bottomTrailingRadius: 6,
+                            topTrailingRadius: 20,
+                            style: .continuous
+                        )
+                        .fill(Color.accentColor.gradient)
+                    )
+                    .textSelection(.enabled)
+            }
+        } else {
+            HStack(alignment: .top, spacing: 10) {
+                AssistantAvatar(size: 28)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(Self.markdown(message.text))
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                        .tint(.accentColor)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(
+                            UnevenRoundedRectangle(
+                                topLeadingRadius: 6,
+                                bottomLeadingRadius: 20,
+                                bottomTrailingRadius: 20,
+                                topTrailingRadius: 20,
+                                style: .continuous
+                            )
+                            .fill(Color(.secondarySystemGroupedBackground))
+                        )
+                        .textSelection(.enabled)
+
+                    if let state = message.supportState {
+                        supportFooter(for: message, state: state)
+                    }
+                }
+                Spacer(minLength: 24)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func supportFooter(for message: AIAssistantMessage, state: AIAssistantSupportState) -> some View {
+        switch state {
+        case .offered:
+            if message.id == viewModel.messages.last?.id {
+                Button {
+                    viewModel.requestSupport(for: message.id)
+                } label: {
+                    Label("Didn’t help? Send to support", systemImage: "envelope")
+                        .font(.footnote.weight(.medium))
+                }
+                .buttonStyle(.borderless)
+                .padding(.leading, 4)
+            }
+        case .sending:
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text("Sending to support…")
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .padding(.leading, 4)
+        case .sent(let emailSent):
+            Label(
+                emailSent ? "Sent to support. They’ll reply by email." : "Saved for the support team. They’ll follow up.",
+                systemImage: "checkmark.circle.fill"
+            )
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(.green)
+            .padding(.leading, 4)
+        case .failed:
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Couldn’t reach support from the app.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.orange)
+                Button {
+                    if let url = viewModel.supportDraft(for: message).mailtoURL {
+                        openURL(url)
+                    }
+                } label: {
+                    Label("Email support instead", systemImage: "envelope.fill")
+                        .font(.footnote.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .tint(.orange)
+            }
+            .padding(.leading, 4)
+        }
+    }
+
+    private var composer: some View {
+        HStack(alignment: .bottom, spacing: 10) {
+            suggestionsMenu
+
+            TextField("Ask anything about the app", text: $viewModel.query, axis: .vertical)
+                .lineLimit(1...5)
+                .submitLabel(.send)
+                .focused($queryFocused)
+                .onSubmit { sendQuery() }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+                .glassEffect(.regular, in: .rect(cornerRadius: 22))
+
+            Button {
+                sendQuery()
+            } label: {
+                Image(systemName: "arrow.up")
+                    .font(.body.weight(.bold))
+                    .frame(width: 30, height: 30)
+            }
+            .buttonStyle(.glassProminent)
+            .buttonBorderShape(.circle)
+            .disabled(!viewModel.canSend)
+            .accessibilityLabel("Send")
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+    }
+
+    private var suggestionsMenu: some View {
+        Menu {
+            Section("Suggested for \(viewModel.contextTitle)") {
+                ForEach(viewModel.quickPrompts, id: \.self) { prompt in
+                    Button(prompt) { viewModel.send(prompt) }
+                }
+            }
+            if !viewModel.faqQuestions.isEmpty {
+                Section("Common questions") {
+                    ForEach(viewModel.faqQuestions.prefix(12), id: \.self) { question in
+                        Button(question) { viewModel.send(question) }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "text.bubble")
+                .font(.body.weight(.semibold))
+                .frame(width: 30, height: 30)
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .disabled(viewModel.isThinking)
+        .accessibilityLabel("Common questions")
+    }
+
+    private func sendQuery() {
+        guard viewModel.canSend else { return }
+        viewModel.send()
+        queryFocused = true
+    }
+
+    private func scrollToBottom(_ proxy: ScrollViewProxy) {
+        withAnimation(.snappy) {
+            if viewModel.isThinking {
+                proxy.scrollTo(typingIndicatorID, anchor: .bottom)
+            } else if let lastID = viewModel.messages.last?.id {
+                proxy.scrollTo(lastID, anchor: .bottom)
+            }
+        }
+    }
+
+    private static func markdown(_ text: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+    }
+}
+
+private struct AssistantAvatar: View {
+    let size: CGFloat
+
+    var body: some View {
+        Image(systemName: "sparkles")
+            .font(.system(size: size * 0.45, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(
+                Circle().fill(
                     LinearGradient(
-                        colors: [
-                            Color(red: 0.07, green: 0.19, blue: 0.33),
-                            Color(red: 0.12, green: 0.37, blue: 0.51),
-                            Color(red: 0.10, green: 0.49, blue: 0.67)
-                        ],
+                        colors: [Color.indigo, Color.blue, Color.cyan],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
                 )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .stroke(Color.white.opacity(0.18), lineWidth: 1)
+            )
+            .accessibilityHidden(true)
+    }
+}
+
+private struct TypingIndicatorRow: View {
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            AssistantAvatar(size: 28)
+            TimelineView(.animation(minimumInterval: 0.3)) { timeline in
+                let step = Int(timeline.date.timeIntervalSinceReferenceDate / 0.3) % 3
+                HStack(spacing: 5) {
+                    ForEach(0..<3, id: \.self) { index in
+                        Circle()
+                            .fill(Color.secondary)
+                            .frame(width: 7, height: 7)
+                            .opacity(index == step ? 1 : 0.35)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .background(
+                    Capsule().fill(Color(.secondarySystemGroupedBackground))
                 )
-
-            VStack(alignment: .leading, spacing: 12) {
-                Text("AI Support Desk")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.88))
-                Text(viewModel.contextTitle)
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(.white)
-                Text(viewModel.contextSummary)
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.88))
-
-                HStack(spacing: 8) {
-                    heroMetricPill("FAQs", value: "\(viewModel.faqItems.count)", icon: "questionmark.circle")
-                    heroMetricPill("Messages", value: "\(viewModel.messages.count)", icon: "bubble.left.and.bubble.right")
-                }
             }
-            .padding(18)
-
-            Label("Live", systemImage: "sparkles")
-                .font(.caption2.weight(.semibold))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(.ultraThinMaterial, in: Capsule())
-                .foregroundStyle(.white)
-                .padding(12)
+            .accessibilityLabel("Assistant is typing")
+            Spacer()
         }
-        .shadow(color: Color.black.opacity(0.12), radius: 14, x: 0, y: 8)
-    }
-
-    @ViewBuilder
-    private var composerCard: some View {
-        assistantCard(tint: .blue) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "sparkles")
-                        .font(.headline.weight(.semibold))
-                        .foregroundStyle(.blue)
-                        .frame(width: 34, height: 34)
-                        .background(Circle().fill(Color.blue.opacity(0.14)))
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Ask Anything")
-                            .font(.headline.weight(.semibold))
-                        Text("Type your question or use a context prompt for this screen.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                if !viewModel.quickPrompts.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(viewModel.quickPrompts, id: \.self) { prompt in
-                                Button(prompt) {
-                                    viewModel.query = prompt
-                                    queryFocused = true
-                                }
-                                .buttonStyle(.bordered)
-                                .font(.caption)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-                }
-
-                HStack(spacing: 8) {
-                    Menu {
-                        if viewModel.faqItems.isEmpty {
-                            Text("No FAQs yet")
-                        } else {
-                            ForEach(viewModel.faqItems.prefix(10)) { item in
-                                Button(item.question ?? "FAQ") {
-                                    viewModel.useSuggestion(item)
-                                    queryFocused = true
-                                }
-                            }
-                        }
-                    } label: {
-                        Label("FAQ", systemImage: "chevron.down.circle.fill")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(.bordered)
-
-                    TextField("Ask AI about the app...", text: $viewModel.query)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(Color(.tertiarySystemBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .focused($queryFocused)
-
-                    Button("Send") {
-                        viewModel.send()
-                        queryFocused = true
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(viewModel.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-
-                if !viewModel.faqItems.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(viewModel.faqItems.prefix(6)) { item in
-                                Button(item.question ?? "FAQ") {
-                                    viewModel.useSuggestion(item)
-                                    queryFocused = true
-                                }
-                                .buttonStyle(.bordered)
-                                .font(.caption)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-                }
-
-                if let notice = viewModel.noticeMessage, !notice.isEmpty {
-                    Text(notice)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var conversationCard: some View {
-        assistantCard(tint: .indigo) {
-            VStack(alignment: .leading, spacing: 10) {
-                Label("Conversation", systemImage: "bubble.left.and.bubble.right.fill")
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(.indigo)
-
-                if viewModel.isLoading && viewModel.messages.isEmpty {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text("Loading AI support...")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 8)
-                } else if viewModel.messages.isEmpty {
-                    Text("No messages yet. Start with a question above.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                } else {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(viewModel.messages) { message in
-                            HStack(alignment: .bottom, spacing: 8) {
-                                if message.role == "user" {
-                                    Spacer(minLength: 28)
-                                }
-
-                                VStack(alignment: message.role == "user" ? .trailing : .leading, spacing: 4) {
-                                    Text(message.text)
-                                        .font(.subheadline)
-                                        .padding(11)
-                                        .foregroundStyle(message.role == "user" ? .white : .primary)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                                .fill(
-                                                    message.role == "user"
-                                                    ? LinearGradient(
-                                                        colors: [Color.blue, Color.cyan],
-                                                        startPoint: .topLeading,
-                                                        endPoint: .bottomTrailing
-                                                    )
-                                                    : LinearGradient(
-                                                        colors: [
-                                                            Color(.secondarySystemGroupedBackground),
-                                                            Color(.tertiarySystemGroupedBackground)
-                                                        ],
-                                                        startPoint: .top,
-                                                        endPoint: .bottom
-                                                    )
-                                                )
-                                        )
-
-                                    Text(message.createdAt.formatted(date: .omitted, time: .shortened))
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-
-                                    if message.role != "user", let draft = message.supportDraft {
-                                        Button {
-                                            Task {
-                                                if let url = await viewModel.escalateToSupport(using: draft) {
-                                                    await MainActor.run {
-                                                        openURL(url)
-                                                    }
-                                                }
-                                            }
-                                        } label: {
-                                            Label("Open Email Copy With My Details", systemImage: "envelope.badge.fill")
-                                                .font(.caption.weight(.semibold))
-                                                .frame(maxWidth: .infinity, alignment: .leading)
-                                        }
-                                        .buttonStyle(.borderedProminent)
-                                        .tint(.orange)
-
-                                        Text("Use this if you also want a personal email copy. The app already forwards the same escalation details when AI is unsure.")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                .id(message.id)
-
-                                if message.role != "user" {
-                                    Spacer(minLength: 28)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func heroMetricPill(_ title: String, value: String, icon: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.caption2.weight(.bold))
-            VStack(alignment: .leading, spacing: 1) {
-                Text(value)
-                    .font(.caption.weight(.bold))
-                Text(title)
-                    .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.86))
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(.ultraThinMaterial, in: Capsule())
-        .foregroundStyle(.white)
-    }
-
-    @ViewBuilder
-    private func assistantCard<Content: View>(tint: Color, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            content()
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color(.systemBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(tint.opacity(0.14), lineWidth: 1)
-        )
     }
 }

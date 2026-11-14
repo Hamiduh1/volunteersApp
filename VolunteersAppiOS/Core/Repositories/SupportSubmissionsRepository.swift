@@ -8,6 +8,19 @@ struct AIAssistantEscalationDispatchResult {
     let supportEmail: String
 }
 
+struct AIAssistantHistoryTurn {
+    let isUser: Bool
+    let text: String
+}
+
+struct AIAssistantReply {
+    let answer: String
+    let answered: Bool
+    let escalated: Bool
+    let emailSent: Bool
+    let supportEmail: String
+}
+
 final class SupportSubmissionsRepository {
     private let db = Firestore.firestore()
     private let supportEmailAddress = "support@softsolutionstech.com"
@@ -133,10 +146,52 @@ final class SupportSubmissionsRepository {
         ])
     }
 
+    func askAppAssistant(
+        question: String,
+        screen: String,
+        history: [AIAssistantHistoryTurn]
+    ) async throws -> AIAssistantReply {
+        let map = try await FunctionsService.shared.callMap(
+            function: .askAppAssistant,
+            data: [
+                "question": question,
+                "screen": screen,
+                "platform": "ios",
+                "history": Self.historyPayload(history)
+            ],
+            requiresAppCheck: true
+        )
+        let data = (map["data"] as? [String: Any]) ?? map
+        let answer = ((data["answer"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !answer.isEmpty else {
+            throw NSError(
+                domain: "SupportSubmissionsRepository",
+                code: 3040,
+                userInfo: [NSLocalizedDescriptionKey: "The assistant returned an empty answer."]
+            )
+        }
+        let resolvedSupportEmail = ((data["supportEmail"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return AIAssistantReply(
+            answer: answer,
+            answered: (data["answered"] as? Bool) ?? true,
+            escalated: (data["escalated"] as? Bool) ?? false,
+            emailSent: (data["emailSent"] as? Bool) ?? false,
+            supportEmail: resolvedSupportEmail.isEmpty ? supportEmailAddress : resolvedSupportEmail
+        )
+    }
+
+    private static func historyPayload(_ history: [AIAssistantHistoryTurn]) -> [[String: String]] {
+        history.suffix(10).map { turn in
+            ["role": turn.isUser ? "user" : "model", "text": String(turn.text.prefix(2_000))]
+        }
+    }
+
     func submitAIAssistantEscalation(
         uid: String,
         prompt: String,
         contextTitle: String,
+        aiAnswer: String,
+        history: [AIAssistantHistoryTurn],
         draft: AIAssistantSupportDraft
     ) async throws -> AIAssistantEscalationDispatchResult {
         try assertCurrentUser(uid: uid)
@@ -151,18 +206,12 @@ final class SupportSubmissionsRepository {
             )
         }
 
-        let authUser = Auth.auth().currentUser
         let payload: [String: Any] = [
-            "title": draft.reportTitle,
-            "details": draft.body,
-            "category": draft.reportCategory,
-            "source": draft.source,
             "question": cleanPrompt,
-            "contextTitle": cleanContextTitle,
-            "contactName": authUser?.displayName ?? "",
-            "contactEmail": authUser?.email ?? "",
-            "contactPhone": authUser?.phoneNumber ?? "",
-            "supportEmail": supportEmailAddress
+            "screen": cleanContextTitle,
+            "platform": "ios",
+            "aiAnswer": String(aiAnswer.prefix(2_000)),
+            "history": Self.historyPayload(history)
         ]
 
         do {
