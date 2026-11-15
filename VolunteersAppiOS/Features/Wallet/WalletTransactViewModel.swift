@@ -870,26 +870,28 @@ final class WalletTransactViewModel: ObservableObject {
         resolvedTargetCurrencyCode()
     }
 
-    /// Sender's country, always consistent with `senderLocalCurrency` so the route never reads "United States → …" for a GBP sender.
+    /// Sender's country from profile (then funding method), never the device region or a hard-coded US fallback.
     var senderCountryDisplay: String {
         let localCurrency = senderLocalCurrency
-        var candidates: [String?] = []
+        var candidates: [String?] = [
+            remittanceCountryName(from: summary.country),
+            remittanceCountryName(from: hostedWalletProvisioningReadiness?.country),
+            inferredCountryFromPhone(hostedWalletProvisioningReadiness?.phoneNumber)
+        ]
         if let method = selectedFundingMethod, fundingKind(for: method) == .mobileMoney {
-            candidates.append(remittanceCountryName(from: method.country))
+            candidates.insert(remittanceCountryName(from: method.country), at: 0)
         }
-        candidates.append(remittanceCountryName(from: summary.country))
         candidates.append(remittanceCountryName(from: selectedFundingMethod?.cardCountry))
         candidates.append(remittanceCountryName(from: selectedFundingMethod?.country))
-        candidates.append(CountryDirectory.canonicalGlobalCountry(from: Locale.current.region?.identifier))
         let resolved = candidates.compactMap { $0 }
         if let match = resolved.first(where: { currencyCode(forCountry: $0) == localCurrency }) {
             return match
         }
+        if let first = resolved.first {
+            return first
+        }
         if let inferred = CountryDirectory.canonicalGlobalCountry(from: localCurrency) {
             return inferred
-        }
-        if localCurrency == "USD" {
-            return "United States"
         }
         return "Your country"
     }
@@ -974,6 +976,9 @@ final class WalletTransactViewModel: ObservableObject {
 
     func selectLocalCurrency(_ code: String) {
         localCurrencyOverride = canonicalIsoCurrencyCode(code)
+        rebuildAppUserFundingOptions()
+        syncFundingSelection()
+        scheduleConversionQuoteRefresh()
     }
 
     /// Local amount shown on review/receipt: "GBP 100.00".
@@ -1121,6 +1126,10 @@ final class WalletTransactViewModel: ObservableObject {
         } else {
             setLocalReferenceSilently("")
         }
+        // Local currency drives the sender-locale funding gate; rebuild so a
+        // cleared override (View sets nil directly) cannot leave a stale picker.
+        rebuildAppUserFundingOptions()
+        syncFundingSelection()
         if showsLocalReferenceEntry {
             Task { [weak self] in
                 guard let self else { return }
@@ -1756,14 +1765,12 @@ final class WalletTransactViewModel: ObservableObject {
             return options
         }
 
-        let methods = fundingMethods.filter { method in
-            let methodId = recipientMethodIdentifier(method)
-            guard !methodId.isEmpty, fundingKind(for: method) != .other else { return false }
-            if isProviderHostedWalletMode {
-                return isHostedWalletExternalFundingMethod(method)
+        let methods = isProviderHostedWalletMode
+            ? eligibleSenderFundingMethods(forDelivery: true)
+            : fundingMethods.filter { method in
+                let methodId = recipientMethodIdentifier(method)
+                return !methodId.isEmpty && fundingKind(for: method) != .other
             }
-            return true
-        }
         options.append(contentsOf: methods.map { method in
             WalletFundingOption(
                 id: recipientMethodIdentifier(method),
@@ -1790,23 +1797,30 @@ final class WalletTransactViewModel: ObservableObject {
                 return options
             }
             var seenIds = Set(options.map(\.id))
-            let sortedMethods = fundingMethods.sorted(by: fundingMethodSortComparator)
-            let externalOptions: [WalletFundingOption] = sortedMethods.compactMap { method in
+            let externalOptions: [WalletFundingOption] = eligibleSenderFundingMethods(forDelivery: true).compactMap { method in
                 let methodId = recipientMethodIdentifier(method)
-                guard !methodId.isEmpty, fundingKind(for: method) != .other else { return nil }
-                guard !seenIds.contains(methodId) else { return nil }
+                guard !methodId.isEmpty, !seenIds.contains(methodId) else { return nil }
                 seenIds.insert(methodId)
-                let reason = ineligibleFundingReasonForHostedWallet(method)
                 return WalletFundingOption(
                     id: methodId,
                     title: fundingMethodTitle(method),
                     subtitle: fundingMethodSubtitle(method),
-                    isSelectable: reason == nil,
-                    unavailableReason: reason
+                    isSelectable: true,
+                    unavailableReason: nil
                 )
             }
             options.append(contentsOf: externalOptions)
-            if supportsStoredBalanceFunding, isWalletInsufficient, !externalOptions.contains(where: { $0.isSelectable }) {
+            if let localeMessage = fundingLocaleLockMessage, externalOptions.isEmpty {
+                options.append(
+                    WalletFundingOption(
+                        id: "locale_locked",
+                        title: "Funding locked for your country",
+                        subtitle: localeMessage,
+                        isSelectable: false,
+                        unavailableReason: localeMessage
+                    )
+                )
+            } else if supportsStoredBalanceFunding, isWalletInsufficient, !externalOptions.contains(where: { $0.isSelectable }) {
                 options.append(
                         WalletFundingOption(
                             id: "add_money",
@@ -2025,6 +2039,9 @@ final class WalletTransactViewModel: ObservableObject {
         }
         isDeferringReactiveUpdates = false
         rebuildAppUserFundingOptions()
+        // Mirror Android `resolveFundingForDelivery`: dropping a bank/SWIFT receive
+        // route must clear mobile-money funding instead of leaving a stale selection.
+        syncFundingSelection()
         scheduleConversionQuoteRefresh()
     }
 
@@ -2072,36 +2089,35 @@ final class WalletTransactViewModel: ObservableObject {
             )
         }
 
+        // Match Android: only show verified, locale-compatible funding methods.
+        // Incomplete or wrong-country methods stay hidden instead of greyed out.
         var seenIds = Set(options.map(\.id))
-        let sortedMethods = fundingMethods.sorted(by: fundingMethodSortComparator)
-        for method in sortedMethods {
+        for method in eligibleSenderFundingMethods(forDelivery: true) {
             let methodId = recipientMethodIdentifier(method)
             guard !methodId.isEmpty, !seenIds.contains(methodId) else { continue }
-            guard fundingKind(for: method) != .other else { continue }
             seenIds.insert(methodId)
-
-            let setupReason = ineligibleFundingReasonForHostedWallet(method)
-            let unavailableReason: String?
-            if let setupReason {
-                unavailableReason = setupReason
-            } else if isHostedWalletExternalFundingMethod(method) {
-                unavailableReason = nil
-            } else {
-                unavailableReason = "Complete setup in Payment Methods to fund with this method."
-            }
-
             options.append(
                 WalletFundingOption(
                     id: methodId,
                     title: fundingMethodTitle(method),
                     subtitle: fundingMethodSubtitle(method),
-                    isSelectable: unavailableReason == nil,
-                    unavailableReason: unavailableReason
+                    isSelectable: true,
+                    unavailableReason: nil
                 )
             )
         }
 
-        if supportsStoredBalanceFunding, isWalletInsufficient, !options.contains(where: { $0.isSelectable && $0.id != Self.walletFundingId }) {
+        if let localeMessage = fundingLocaleLockMessage, options.filter({ $0.id != Self.walletFundingId }).isEmpty {
+            options.append(
+                WalletFundingOption(
+                    id: "locale_locked",
+                    title: "Funding locked for your country",
+                    subtitle: localeMessage,
+                    isSelectable: false,
+                    unavailableReason: localeMessage
+                )
+            )
+        } else if supportsStoredBalanceFunding, isWalletInsufficient, !options.contains(where: { $0.isSelectable && $0.id != Self.walletFundingId }) {
             options.append(
                 WalletFundingOption(
                     id: "add_money",
@@ -2163,6 +2179,9 @@ final class WalletTransactViewModel: ObservableObject {
     }
 
     var fundingSelectionHint: String {
+        if let localeMessage = fundingLocaleLockMessage {
+            return localeMessage
+        }
         if isProviderHostedWalletMode, destinationType != .beneficiary {
             if WalletProductReleasePolicy.presentsAsPassThroughTransfers {
                 return WalletProductReleasePolicy.transactionFundingHint
@@ -2211,6 +2230,9 @@ final class WalletTransactViewModel: ObservableObject {
             guard isDirectTransferReady else {
                 return hostedWalletActivationRequiredMessage
             }
+            if let fresh = freshFundingEligibilityError() {
+                return fresh
+            }
             let pickerOptions = activeFundingPickerOptions
             if supportsStoredBalanceFunding && selectedFundingMethodId == Self.walletFundingId {
                 return nil
@@ -2224,6 +2246,34 @@ final class WalletTransactViewModel: ObservableObject {
             return selectedFundingOption.unavailableReason
         }
         return hostedWalletActivationRequiredMessage
+    }
+
+    /// Recomputes eligibility against the live corridor (not a stale picker cache).
+    private func freshFundingEligibilityError() -> String? {
+        if let localeMessage = fundingLocaleLockMessage {
+            return localeMessage
+        }
+        if supportsStoredBalanceFunding && selectedFundingMethodId == Self.walletFundingId {
+            return WalletProductReleasePolicy.presentsAsPassThroughTransfers ?
+                WalletProductReleasePolicy.walletFundingUnavailableMessage : nil
+        }
+        guard let method = selectedFundingMethod else {
+            return "Select a saved funding method before sending."
+        }
+        let methodId = recipientMethodIdentifier(method)
+        let eligibleIds = Set(
+            eligibleSenderFundingMethods(forDelivery: true).map(recipientMethodIdentifier)
+        )
+        guard !methodId.isEmpty, eligibleIds.contains(methodId) else {
+            return "Selected funding method is not available for this corridor or your country. Choose another verified method."
+        }
+        if fundingKind(for: method) == .bank, isSwiftBankMethod(method) {
+            return "SWIFT banks cannot fund Send Money. Use a charge-ready card, a verified US bank (ACH), or mobile money."
+        }
+        if fundingKind(for: method) == .mobileMoney, deliveryBlocksMobileMoneyFunding {
+            return Self.mobileMoneyFundingBlockedForBankDeliveryMessage
+        }
+        return nil
     }
 
     var conversionValidationError: String? {
@@ -2460,7 +2510,7 @@ final class WalletTransactViewModel: ObservableObject {
             initializeCountrySupportIfNeeded(liveCorridorCountries: liveCorridorCountries)
 
             isDeferringReactiveUpdates = true
-            fromCurrency = canonicalIsoCurrencyCode(summary.currency) ?? "USD"
+            fromCurrency = Self.sendMoneyChargeCurrency
 
             applyTransactionBuckets(transactions)
             await refreshActiveTransferState(from: transactions)
@@ -2655,9 +2705,10 @@ final class WalletTransactViewModel: ObservableObject {
             errorMessage = destinationValidationError
             return false
         }
+        rebuildAppUserFundingOptions()
         _ = resolveFundingSelectionForTransfer()
-        if let fundingValidationError {
-            errorMessage = fundingValidationError
+        if let fundingError = freshFundingEligibilityError() ?? fundingValidationError {
+            errorMessage = fundingError
             return false
         }
         if isTransferBlockedByInsufficientBalance {
@@ -2702,9 +2753,20 @@ final class WalletTransactViewModel: ObservableObject {
             errorMessage = destinationValidationError
             return
         }
+        // Never trust a stale funding picker: rebuild, then require the selected
+        // method to still be in the verified + locale + delivery-compatible set.
+        rebuildAppUserFundingOptions()
+        let previousFundingId = selectedFundingMethodId
         _ = resolveFundingSelectionForTransfer()
-        if let fundingValidationError {
-            errorMessage = fundingValidationError
+        if selectedFundingMethodId != previousFundingId,
+           let method = selectedFundingMethod {
+            errorMessage = "Funding changed to \(fundingMethodTitle(method)). Review the quote, then send again."
+            quote = nil
+            scheduleConversionQuoteRefresh()
+            return
+        }
+        if let fundingError = freshFundingEligibilityError() ?? fundingValidationError {
+            errorMessage = fundingError
             return
         }
         if let reason = selectedFundingOption.unavailableReason, !selectedFundingOption.isSelectable {
@@ -2718,8 +2780,8 @@ final class WalletTransactViewModel: ObservableObject {
         }
         if fundingType == "EXTERNAL_BANK",
            let method = selectedFundingMethod,
-           isSwiftBankMethod(method) {
-            errorMessage = "SWIFT banks cannot fund Send Money. Use a charge-ready card, a verified US bank (ACH), or mobile money."
+           (isSwiftBankMethod(method) || !isUsAchFundingMethod(method)) {
+            errorMessage = "Only a verified US ACH bank can fund Send Money. Use a charge-ready card or verified mobile money."
             return
         }
         if fundingType == "EXTERNAL_CARD",
@@ -2727,6 +2789,13 @@ final class WalletTransactViewModel: ObservableObject {
            !isChargeReadyCardFundingMethod(method) {
             errorMessage = cardFundingIneligibilityReason(method)
                 ?? "Link this card for charges before funding Send Money."
+            return
+        }
+        if fundingType == "EXTERNAL_MOBILE_MONEY",
+           let method = selectedFundingMethod,
+           !isProviderVerifiedMobileMoneyFundingMethod(method) || deliveryBlocksMobileMoneyFunding {
+            errorMessage = mobileMoneyFundingIneligibilityReason(method)
+                ?? Self.mobileMoneyFundingBlockedForBankDeliveryMessage
             return
         }
         if isTransferBlockedByInsufficientBalance {
@@ -2772,9 +2841,16 @@ final class WalletTransactViewModel: ObservableObject {
                     ?? "Live transfer pricing expired. Review the transfer again to refresh pricing."
                 return
             }
-            // Always submit in wallet ledger currency; local entry is converted before quote.
+            // Always submit the USD principal from the locked quote. Reject a stale
+            // non-USD quote so UK → USD → UG (and every other corridor) cannot send GBP.
             let submitAmount = lockedQuote.sourceAmount
             let submitCurrency = lockedQuote.sourceCurrency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            guard submitCurrency == Self.sendMoneyChargeCurrency else {
+                errorMessage = "Send Money is charged in USD. Refresh the quote, then send again."
+                quote = nil
+                scheduleConversionQuoteRefresh()
+                return
+            }
             let clientRequestId = transferRequestId(fingerprint: [
                 destinationType.rawValue,
                 recipientUserId.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -3215,8 +3291,12 @@ final class WalletTransactViewModel: ObservableObject {
         WalletAmountParser.parse(amountText)
     }
 
+    /// Send Money is always charged and quoted in USD (same as Android `SEND_MONEY_CHARGE_CURRENCY`).
+    /// Local currency is only a reference for the UK → USD → UG style corridor display.
+    private static let sendMoneyChargeCurrency = "USD"
+
     private var walletLedgerCurrency: String {
-        canonicalIsoCurrencyCode(summary.currency) ?? canonicalIsoCurrencyCode(fromCurrency) ?? "USD"
+        Self.sendMoneyChargeCurrency
     }
 
     private var normalizedFromCurrency: String {
@@ -3440,15 +3520,15 @@ final class WalletTransactViewModel: ObservableObject {
         return isBankBeneficiary(selectedBeneficiary)
     }
 
+    /// Cards never receive Send Money. Kept empty so legacy `.card` destination paths stay closed.
     private var eligibleCardRecipientMethods: [PaymentMethodRecord] {
-        recipientMethods.filter { method in
-            destinationForMethod(method) == .card && isMethodPayoutReady(method)
-        }
+        []
     }
 
+    /// App User bank/SWIFT receive routes from `getRecipientPayoutMethods` only (verified + ready).
     private var eligibleBankRecipientMethods: [PaymentMethodRecord] {
         recipientMethods.filter { method in
-            destinationForMethod(method) == .bank && isMethodPayoutReady(method)
+            fundingKind(for: method) == .bank && isProviderHostedRecipientMethodReady(method)
         }
     }
 
@@ -3676,10 +3756,8 @@ final class WalletTransactViewModel: ObservableObject {
             }
 
             recipientMethods = methods
-            recipientHasPayoutAccount = methods.contains { method in
-                guard let destination = destinationForMethod(method) else { return false }
-                return (destination == .card || destination == .bank) && isMethodPayoutReady(method)
-            }
+            // Only verified bank / SWIFT / mobile money receive routes count as a payout account.
+            recipientHasPayoutAccount = methods.contains(where: isProviderHostedRecipientMethodReady)
 
             if isProviderHostedWalletMode && destinationType != .beneficiary {
                 rebuildAppUserReceiveOptions()
@@ -3692,9 +3770,9 @@ final class WalletTransactViewModel: ObservableObject {
             }
 
             let resolvedCountry =
-                canonicalCountryName(from: locale.country)
+                methods.compactMap { remittanceCountryName(from: $0.country) }.first
+                ?? canonicalCountryName(from: locale.country)
                 ?? inferredCountryFromPhone(locale.phone)
-                ?? methods.compactMap { canonicalCountryName(from: $0.country) }.first
                 ?? methods.compactMap { inferredCountryFromPhone($0.phoneNumber) }.first
             recipientAutoCountry = resolvedCountry
             scheduleConversionQuoteRefresh()
@@ -4119,6 +4197,10 @@ final class WalletTransactViewModel: ObservableObject {
     /// `getRecipientPayoutMethods` returns only enabled, server-verified receive routes and
     /// omits phone numbers, holder names, and provider IDs, so readiness is the server's flag.
     private func isProviderHostedRecipientMethodReady(_ method: PaymentMethodRecord) -> Bool {
+        let status = (method.status ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if status == "DISABLED" || status == "REVOKED" {
+            return false
+        }
         switch fundingKind(for: method) {
         case .mobileMoney, .bank:
             return method.appUserReceiveRouteVerified == true && method.payoutReady == true
@@ -4370,6 +4452,82 @@ final class WalletTransactViewModel: ObservableObject {
         case .other:
             return false
         }
+    }
+
+    /// Verified funding methods for the sender, filtered like Android
+    /// (`listEligibleFundingMethods` + locale gate + delivery compatibility).
+    private func eligibleSenderFundingMethods(forDelivery: Bool) -> [PaymentMethodRecord] {
+        guard fundingLocaleLockMessage == nil else { return [] }
+        let sorted = fundingMethods.sorted(by: fundingMethodSortComparator)
+        return sorted.filter { method in
+            guard isHostedWalletExternalFundingMethod(method) else { return false }
+            guard fundingMethodMatchesSenderLocale(method) else { return false }
+            if forDelivery {
+                return isFundingCompatibleWithCurrentDelivery(method)
+            }
+            return true
+        }
+    }
+
+    /// Profile country and local currency must agree before funding unlocks.
+    /// Cards have no country; ACH banks are US-only; mobile money must match the home country.
+    var fundingLocaleLockMessage: String? {
+        let local = senderLocalCurrency
+        let profileCountry = remittanceCountryName(from: summary.country)
+            ?? remittanceCountryName(from: hostedWalletProvisioningReadiness?.country)
+        let profileName = profileCountry ?? "your profile country"
+        let profileCurrency = profileCountry.flatMap { currencyCode(forCountry: $0) }?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        if let profileCurrency, local != profileCurrency {
+            return "Funding is locked: your local currency (\(local)) doesn't match your profile country (\(profileName), \(profileCurrency)). Switch the local currency to \(profileCurrency) or update your profile country."
+        }
+        if let phone = hostedWalletProvisioningReadiness?.phoneNumber?.trimmedNonEmpty,
+           let phoneCountry = inferredCountryFromPhone(phone),
+           let phoneCurrency = currencyCode(forCountry: phoneCountry),
+           local != phoneCurrency {
+            return "Funding is locked: your local currency (\(local)) doesn't match the country of your profile phone number (\(phoneCountry), \(phoneCurrency)). Update your profile phone or country so they match."
+        }
+        return nil
+    }
+
+    private func fundingMethodMatchesSenderLocale(_ method: PaymentMethodRecord) -> Bool {
+        guard fundingLocaleLockMessage == nil else { return false }
+        let homeCountry = remittanceCountryName(from: summary.country)
+            ?? remittanceCountryName(from: hostedWalletProvisioningReadiness?.country)
+            ?? inferredCountryFromPhone(hostedWalletProvisioningReadiness?.phoneNumber)
+        let local = senderLocalCurrency
+        switch fundingKind(for: method) {
+        case .card:
+            return true
+        case .mobileMoney:
+            guard let methodCountry = mobileMoneyFundingCountry(for: method) else { return false }
+            let methodCurrency = canonicalIsoCurrencyCode(method.currency)
+                ?? currencyCode(forCountry: methodCountry)
+            guard let homeCountry, remittanceCountryName(from: methodCountry) == homeCountry else {
+                return false
+            }
+            return methodCurrency == local
+        case .bank:
+            // US ACH only — only a US-profile sender can fund with it.
+            guard isUsAchFundingMethod(method) else { return false }
+            guard let homeCountry, GlobalWalletRepository.isUnitedStatesCountry(homeCountry) else {
+                return false
+            }
+            return local == "USD"
+        case .other:
+            return false
+        }
+    }
+
+    private func isFundingCompatibleWithCurrentDelivery(_ method: PaymentMethodRecord) -> Bool {
+        if ineligibleFundingReasonForHostedWallet(method) != nil {
+            return false
+        }
+        if fundingKind(for: method) == .mobileMoney, deliveryBlocksMobileMoneyFunding {
+            return false
+        }
+        return true
     }
 
     private func isHostedWalletCardFundingMethod(_ method: PaymentMethodRecord) -> Bool {
@@ -4842,11 +5000,17 @@ final class WalletTransactViewModel: ObservableObject {
             return nil
         }
         if isProviderHostedWalletMode, destinationType != .beneficiary {
-            // Delivery is priced from the verified receive route, never the recipient's profile country.
+            // Delivery is priced from the verified receive route. When the public
+            // payload omits country, fall back to the recipient locale hint so
+            // UK → USD → UG quotes are not blocked client-side.
             let method = destinationType == .wallet ? selectedProviderHostedRecipientMethod : selectedRecipientMethod
-            guard let method else { return nil }
-            return remittanceCountryName(from: method.country)
-                ?? inferredCountryFromPhone(method.phoneNumber)
+            if let method {
+                if let country = remittanceCountryName(from: method.country)
+                    ?? inferredCountryFromPhone(method.phoneNumber) {
+                    return country
+                }
+            }
+            return remittanceCountryName(from: recipientAutoCountry)
         }
         return nil
     }
@@ -5009,29 +5173,6 @@ final class WalletTransactViewModel: ObservableObject {
         return "Activate your wallet first. Finish your profile and complete wallet setup from Wallet home before sending money."
     }
 
-    private func isMethodPayoutReady(_ method: PaymentMethodRecord) -> Bool {
-        if method.payoutReady == true {
-            return true
-        }
-        let status = (method.status ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        if status.contains("DISABLED") || status.contains("REVOKED") {
-            return false
-        }
-
-        guard destinationForMethod(method) != nil else {
-            return false
-        }
-        guard method.externalAccountId?.trimmedNonEmpty != nil else {
-            return false
-        }
-
-        if destinationForMethod(method) == .bank {
-            if let achCreditEnabled = method.achCreditEnabled, achCreditEnabled == false {
-                return false
-            }
-        }
-        return true
-    }
 }
 
 private extension String {

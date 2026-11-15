@@ -2206,11 +2206,13 @@ struct WalletTransactView: View {
             }
 
             Label(
-                "Only verified funding methods can send. Mobile money funding delivers only to mobile money; cards and verified US ACH can use any verified route.",
-                systemImage: "checkmark.shield.fill"
+                viewModel.fundingLocaleLockMessage == nil
+                    ? "Only your verified funding methods for your country can send. The member receives only on their own verified bank, SWIFT, or mobile money route."
+                    : (viewModel.fundingLocaleLockMessage ?? ""),
+                systemImage: viewModel.fundingLocaleLockMessage == nil ? "checkmark.shield.fill" : "lock.fill"
             )
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(viewModel.fundingLocaleLockMessage == nil ? Color.secondary : Color.orange)
 
             VStack(spacing: 8) {
                 ForEach(viewModel.appUserFundingOptions) { option in
