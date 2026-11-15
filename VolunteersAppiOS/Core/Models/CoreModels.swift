@@ -2725,6 +2725,7 @@ struct GalleryUploadRecord: Codable, Identifiable {
     var imageUrl: String?
     var imagePathInStorage: String?
     var uploaderId: String?
+    var uploaderName: String?
     var eventId: String?
     var timestamp: Timestamp?
 }

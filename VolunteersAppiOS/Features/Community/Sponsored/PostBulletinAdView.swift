@@ -30,6 +30,7 @@ struct PostBulletinAdView: View {
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var formError: String?
     @State private var checkoutLink: BulletinCheckoutLink?
+    @State private var payWithMobileMoney = false
     @State private var isLocating = false
     @StateObject private var locationRequester = MarketplaceLocationRequester()
     @FocusState private var focusedField: Field?
@@ -149,6 +150,10 @@ struct PostBulletinAdView: View {
         .task {
             if viewModel.publicFees == nil { await viewModel.refresh(for: user) }
         }
+        .task(id: step) {
+            guard step == 4, paysListingFee, viewModel.adFeeMobileMoneyOption == nil else { return }
+            await viewModel.loadAdFeeMobileMoneyOption()
+        }
         .onChange(of: locationRequester.latestCoordinate?.latitude) { _, _ in
             guard isLocating, let coordinate = locationRequester.latestCoordinate else { return }
             Task { await fillPlace(from: coordinate) }
@@ -223,7 +228,25 @@ struct PostBulletinAdView: View {
     private var primaryTitle: String {
         guard step == 4 else { return "Next" }
         if isEditing { return "Save changes" }
-        return selectedType.isFree || user.role.isStaff ? "Post ad" : "Continue to payment"
+        guard paysListingFee else { return "Post ad" }
+        return usesMobileMoney ? "Pay with mobile money" : "Continue to payment"
+    }
+
+    private var listingFeeUsd: Double? {
+        guard let fee = viewModel.publicFees?.sponsoredAdListingFeeUsd, fee > 0 else { return nil }
+        return fee
+    }
+
+    private var paysListingFee: Bool {
+        !isEditing && !selectedType.isFree && !user.role.isStaff && listingFeeUsd != nil
+    }
+
+    private var mobileMoneyMethodId: String? {
+        viewModel.adFeeMobileMoneyOption?.methodId
+    }
+
+    private var usesMobileMoney: Bool {
+        payWithMobileMoney && mobileMoneyMethodId != nil
     }
 
     // MARK: - Step 1: type
@@ -552,14 +575,91 @@ struct PostBulletinAdView: View {
                 }
                 .padding(14)
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                if paysListingFee {
+                    paymentChoice
+                }
             }
         }
     }
 
     private var feeText: String {
-        if selectedType.isFree || user.role.isStaff { return "Free" }
-        guard let fee = viewModel.publicFees?.sponsoredAdListingFeeUsd, fee > 0 else { return "Free" }
-        return fee.formatted(.currency(code: "USD")) + " by card"
+        guard paysListingFee, let fee = listingFeeUsd else { return "Free" }
+        return fee.formatted(.currency(code: "USD"))
+    }
+
+    private var paymentChoice: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Pay with")
+                .font(.subheadline.weight(.semibold))
+            VStack(spacing: 0) {
+                paymentRow(
+                    title: "Card",
+                    subtitle: "Secure Stripe checkout",
+                    systemImage: "creditcard.fill",
+                    isSelected: !usesMobileMoney,
+                    isEnabled: true
+                ) {
+                    payWithMobileMoney = false
+                }
+                Divider().padding(.leading, 52)
+                paymentRow(
+                    title: "Mobile money",
+                    subtitle: mobileMoneySubtitle,
+                    systemImage: "iphone.gen3",
+                    isSelected: usesMobileMoney,
+                    isEnabled: mobileMoneyMethodId != nil
+                ) {
+                    payWithMobileMoney = true
+                }
+            }
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            if usesMobileMoney {
+                hint("You'll get a prompt on your phone to approve the payment. Your ad goes live once it's confirmed.")
+            }
+        }
+    }
+
+    private var mobileMoneySubtitle: String {
+        guard let option = viewModel.adFeeMobileMoneyOption else { return "Checking your mobile money…" }
+        guard option.isAvailable else { return option.label }
+        return [option.label, option.localEstimate].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func paymentRow(
+        title: String,
+        subtitle: String,
+        systemImage: String,
+        isSelected: Bool,
+        isEnabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: systemImage)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(isEnabled ? Color.accentColor : .secondary)
+                    .frame(width: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(isEnabled ? .primary : .secondary)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(isSelected ? Color.accentColor : Color(.tertiaryLabel))
+            }
+            .padding(12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     // MARK: - Building blocks
@@ -638,9 +738,17 @@ struct PostBulletinAdView: View {
             if ok { onClose() } else { takeError() }
             return
         }
-        let result = await viewModel.postBulletinAd(user: user, draft: draft, photos: isFoundDocument ? [] : newPhotos)
+        let payment: BulletinAdPayment = usesMobileMoney
+            ? .mobileMoney(methodId: mobileMoneyMethodId ?? "")
+            : .card
+        let result = await viewModel.postBulletinAd(
+            user: user,
+            draft: draft,
+            photos: isFoundDocument ? [] : newPhotos,
+            payment: payment
+        )
         switch result {
-        case .posted?:
+        case .posted?, .awaitingMobileMoney?:
             onClose()
         case .checkout(let url)?:
             checkoutLink = BulletinCheckoutLink(url: url)

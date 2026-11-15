@@ -26,6 +26,8 @@ final class SponsoredContentViewModel: ObservableObject {
     /// Public fee snapshot from `app_config/fee_settings` (ad listing USD + garage checkout rate).
     @Published private(set) var publicFees: SponsoredHubPublicFees?
     @Published private(set) var hasVerifiedMobileMoneyAdFundingMethod = false
+    /// Eligible mobile money method for the ad listing fee, from the server's live corridors.
+    @Published private(set) var adFeeMobileMoneyOption: PlatformFeeMobileMoneyOption?
     @Published var isLoading = false
     @Published var isSubmittingAd = false
     @Published var isSubmittingGarageSale = false
@@ -393,10 +395,18 @@ final class SponsoredContentViewModel: ObservableObject {
         }
     }
 
+    func loadAdFeeMobileMoneyOption() async {
+        adFeeMobileMoneyOption = await PlatformFeeMobileMoney.fetchOption(
+            kind: .sponsoredAd,
+            hasVerifiedMethod: hasVerifiedMobileMoneyAdFundingMethod
+        )
+    }
+
     func postBulletinAd(
         user: AppSessionUser,
         draft: BulletinAdDraft,
-        photos: [CommunityAttachmentDraft]
+        photos: [CommunityAttachmentDraft],
+        payment: BulletinAdPayment = .card
     ) async -> BulletinPostResult? {
         isSubmittingAd = true
         errorMessage = nil
@@ -411,12 +421,16 @@ final class SponsoredContentViewModel: ObservableObject {
                 user: user,
                 draft: draft,
                 photos: photos,
+                payment: payment,
                 uploadProgress: { [weak self] value in
                     Task { @MainActor in self?.uploadProgressFraction = value }
                 }
             )
-            if case .posted(let message) = result {
+            switch result {
+            case .posted(let message), .awaitingMobileMoney(let message):
                 statusMessage = message
+            case .checkout:
+                break
             }
             return result
         } catch {

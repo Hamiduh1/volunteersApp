@@ -1257,7 +1257,7 @@ private struct SponsoredFeesEducationView: View {
 
                 sectionTitle("Sponsored ads")
                 Text(
-                    "Publishing a sponsored ad may collect the listing fee from a verified mobile money funding source. The amount is defined in Owner Fee Settings. If the fee is zero, no listing charge applies."
+                    "Lost, Found, Notice and Document posts are free. Ads pay a listing fee by card, or by verified mobile money where it's available in your country. If the fee is zero, no listing charge applies."
                 )
                 .font(.body)
                 .foregroundStyle(.primary)

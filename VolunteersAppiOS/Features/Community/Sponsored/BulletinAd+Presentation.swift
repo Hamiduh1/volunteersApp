@@ -164,6 +164,12 @@ struct BulletinAdDraft {
 enum BulletinPostResult {
     case posted(String)
     case checkout(URL)
+    case awaitingMobileMoney(String)
+}
+
+enum BulletinAdPayment: Equatable {
+    case card
+    case mobileMoney(methodId: String)
 }
 
 extension AdvertisementRecord {

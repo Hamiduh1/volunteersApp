@@ -1705,6 +1705,7 @@ final class CommunityRepository {
         user: AppSessionUser,
         draft: BulletinAdDraft,
         photos: [CommunityAttachmentDraft],
+        payment: BulletinAdPayment = .card,
         uploadProgress: ((Double) -> Void)? = nil
     ) async throws -> BulletinPostResult {
         let uploads = draft.isFoundDocument ? [] : photos
@@ -1724,7 +1725,13 @@ final class CommunityRepository {
         var payload = bulletinPayload(from: draft)
         payload["media"] = mediaPayload
         payload["mediaUrls"] = mediaPayload.filter { $0["type"] == "image" }.compactMap { $0["url"] }
-        payload["paymentRail"] = "STRIPE_CARD"
+        switch payment {
+        case .card:
+            payload["paymentRail"] = "STRIPE"
+        case .mobileMoney(let methodId):
+            payload["paymentRail"] = "MOBILE_MONEY"
+            payload["paymentMethodId"] = methodId
+        }
 
         let response = try await FunctionsService.shared.callMap(
             function: .postSponsoredAd,
@@ -1735,6 +1742,11 @@ final class CommunityRepository {
             return .checkout(url)
         }
         let message = (response["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if (response["pending"] as? Bool) == true {
+            return .awaitingMobileMoney(
+                message?.isEmpty == false ? message! : "Approve the mobile money prompt on your phone. Your ad goes live after confirmation."
+            )
+        }
         return .posted(message?.isEmpty == false ? message! : "Your ad is live.")
     }
 

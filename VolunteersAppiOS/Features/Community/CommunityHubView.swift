@@ -7,6 +7,7 @@ private enum CommunityFeatureRoute: String, CaseIterable, Identifiable {
     case sponsored
     case socialInbox
     case userDirectory
+    case gallery
 
     var id: String { rawValue }
 
@@ -18,6 +19,7 @@ private enum CommunityFeatureRoute: String, CaseIterable, Identifiable {
         case .dating: return "Dating Loop"
         case .marketplace: return "Marketplace"
         case .sponsored: return "Sponsored"
+        case .gallery: return "Event Gallery"
         }
     }
 
@@ -29,6 +31,7 @@ private enum CommunityFeatureRoute: String, CaseIterable, Identifiable {
         case .dating: return "Dating and Blind Date hub"
         case .marketplace: return "Discover and list products"
         case .sponsored: return "Advertisements and garage sales"
+        case .gallery: return "Photos members share from events"
         }
     }
 
@@ -40,6 +43,7 @@ private enum CommunityFeatureRoute: String, CaseIterable, Identifiable {
         case .dating: return "heart.fill"
         case .marketplace: return "storefront.fill"
         case .sponsored: return "megaphone.fill"
+        case .gallery: return "photo.on.rectangle.angled"
         }
     }
 
@@ -51,6 +55,7 @@ private enum CommunityFeatureRoute: String, CaseIterable, Identifiable {
         case .sponsored: return Color(red: 0.43, green: 0.30, blue: 0.25)
         case .socialInbox: return Color(red: 0.56, green: 0.14, blue: 0.67)
         case .userDirectory: return Color(red: 0.12, green: 0.53, blue: 0.90)
+        case .gallery: return Color(red: 0.00, green: 0.59, blue: 0.53)
         }
     }
 }
@@ -103,6 +108,8 @@ struct CommunityHubView: View {
             MarketplaceView(user: user)
         case .sponsored:
             SponsoredContentView(user: user)
+        case .gallery:
+            GalleryUploadsView(user: user)
         }
     }
 

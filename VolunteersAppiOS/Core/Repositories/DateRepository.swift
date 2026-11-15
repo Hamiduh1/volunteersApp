@@ -707,53 +707,20 @@ final class DateRepository {
             let type = ((data["type"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
             return type == "MOBILE_MONEY" && (data["phoneOwnershipVerified"] as? Bool) == true
         }
-        let mobileMoney = await fetchBlindDateMobileMoneyOption(
-            kind: "BLIND_DATE_JOIN",
-            fallbackHasVerifiedMethod: hasVerifiedMobileMoney
+        let mobileMoney = await PlatformFeeMobileMoney.fetchOption(
+            kind: .blindDateJoin,
+            hasVerifiedMethod: hasVerifiedMobileMoney
         )
 
         return BlindDatePaymentPreviewRecord(
             feeUsd: max(0, fee),
             hasReadyCardFundingMethod: true,
             cardFundingMethodLabel: "Card · secure Stripe checkout",
-            hasReadyMobileMoneyFundingMethod: mobileMoney.methodId != nil,
+            hasReadyMobileMoneyFundingMethod: mobileMoney.isAvailable,
             mobileMoneyFundingMethodLabel: mobileMoney.label,
             mobileMoneyPaymentMethodId: mobileMoney.methodId,
-            mobileMoneyLocalEstimate: mobileMoney.estimate
+            mobileMoneyLocalEstimate: mobileMoney.localEstimate
         )
-    }
-
-    private func fetchBlindDateMobileMoneyOption(
-        kind: String,
-        fallbackHasVerifiedMethod: Bool
-    ) async -> (methodId: String?, label: String, estimate: String?) {
-        let unavailable = fallbackHasVerifiedMethod
-            ? "Mobile money is not available for this payment yet"
-            : "Add verified mobile money in Wallet > Payment Methods"
-        guard let response = try? await FunctionsService.shared.callMap(
-            function: .getPlatformFeeMobileMoneyOptions,
-            data: ["kind": kind],
-            requiresAppCheck: true
-        ), (response["enabled"] as? Bool) == true else {
-            return (nil, unavailable, nil)
-        }
-        let methods = (response["methods"] as? [[String: Any]]) ?? []
-        guard let method = methods.first(where: { ($0["eligible"] as? Bool) == true }),
-              let methodId = (method["id"] as? String)?.nonEmpty else {
-            let reason = methods.compactMap { ($0["reason"] as? String)?.nonEmpty }.first
-            return (nil, reason ?? unavailable, nil)
-        }
-        let network = ((method["network"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let last4 = ((method["last4"] as? String) ?? "").filter(\.isNumber)
-        let label = [network.isEmpty ? "Mobile money" : network, last4.isEmpty ? nil : "•••\(last4)"]
-            .compactMap { $0 }
-            .joined(separator: " ")
-        var estimate: String?
-        if let amount = numberValue(from: method["estimatedLocalAmount"]),
-           let currency = (method["currency"] as? String)?.nonEmpty {
-            estimate = "≈ " + amount.formatted(.currency(code: currency).precision(.fractionLength(0...2)))
-        }
-        return (methodId, label, estimate)
     }
 
     func joinBlindDate(
