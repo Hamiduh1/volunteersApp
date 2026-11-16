@@ -299,6 +299,7 @@ final class WalletTransactViewModel: ObservableObject {
     private var recipientLookupTask: Task<Void, Never>?
     private var conversionTask: Task<Void, Never>?
     private var isSyncingFundingSelection = false
+    private var isResyncingLocalReference = false
     private var isDeferringReactiveUpdates = false
     @Published private(set) var appUserFundingOptions: [WalletFundingOption] = []
     @Published private(set) var appUserReceiveOptions: [AppUserReceiveOption] = []
@@ -928,13 +929,20 @@ final class WalletTransactViewModel: ObservableObject {
         walletLedgerCurrency
     }
 
-    /// Sender's local reference currency (funding method, then profile country).
-    /// Order: sender's pick, mobile money collection currency, profile country, card country/currency, device region, then USD.
+    /// Sender's local reference currency (override, then profile, then device).
+    /// Must never touch funding pickers / locale-gate helpers — those call back into
+    /// this property and previously blew the stack (EXC_BAD_ACCESS code=2).
     var senderLocalCurrency: String {
+        localeGateLocalCurrency
+    }
+
+    /// Profile / override currency used by the funding locale gate and the local-amount box.
+    /// Looks up the selected funding method by id only (no picker fallback).
+    private var localeGateLocalCurrency: String {
         if let override = canonicalIsoCurrencyCode(localCurrencyOverride) {
             return override
         }
-        if let method = selectedFundingMethod, fundingKind(for: method) == .mobileMoney {
+        if let method = selectedFundingMethodExact, fundingKind(for: method) == .mobileMoney {
             if let code = canonicalIsoCurrencyCode(method.currency) {
                 return code
             }
@@ -943,11 +951,17 @@ final class WalletTransactViewModel: ObservableObject {
                 return code
             }
         }
-        if let profileCountry = remittanceCountryName(from: summary.country),
+        if let profileCountry = remittanceCountryName(from: summary.country)
+            ?? remittanceCountryName(from: hostedWalletProvisioningReadiness?.country),
            let code = currencyCode(forCountry: profileCountry) {
             return code
         }
-        if let method = selectedFundingMethod, fundingKind(for: method) != .bank {
+        if let phone = hostedWalletProvisioningReadiness?.phoneNumber?.trimmedNonEmpty,
+           let phoneCountry = inferredCountryFromPhone(phone),
+           let code = currencyCode(forCountry: phoneCountry) {
+            return code
+        }
+        if let method = selectedFundingMethodExact, fundingKind(for: method) != .bank {
             if let country = remittanceCountryName(from: method.cardCountry)
                 ?? remittanceCountryName(from: method.country),
                let code = currencyCode(forCountry: country) {
@@ -975,10 +989,8 @@ final class WalletTransactViewModel: ObservableObject {
     }
 
     func selectLocalCurrency(_ code: String) {
+        // didSet → resyncLocalReferenceAfterCurrencyChange rebuilds funding + quote.
         localCurrencyOverride = canonicalIsoCurrencyCode(code)
-        rebuildAppUserFundingOptions()
-        syncFundingSelection()
-        scheduleConversionQuoteRefresh()
     }
 
     /// Local amount shown on review/receipt: "GBP 100.00".
@@ -1120,7 +1132,11 @@ final class WalletTransactViewModel: ObservableObject {
     }
 
     private func resyncLocalReferenceAfterCurrencyChange() {
-        lastResolvedLocalCurrency = senderLocalCurrency
+        guard !isResyncingLocalReference else { return }
+        isResyncingLocalReference = true
+        defer { isResyncingLocalReference = false }
+
+        lastResolvedLocalCurrency = localeGateLocalCurrency
         if amountValue > 0 {
             syncLocalReferenceFromUsd()
         } else {
@@ -1130,10 +1146,11 @@ final class WalletTransactViewModel: ObservableObject {
         // cleared override (View sets nil directly) cannot leave a stale picker.
         rebuildAppUserFundingOptions()
         syncFundingSelection()
+        scheduleConversionQuoteRefresh()
         if showsLocalReferenceEntry {
             Task { [weak self] in
                 guard let self else { return }
-                _ = await self.fetchUsdReferenceRate(for: self.senderLocalCurrency)
+                _ = await self.fetchUsdReferenceRate(for: self.localeGateLocalCurrency)
             }
         }
     }
@@ -3536,12 +3553,14 @@ final class WalletTransactViewModel: ObservableObject {
         filteredRecipientMethods.first { recipientMethodIdentifier($0) == selectedRecipientMethodId }
     }
 
+    /// Exact id match only. Never falls back through funding pickers — that path
+    /// reads `fundingLocaleLockMessage` → `senderLocalCurrency` → here (stack overflow).
+    private var selectedFundingMethodExact: PaymentMethodRecord? {
+        fundingMethods.first { recipientMethodIdentifier($0) == selectedFundingMethodId }
+    }
+
     private var selectedFundingMethod: PaymentMethodRecord? {
-        if let exact = fundingMethods.first(where: { recipientMethodIdentifier($0) == selectedFundingMethodId }) {
-            return exact
-        }
-        guard let fallbackId = resolvedFundingMethodIdForTransfer() else { return nil }
-        return fundingMethods.first { recipientMethodIdentifier($0) == fallbackId }
+        selectedFundingMethodExact
     }
 
     private var transferFundingSourceType: String {
@@ -3587,7 +3606,8 @@ final class WalletTransactViewModel: ObservableObject {
         func normalizedMethodId(_ raw: String?) -> String? {
             guard let id = raw?.trimmedNonEmpty,
                   id != Self.walletFundingId,
-                  id != "add_money" else {
+                  id != "add_money",
+                  id != "locale_locked" else {
                 return nil
             }
             return id
@@ -3598,18 +3618,16 @@ final class WalletTransactViewModel: ObservableObject {
             return selectedId
         }
 
-        let optionPools = [activeFundingPickerOptions, fundingPickerOptions, appUserFundingOptions]
+        // Prefer the cached App User list first. Avoid `fundingPickerOptions` here —
+        // that computed property walks the locale gate, which used to re-enter
+        // selectedFundingMethod via this fallback and overflow the stack.
+        let optionPools = [appUserFundingOptions, activeFundingPickerOptions]
         for options in optionPools {
             if let option = options.first(where: { $0.isSelectable }),
                let id = normalizedMethodId(option.id),
                fundingMethods.contains(where: { recipientMethodIdentifier($0) == id }) {
                 return id
             }
-        }
-
-        if let displayId = normalizedMethodId(selectedFundingOption.id),
-           fundingMethods.contains(where: { recipientMethodIdentifier($0) == displayId }) {
-            return displayId
         }
 
         return nil
@@ -4472,7 +4490,9 @@ final class WalletTransactViewModel: ObservableObject {
     /// Profile country and local currency must agree before funding unlocks.
     /// Cards have no country; ACH banks are US-only; mobile money must match the home country.
     var fundingLocaleLockMessage: String? {
-        let local = senderLocalCurrency
+        // Use localeGateLocalCurrency (not senderLocalCurrency via pickers) so this
+        // never re-enters fundingPickerOptions / eligibleSenderFundingMethods.
+        let local = localeGateLocalCurrency
         let profileCountry = remittanceCountryName(from: summary.country)
             ?? remittanceCountryName(from: hostedWalletProvisioningReadiness?.country)
         let profileName = profileCountry ?? "your profile country"
@@ -4496,7 +4516,7 @@ final class WalletTransactViewModel: ObservableObject {
         let homeCountry = remittanceCountryName(from: summary.country)
             ?? remittanceCountryName(from: hostedWalletProvisioningReadiness?.country)
             ?? inferredCountryFromPhone(hostedWalletProvisioningReadiness?.phoneNumber)
-        let local = senderLocalCurrency
+        let local = localeGateLocalCurrency
         switch fundingKind(for: method) {
         case .card:
             return true
