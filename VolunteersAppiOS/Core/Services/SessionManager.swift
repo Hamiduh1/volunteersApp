@@ -147,6 +147,13 @@ final class SessionManager: ObservableObject {
         }
     }
 
+    /// Session Error Retry: `start()` is a no-op once the auth listener exists.
+    func retryFailedBootstrap() {
+        state = .loading
+        scheduleStartupFallback()
+        Task { await handleAuthChange(AuthService.shared.currentUser) }
+    }
+
     func refreshCurrentUserState() async {
         await handleAuthChange(AuthService.shared.currentUser)
     }
@@ -749,10 +756,11 @@ final class SessionManager: ObservableObject {
         return resolved
     }
 
+    /// Account unlock only. Funding/recipient MM OTPs set `mobileMoneyPhoneOtpVerifiedAt`
+    /// without proving the profile phone — those must not open the main app.
     private func isPhoneVerified(_ userDoc: DocumentSnapshot) -> Bool {
         if (userDoc.get("phoneVerified") as? Bool) == true { return true }
         if (userDoc.get("phoneVerifiedAt") as? Timestamp) != nil { return true }
-        if (userDoc.get("mobileMoneyPhoneOtpVerifiedAt") as? Timestamp) != nil { return true }
         return false
     }
 

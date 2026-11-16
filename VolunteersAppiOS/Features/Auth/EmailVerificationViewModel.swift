@@ -378,7 +378,6 @@ final class EmailVerificationViewModel: ObservableObject {
     private func isPhoneVerified(userDoc: DocumentSnapshot) -> Bool {
         if (userDoc.get("phoneVerified") as? Bool) == true { return true }
         if (userDoc.get("phoneVerifiedAt") as? Timestamp) != nil { return true }
-        if (userDoc.get("mobileMoneyPhoneOtpVerifiedAt") as? Timestamp) != nil { return true }
         return false
     }
 

@@ -202,18 +202,16 @@ enum AppErrorMapper {
                 return "This email is already registered. Sign in or reset the password."
             case .invalidEmail:
                 return "Enter a valid email address."
-            case .wrongPassword:
-                return "Incorrect password."
-            case .userNotFound:
-                return "No account found for this email."
-            case .weakPassword:
-                return "Password is too weak. Use at least 6 characters."
-            case .invalidCredential:
+            case .wrongPassword, .userNotFound, .invalidCredential:
+                // Same wording for wrong password and unknown email so login
+                // cannot be used to enumerate accounts.
                 return "Email or password is incorrect."
+            case .weakPassword:
+                return "Password is too weak. Use at least 8 characters with mixed character types."
             case .userDisabled:
                 return "This account has been disabled. Contact support."
             case .operationNotAllowed:
-                return "Email/password sign-in is disabled in Firebase Authentication. Enable it in Firebase Console."
+                return "Email/password sign-in is temporarily unavailable. Try again later."
             case .networkError:
                 return "Network unavailable. Check your connection and try again."
             case .tooManyRequests:

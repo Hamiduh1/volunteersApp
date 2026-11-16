@@ -5,6 +5,11 @@ enum AuthPhoneNumber {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
+        // UI copy allows 0044…; treat that the same as +44… so OTP matches the profile phone.
+        if trimmed.hasPrefix("+") || trimmed.hasPrefix("00") {
+            return normalizeStoredInternational(trimmed)
+        }
+
         let digits = trimmed.filter(\.isNumber)
         guard isValidDigitCount(digits) else { return nil }
         return "+\(digits)"

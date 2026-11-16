@@ -372,7 +372,6 @@ final class LoginViewModel: ObservableObject {
     private func isPhoneVerified(userDoc: DocumentSnapshot) -> Bool {
         if (userDoc.get("phoneVerified") as? Bool) == true { return true }
         if (userDoc.get("phoneVerifiedAt") as? Timestamp) != nil { return true }
-        if (userDoc.get("mobileMoneyPhoneOtpVerifiedAt") as? Timestamp) != nil { return true }
         return false
     }
 
@@ -432,8 +431,15 @@ final class LoginViewModel: ObservableObject {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             ?? "Employer"
 
+        let displayName =
+            (userDoc.get("name") as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? organizationName
+
         try await employerRef.setData(
             [
+                "uid": user.uid,
+                "name": displayName,
                 "organizationName": organizationName,
                 "contactEmail": user.email ?? "",
                 "createdAt": FieldValue.serverTimestamp()

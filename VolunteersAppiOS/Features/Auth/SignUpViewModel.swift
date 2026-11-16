@@ -63,8 +63,8 @@ final class SignUpViewModel: ObservableObject {
             errorMessage = "Select a valid country."
             return
         }
-        guard password.count >= 6 else {
-            errorMessage = "Password must be at least 6 characters."
+        if let passwordError = Self.passwordValidationError(password) {
+            errorMessage = passwordError
             return
         }
         guard password == confirmPassword else {
@@ -101,6 +101,9 @@ final class SignUpViewModel: ObservableObject {
         defer { isLoading = false }
 
         do {
+            // Keep SessionManager from tearing down this screen mid-signup (Auth fires on
+            // createUser before users/organizers/employers docs and the first email code land).
+            AuthSessionTransitionCoordinator.shared.suppressSessionRouting = true
             let username = cleanName
                 .lowercased()
                 .replacingOccurrences(of: " ", with: "_")
@@ -125,10 +128,29 @@ final class SignUpViewModel: ObservableObject {
             } else {
                 statusMessage = "Account created, but we couldn't send the verification email yet."
                 errorMessage = signUpResult.verificationStatusMessage
-                    ?? "Tap Enter verification code, then resend the email from that screen."
+                    ?? "Open verification and resend the email code from that screen."
             }
+            // Route to the shared verification screen (Volunteer / Organizer / Employer).
+            AuthSessionTransitionCoordinator.shared.resumeSessionRouting()
         } catch {
+            AuthSessionTransitionCoordinator.shared.suppressSessionRouting = false
             errorMessage = AppErrorMapper.message(from: error)
         }
+    }
+
+    /// Matches Android SignUpViewModel password policy.
+    private static func passwordValidationError(_ password: String) -> String? {
+        guard password.count >= 8 else {
+            return "Use at least 8 characters for your password."
+        }
+        var categories = 0
+        if password.contains(where: { $0.isLowercase }) { categories += 1 }
+        if password.contains(where: { $0.isUppercase }) { categories += 1 }
+        if password.contains(where: { $0.isNumber }) { categories += 1 }
+        if password.contains(where: { !$0.isLetter && !$0.isNumber }) { categories += 1 }
+        guard categories >= 3 else {
+            return "Use a stronger password with at least three of: uppercase, lowercase, number, and symbol."
+        }
+        return nil
     }
 }

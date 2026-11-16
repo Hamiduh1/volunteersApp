@@ -187,31 +187,42 @@ final class AuthService {
         let verificationDispatch = await dispatchVerificationEmailAfterSignUp()
 
         if normalizedRole == AppUserRole.organizer.rawValue {
-            try? await Firestore.firestore()
-                .collection(FirestoreCollection.organizers.rawValue)
-                .document(user.uid)
-                .setData(
-                    [
-                        "uid": user.uid,
-                        "name": cleanName.isEmpty ? emailPrefix : cleanName,
-                        "organizationName": cleanCompany.isEmpty ? "Organizer" : cleanCompany,
-                        "createdAt": FieldValue.serverTimestamp(),
-                        "lastUpdatedAt": FieldValue.serverTimestamp(),
-                    ],
-                    merge: true
-                )
+            do {
+                try await Firestore.firestore()
+                    .collection(FirestoreCollection.organizers.rawValue)
+                    .document(user.uid)
+                    .setData(
+                        [
+                            "uid": user.uid,
+                            "name": cleanName.isEmpty ? emailPrefix : cleanName,
+                            "organizationName": cleanCompany.isEmpty ? "Organizer" : cleanCompany,
+                            "createdAt": FieldValue.serverTimestamp(),
+                            "lastUpdatedAt": FieldValue.serverTimestamp(),
+                        ],
+                        merge: true
+                    )
+            } catch {
+                // Login ensureOrganizerProfile still heals; don't fail signup after Auth+users exist.
+                print("AuthService: organizer profile write failed: \(error.localizedDescription)")
+            }
         } else if normalizedRole == AppUserRole.employer.rawValue {
-            try? await Firestore.firestore()
-                .collection(FirestoreCollection.employers.rawValue)
-                .document(user.uid)
-                .setData(
-                    [
-                        "organizationName": cleanCompany.isEmpty ? "Employer" : cleanCompany,
-                        "contactEmail": cleanEmail,
-                        "createdAt": FieldValue.serverTimestamp(),
-                    ],
-                    merge: true
-                )
+            do {
+                try await Firestore.firestore()
+                    .collection(FirestoreCollection.employers.rawValue)
+                    .document(user.uid)
+                    .setData(
+                        [
+                            "uid": user.uid,
+                            "name": cleanName.isEmpty ? emailPrefix : cleanName,
+                            "organizationName": cleanCompany.isEmpty ? "Employer" : cleanCompany,
+                            "contactEmail": cleanEmail,
+                            "createdAt": FieldValue.serverTimestamp(),
+                        ],
+                        merge: true
+                    )
+            } catch {
+                print("AuthService: employer profile write failed: \(error.localizedDescription)")
+            }
         }
 
         return AuthSignUpResult(
@@ -280,11 +291,12 @@ final class AuthService {
     }
 
     func verifyEmailCode(email: String, code: String) async throws {
+        // Server always verifies against Auth.currentUser.email; client email is ignored.
+        _ = email
         try await AppCheckPreflight.ensureTokenReady(forcingRefresh: false)
         _ = try await FunctionsService.shared.call(
             function: .verifyEmailVerificationCode,
             data: [
-                "email": email,
                 "code": code
             ],
             requiresAppCheck: true

@@ -48,21 +48,14 @@ struct AuthLaunchView: View {
                             .foregroundStyle(.white.opacity(0.72))
                             .frame(maxWidth: .infinity, alignment: .leading)
 
-                        HStack(spacing: 12) {
-                            NavigationLink {
-                                EmailVerificationView()
-                            } label: {
-                                AuthModernTertiaryButtonLabel(title: "Verify Email", systemImage: "checkmark.seal")
-                            }
-                            .buttonStyle(.plain)
-
-                            NavigationLink {
-                                ForgotPasswordView()
-                            } label: {
-                                AuthModernTertiaryButtonLabel(title: "Forgot Password", systemImage: "key.fill")
-                            }
-                            .buttonStyle(.plain)
+                        // Email/phone verification requires a signed-in session.
+                        // Offer only Forgot Password here; verification opens after login/signup.
+                        NavigationLink {
+                            ForgotPasswordView()
+                        } label: {
+                            AuthModernTertiaryButtonLabel(title: "Forgot Password", systemImage: "key.fill")
                         }
+                        .buttonStyle(.plain)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 2)
                     }

@@ -5678,6 +5678,37 @@ export const cashOutOwnerRevenue = functions.runWith({enforceAppCheck: true})
 //  3C2. OWNER AFRIEEX BUSINESS WALLET MIRROR + CONFIG SAVES
 // =============================================================================
 
+/**
+ * Wallet and funding callables require a verified account: Firebase Auth
+ * emailVerified, or server-set users/{uid}.phoneVerified from profile-phone OTP.
+ */
+const assertAccountVerified = async (
+  context: functions.https.CallableContext,
+  message = "Verify your email or phone before continuing."
+): Promise<string> => {
+  if (!context.auth?.uid) {
+    throw new functions.https.HttpsError("unauthenticated", "You must be logged in.");
+  }
+  const uid = context.auth.uid;
+  if (context.auth.token?.email_verified === true) {
+    return uid;
+  }
+  try {
+    const authUser = await admin.auth().getUser(uid);
+    if (authUser.emailVerified) {
+      return uid;
+    }
+  } catch (error) {
+    functions.logger.warn("assertAccountVerified could not load Auth user.", {uid, error});
+  }
+  const userSnap = await db.collection("users").doc(uid).get();
+  const userData = (userSnap.data() || {}) as Record<string, unknown>;
+  if (userData.phoneVerified === true || userData.phoneVerifiedAt) {
+    return uid;
+  }
+  throw new functions.https.HttpsError("failed-precondition", message);
+};
+
 const assertOwnerCaller = async (context: functions.https.CallableContext): Promise<string> => {
   if (!context.auth?.uid) {
     throw new functions.https.HttpsError("unauthenticated", "You must be logged in.");
@@ -11061,6 +11092,7 @@ export const ensureAfriexCustomer = functions.runWith({enforceAppCheck: true})
     if (!context.auth?.uid) {
       throw new functions.https.HttpsError("unauthenticated", "You must be logged in.");
     }
+    await assertAccountVerified(context);
     const customer = await ensureAfriexCustomerForUser(context.auth.uid);
     return {success: true, customer: toAfriexCustomerCallablePayload(customer)};
   });
@@ -13594,6 +13626,7 @@ export const resolveAfriexAccount = functions.runWith({enforceAppCheck: true})
     if (!context.auth?.uid) {
       throw new functions.https.HttpsError("unauthenticated", "You must be signed in to verify a recipient.");
     }
+    await assertAccountVerified(context);
     await reserveRecipientLookupQuota(context.auth.uid, "RESOLVE_ACCOUNT");
     const request = (data || {}) as ResolveAfriexAccountRequest;
     const channel = String(request.channel || "").trim().toUpperCase();
@@ -14385,6 +14418,7 @@ const verifyBeneficiaryForServerSave = async (
  */
 export const saveVerifiedBeneficiary = functions.runWith({enforceAppCheck: true})
   .https.onCall(async (data, context) => {
+    await assertAccountVerified(context);
     if (context.auth?.uid) {
       await reserveRecipientLookupQuota(context.auth.uid, "SAVE_VERIFIED_RECIPIENT");
     }
@@ -14433,6 +14467,7 @@ interface ApplyApprovedBankRecipientVerificationRequest {
  */
 export const createBankRecipientVerification = functions.runWith({enforceAppCheck: true})
   .https.onCall(async (data, context) => {
+    await assertAccountVerified(context);
     const request = (data || {}) as CreateBankRecipientVerificationRequest;
     const requestedType = String(request.type || "").trim().toUpperCase();
     if (requestedType !== "BANK_ACCOUNT" && requestedType !== "SWIFT_BANK") {
@@ -14498,7 +14533,7 @@ export const createBankRecipientVerification = functions.runWith({enforceAppChec
 /** Creates a bank recipient only from its matching unexpired server approval. */
 export const applyApprovedBankRecipientVerification = functions.runWith({enforceAppCheck: true})
   .https.onCall(async (data, context) => {
-    const senderId = context.auth?.uid;
+    const senderId = await assertAccountVerified(context);
     if (!senderId) {
       throw new functions.https.HttpsError("unauthenticated", "You must be logged in to save a recipient.");
     }
@@ -14638,7 +14673,7 @@ interface RefreshSavedBeneficiaryVerificationRequest {
  */
 export const refreshSavedBeneficiaryVerification = functions.runWith({enforceAppCheck: true})
   .https.onCall(async (data, context) => {
-    const senderId = context.auth?.uid;
+    const senderId = await assertAccountVerified(context);
     if (!senderId) {
       throw new functions.https.HttpsError("unauthenticated", "You must be signed in to verify a saved recipient.");
     }
@@ -17931,7 +17966,7 @@ export const createBeneficiaryVerification = functions.runWith({enforceAppCheck:
     if (!context.auth?.uid) {
       throw new functions.https.HttpsError("unauthenticated", "You must be logged in.");
     }
-    const senderId = context.auth.uid;
+    const senderId = await assertAccountVerified(context);
     const payload = (data || {}) as CreateBeneficiaryVerificationRequest;
     const savedBeneficiaryId = asNonEmptyString(
       payload.recipientBeneficiary?.id,
@@ -18084,7 +18119,7 @@ export const createBeneficiaryVerification = functions.runWith({enforceAppCheck:
 /** Creates a mobile-money recipient only from a current approved verification. */
 export const applyApprovedBeneficiaryVerification = functions.runWith({enforceAppCheck: true})
   .https.onCall(async (data, context) => {
-    const senderId = context.auth?.uid;
+    const senderId = await assertAccountVerified(context);
     if (!senderId) {
       throw new functions.https.HttpsError("unauthenticated", "You must be logged in to save a recipient.");
     }
@@ -18291,6 +18326,7 @@ export const requestMobileMoneyCashIn = functions.runWith({enforceAppCheck: true
     if (!context.auth?.uid) {
       throw new functions.https.HttpsError("unauthenticated", "You must be logged in.");
     }
+    await assertAccountVerified(context);
     assertInternalWalletCustodyAllowed("Mobile money cash-in");
 
     const senderId = context.auth.uid;
@@ -18388,6 +18424,7 @@ export const requestExternalDeposit = functions.runWith({enforceAppCheck: true})
     if (!context.auth?.uid) {
       throw new functions.https.HttpsError("unauthenticated", "You must be logged in.");
     }
+    await assertAccountVerified(context);
     assertInternalWalletCustodyAllowed("Card and bank wallet deposits");
 
     const userId = context.auth.uid;
@@ -18462,6 +18499,7 @@ export const requestMobileMoneyCashOut = functions.runWith({enforceAppCheck: tru
     if (!context.auth?.uid) {
       throw new functions.https.HttpsError("unauthenticated", "You must be logged in.");
     }
+    await assertAccountVerified(context);
     assertInternalWalletCustodyAllowed("Mobile money cash-out");
 
     const senderId = context.auth.uid;
@@ -20608,7 +20646,10 @@ const initiateTransferHandlerWithQuoteHold = async (
   if (!context.auth?.uid) {
     throw new functions.https.HttpsError("unauthenticated", "You must be logged in to transfer.");
   }
-  const senderId = context.auth.uid;
+  const senderId = await assertAccountVerified(
+    context,
+    "Verify your email or phone before sending money."
+  );
   const requestData = data as InitiateTransferRequest;
   const providerWalletOnlyMode = !isInternalWalletCustodyAllowed();
 
@@ -23391,8 +23432,7 @@ export const createCardFundingSetupIntent = functions.runWith({enforceAppCheck: 
     if (!context.auth?.uid) {
       throw new functions.https.HttpsError("unauthenticated", "You must be logged in.");
     }
-
-    const userId = context.auth.uid;
+    const userId = await assertAccountVerified(context);
     const userRef = db.collection("users").doc(userId);
     const userSnap = await userRef.get();
     if (!userSnap.exists) {
@@ -23856,7 +23896,7 @@ export const addUsBankAccountFromFinancialConnections = functions.runWith({enfor
 export const attachExternalAccount = functions.runWith({enforceAppCheck: true})
   .https.onCall(async (data, context) => {
     if (!context.auth?.uid) throw new functions.https.HttpsError("unauthenticated", "You must be logged in.");
-    const userId = context.auth.uid;
+    const userId = await assertAccountVerified(context);
     const request = data as AttachExternalAccountRequest;
     if (!request?.externalAccountToken || !request?.paymentMethodId) {
       throw new functions.https.HttpsError("invalid-argument", "Missing external account token or payment method id.");
@@ -24004,6 +24044,7 @@ export const updateBankPaymentMethod = functions.runWith({enforceAppCheck: true}
     if (!context.auth?.uid) {
       throw new functions.https.HttpsError("unauthenticated", "You must be logged in.");
     }
+    await assertAccountVerified(context);
 
     const request = (data || {}) as UpdateBankPaymentMethodRequest;
     const paymentMethodId = asNonEmptyString(request.paymentMethodId);
@@ -28063,7 +28104,7 @@ const assertMobileMoneyPhoneOtpVerified = async (params: {
 export const addPaymentMethod = functions.runWith({enforceAppCheck: true})
   .https.onCall(async (data, context) => {
     if (!context.auth?.uid) throw new functions.https.HttpsError("unauthenticated", "You must be logged in to add a payment method.");
-    const userId = context.auth.uid;
+    const userId = await assertAccountVerified(context);
     const requestData = (data || {}) as AddPaymentMethodRequest;
     const methodType = normalizeMethodType(requestData.type);
     if (!methodType) throw new functions.https.HttpsError("invalid-argument", "Payment method data is incomplete.");
@@ -28275,6 +28316,7 @@ export const saveAppUserReceiveRoute = functions.runWith({enforceAppCheck: true}
     if (!context.auth?.uid) {
       throw new functions.https.HttpsError("unauthenticated", "You must be logged in.");
     }
+    await assertAccountVerified(context);
     const request = (data || {}) as SaveAppUserReceiveRouteRequest;
     const requestedType = normalizeAppUserReceiveRouteType(request.type);
     if (requestedType !== "BANK" && requestedType !== "SWIFT") {
@@ -28457,6 +28499,7 @@ export const getRecipientPayoutMethods = functions.runWith({enforceAppCheck: tru
     if (!context.auth?.uid) {
       throw new functions.https.HttpsError("unauthenticated", "You must be logged in.");
     }
+    await assertAccountVerified(context);
 
     const recipientId = asNonEmptyString((data || {})["recipientId"]);
     if (!recipientId) {
@@ -28504,8 +28547,7 @@ export const setDefaultPaymentMethod = functions.runWith({enforceAppCheck: true}
     if (!context.auth?.uid) {
       throw new functions.https.HttpsError("unauthenticated", "You must be logged in.");
     }
-
-    const userId = context.auth.uid;
+    const userId = await assertAccountVerified(context);
     const paymentMethodId = asNonEmptyString((data || {})["paymentMethodId"]);
     if (!paymentMethodId) {
       throw new functions.https.HttpsError("invalid-argument", "paymentMethodId is required.");
@@ -28542,8 +28584,7 @@ export const deletePaymentMethod = functions.runWith({enforceAppCheck: true})
     if (!context.auth?.uid) {
       throw new functions.https.HttpsError("unauthenticated", "You must be logged in.");
     }
-
-    const userId = context.auth.uid;
+    const userId = await assertAccountVerified(context);
     const paymentMethodId = asNonEmptyString((data || {})["paymentMethodId"]);
     if (!paymentMethodId) {
       throw new functions.https.HttpsError("invalid-argument", "paymentMethodId is required.");
@@ -28765,6 +28806,8 @@ const EMAIL_VERIFICATION_CODE_LENGTH = 6;
 const EMAIL_VERIFICATION_TTL_MS = 10 * 60 * 1000;
 const EMAIL_VERIFICATION_RESEND_COOLDOWN_MS = 2 * 60 * 1000;
 const EMAIL_VERIFICATION_MAX_ATTEMPTS = 5;
+const EMAIL_VERIFICATION_DAILY_SENDS_PER_USER = 10;
+const EMAIL_VERIFICATION_RATE_LIMIT_COLLECTION = "email_verification_rate_limits";
 
 const getEmailVerificationConfig = (): {
   provider: string;
@@ -28779,8 +28822,13 @@ const getEmailVerificationConfig = (): {
   const fromEmail = asNonEmptyString(process.env.EMAIL_FROM_ADDRESS, process.env.RESEND_FROM_EMAIL);
   const codeSecret =
     asNonEmptyString(process.env.EMAIL_VERIFICATION_CODE_SECRET) ||
-    asNonEmptyString(process.env.ADMIN_PAYOUT_REVERSAL_SECRET) ||
-    "volunteersapp-email-verification-default-secret";
+    asNonEmptyString(process.env.ADMIN_PAYOUT_REVERSAL_SECRET);
+  if (!codeSecret) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "EMAIL_VERIFICATION_CODE_SECRET is not configured."
+    );
+  }
   return {
     provider,
     resendApiKey: resendApiKey || undefined,
@@ -28864,6 +28912,31 @@ const sendEmailVerificationCodeMessage = async (params: {
   );
 };
 
+const utcDayKey = (ms: number = Date.now()): string =>
+  new Date(ms).toISOString().slice(0, 10);
+
+const reserveEmailVerificationSendQuota = async (uid: string): Promise<void> => {
+  const dayKey = utcDayKey();
+  const ref = db.collection(EMAIL_VERIFICATION_RATE_LIMIT_COLLECTION).doc(`user_${uid}_${dayKey}`);
+  await db.runTransaction(async (transaction) => {
+    const snap = await transaction.get(ref);
+    const data = (snap.data() || {}) as Record<string, unknown>;
+    const count = Math.max(0, Math.trunc(Number(data.count || 0)));
+    if (count >= EMAIL_VERIFICATION_DAILY_SENDS_PER_USER) {
+      throw new functions.https.HttpsError(
+        "resource-exhausted",
+        "Too many verification emails requested today. Try again tomorrow."
+      );
+    }
+    transaction.set(ref, {
+      uid,
+      dayKey,
+      count: count + 1,
+      updatedAt: admin.firestore.Timestamp.now(),
+    }, {merge: true});
+  });
+};
+
 const requestEmailVerificationCodeCore = async (uid: string): Promise<{
   success: boolean;
   alreadyVerified: boolean;
@@ -28912,6 +28985,8 @@ const requestEmailVerificationCodeCore = async (uid: string): Promise<{
       }
     }
   }
+
+  await reserveEmailVerificationSendQuota(uid);
 
   const code = generateSixDigitEmailVerificationCode();
   const codeHash = hashEmailVerificationCode({uid, email, code});
@@ -29895,19 +29970,6 @@ export const verifyEmailVerificationCode = functions.runWith({enforceAppCheck: t
       );
     }
 
-    const attempts = Math.max(0, Math.trunc(Number(codeData.attempts || 0)));
-    const maxAttempts = Math.max(1, Math.trunc(Number(codeData.maxAttempts || EMAIL_VERIFICATION_MAX_ATTEMPTS)));
-    if (attempts >= maxAttempts) {
-      await codeRef.set({
-        status: "LOCKED",
-        updatedAt: admin.firestore.Timestamp.now(),
-      }, {merge: true});
-      throw new functions.https.HttpsError(
-        "permission-denied",
-        "Too many invalid attempts. Request a new verification code."
-      );
-    }
-
     const storedHash = asNonEmptyString(codeData.codeHash);
     if (!storedHash) {
       throw new functions.https.HttpsError(
@@ -29922,38 +29984,94 @@ export const verifyEmailVerificationCode = functions.runWith({enforceAppCheck: t
       code: rawCode,
     });
 
-    if (incomingHash !== storedHash) {
-      const nextAttempts = attempts + 1;
-      const remainingAttempts = Math.max(0, maxAttempts - nextAttempts);
-      const shouldLock = nextAttempts >= maxAttempts;
-      await codeRef.set({
-        attempts: nextAttempts,
-        status: shouldLock ? "LOCKED" : status,
-        lastAttemptAt: admin.firestore.Timestamp.now(),
-        updatedAt: admin.firestore.Timestamp.now(),
-      }, {merge: true});
-
-      if (shouldLock) {
+    // Count attempts inside a transaction so parallel guesses cannot exceed the cap.
+    const reservation = await db.runTransaction(async (transaction) => {
+      const snap = await transaction.get(codeRef);
+      if (!snap.exists) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          "Verification code not found. Request a new code."
+        );
+      }
+      const live = (snap.data() || {}) as Record<string, unknown>;
+      const liveStatus = String(live.status || "SENT").trim().toUpperCase();
+      if (liveStatus === "VERIFIED") {
+        return {alreadyVerified: true as const};
+      }
+      if (liveStatus === "LOCKED") {
         throw new functions.https.HttpsError(
           "permission-denied",
           "Too many invalid attempts. Request a new verification code."
         );
       }
-      throw new functions.https.HttpsError(
-        "permission-denied",
-        `Invalid code. ${remainingAttempts} attempt(s) remaining.`
+      const liveExpires = toMillisTimestamp(live.expiresAt) || Number(live.expiresAtMs || 0);
+      if (!Number.isFinite(liveExpires) || liveExpires <= Date.now()) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          "Verification code expired. Request a new code."
+        );
+      }
+      const attempts = Math.max(0, Math.trunc(Number(live.attempts || 0)));
+      const maxAttempts = Math.max(
+        1,
+        Math.trunc(Number(live.maxAttempts || EMAIL_VERIFICATION_MAX_ATTEMPTS))
       );
+      if (attempts >= maxAttempts) {
+        transaction.set(codeRef, {
+          status: "LOCKED",
+          updatedAt: admin.firestore.Timestamp.now(),
+        }, {merge: true});
+        throw new functions.https.HttpsError(
+          "permission-denied",
+          "Too many invalid attempts. Request a new verification code."
+        );
+      }
+      const liveHash = asNonEmptyString(live.codeHash);
+      if (!liveHash || liveHash !== incomingHash) {
+        const nextAttempts = attempts + 1;
+        const shouldLock = nextAttempts >= maxAttempts;
+        transaction.set(codeRef, {
+          attempts: nextAttempts,
+          status: shouldLock ? "LOCKED" : liveStatus,
+          lastAttemptAt: admin.firestore.Timestamp.now(),
+          updatedAt: admin.firestore.Timestamp.now(),
+        }, {merge: true});
+        if (shouldLock) {
+          throw new functions.https.HttpsError(
+            "permission-denied",
+            "Too many invalid attempts. Request a new verification code."
+          );
+        }
+        const remainingAttempts = Math.max(0, maxAttempts - nextAttempts);
+        throw new functions.https.HttpsError(
+          "permission-denied",
+          `Invalid code. ${remainingAttempts} attempt(s) remaining.`
+        );
+      }
+      const now = admin.firestore.Timestamp.now();
+      transaction.set(codeRef, {
+        status: "VERIFIED",
+        verifiedAt: now,
+        verifiedAtMs: Date.now(),
+        attempts: attempts + 1,
+        updatedAt: now,
+      }, {merge: true});
+      return {alreadyVerified: false as const, attempts: attempts + 1};
+    });
+
+    if (reservation.alreadyVerified) {
+      await admin.auth().updateUser(uid, {emailVerified: true});
+      const now = admin.firestore.Timestamp.now();
+      await db.collection("users").doc(uid).set({
+        emailVerified: true,
+        emailVerifiedAt: now,
+        updatedAt: now,
+      }, {merge: true});
+      return {success: true, alreadyVerified: true};
     }
 
     const now = admin.firestore.Timestamp.now();
     await admin.auth().updateUser(uid, {emailVerified: true});
-    await codeRef.set({
-      status: "VERIFIED",
-      verifiedAt: now,
-      verifiedAtMs: nowMs,
-      attempts: attempts + 1,
-      updatedAt: now,
-    }, {merge: true});
     await db.collection("users").doc(uid).set({
       emailVerified: true,
       emailVerifiedAt: now,
@@ -29972,13 +30090,39 @@ export const requestMobileMoneyPhoneOtp = functions.runWith({enforceAppCheck: tr
       throw new functions.https.HttpsError("unauthenticated", "You must be logged in.");
     }
     const uid = context.auth.uid;
-    const payload = (data || {}) as {phoneNumber?: unknown; dialCode?: unknown};
+    const payload = (data || {}) as {phoneNumber?: unknown; dialCode?: unknown; purpose?: unknown};
     const phoneE164 = normalizeMobileMoneyPhoneE164(payload.phoneNumber, payload.dialCode);
     const phoneDigits = normalizeDigits(phoneE164);
     if (phoneDigits.length < 8 || phoneDigits.length > 15) {
       throw new functions.https.HttpsError(
         "invalid-argument",
         "Provide a valid phone number in international format."
+      );
+    }
+
+    const purpose = String(payload.purpose || "")
+      .trim()
+      .toUpperCase()
+      .replace(/[\s-]+/g, "_");
+    const userSnapForPhone = await db.collection("users").doc(uid).get();
+    const userDataForPhone = (userSnapForPhone.data() || {}) as Record<string, unknown>;
+    const profilePhoneDigits = normalizeDigits(
+      userDataForPhone.phoneNumber || userDataForPhone.phone || userDataForPhone.mobile || ""
+    );
+    if (purpose === "ACCOUNT_PHONE" || purpose === "ACCOUNT_VERIFICATION") {
+      // Signup / login phone unlock must prove the profile number, not an arbitrary SMS target.
+      if (!profilePhoneDigits || profilePhoneDigits !== phoneDigits) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          "Account phone verification must use the phone number saved on your profile."
+        );
+      }
+    } else {
+      // Payment-method / funding OTP: require an already-verified account so
+      // throwaway signups cannot SMS-pump arbitrary numbers.
+      await assertAccountVerified(
+        context,
+        "Verify your email or account phone before verifying a payment-method phone number."
       );
     }
 
@@ -30169,24 +30313,162 @@ export const verifyMobileMoneyPhoneOtp = functions.runWith({enforceAppCheck: tru
       lastProviderStatus: verificationResult.status,
       updatedAt: now,
     }, {merge: true});
-    await db.collection("users").doc(uid).set({
+
+    // Only unlock account-level phoneVerified when the OTP phone matches the
+    // saved profile phone. Funding/recipient MM numbers may verify ownership
+    // without unlocking login.
+    const userSnap = await db.collection("users").doc(uid).get();
+    const userData = (userSnap.data() || {}) as Record<string, unknown>;
+    const profilePhoneDigits = normalizeDigits(
+      userData.phoneNumber || userData.phone || userData.mobile || ""
+    );
+    const matchesProfilePhone =
+      profilePhoneDigits.length >= 8 && profilePhoneDigits === phoneDigits;
+    const userUpdate: Record<string, unknown> = {
       mobileMoneyPhoneOtpVerifiedAt: now,
-      phoneVerified: true,
-      phoneVerifiedAt: now,
       updatedAt: now,
-    }, {merge: true});
-    await setUserPrivateProfileFields(uid, {
+    };
+    if (matchesProfilePhone) {
+      userUpdate.phoneVerified = true;
+      userUpdate.phoneVerifiedAt = now;
+      userUpdate.phoneVerificationMethod = "TWILIO_VERIFY_SMS";
+    }
+    await db.collection("users").doc(uid).set(userUpdate, {merge: true});
+    const privateUpdate: Record<string, unknown> = {
       mobileMoneyPhoneOtpVerifiedPhone: phoneE164,
       mobileMoneyPhoneOtpVerifiedPhoneDigits: phoneDigits,
-      phoneVerifiedNumber: phoneE164,
-      phoneVerifiedDigits: phoneDigits,
-      phoneVerificationMethod: "TWILIO_VERIFY_SMS",
-    });
+    };
+    if (matchesProfilePhone) {
+      privateUpdate.phoneVerifiedNumber = phoneE164;
+      privateUpdate.phoneVerifiedDigits = phoneDigits;
+      privateUpdate.phoneVerificationMethod = "TWILIO_VERIFY_SMS";
+    }
+    await setUserPrivateProfileFields(uid, privateUpdate);
 
     return {
       success: true,
       alreadyVerified: false,
+      accountPhoneVerified: matchesProfilePhone,
       maskedPhone: maskPhoneNumberForOtp(phoneE164),
+    };
+  });
+
+/**
+ * Updates the signed-in user's profile phone and clears account phone
+ * verification so the new number must be confirmed again.
+ */
+export const updateAccountPhoneNumber = functions.runWith({enforceAppCheck: true})
+  .https.onCall(async (data, context) => {
+    if (!context.auth?.uid) {
+      throw new functions.https.HttpsError("unauthenticated", "You must be logged in.");
+    }
+    const uid = context.auth.uid;
+    const payload = (data || {}) as {phoneNumber?: unknown; dialCode?: unknown};
+    const phoneE164 = normalizeMobileMoneyPhoneE164(payload.phoneNumber, payload.dialCode);
+    const phoneDigits = normalizeDigits(phoneE164);
+    if (phoneDigits.length < 8 || phoneDigits.length > 15) {
+      throw new functions.https.HttpsError(
+        "invalid-argument",
+        "Provide a valid phone number in international format."
+      );
+    }
+    const now = admin.firestore.Timestamp.now();
+    await db.collection("users").doc(uid).set({
+      phone: phoneE164,
+      phoneNumber: phoneE164,
+      phoneVerified: false,
+      phoneVerifiedAt: admin.firestore.FieldValue.delete(),
+      phoneVerificationMethod: null,
+      mobileMoneyPhoneOtpVerifiedAt: admin.firestore.FieldValue.delete(),
+      updatedAt: now,
+    }, {merge: true});
+    await setUserPrivateProfileFields(uid, {
+      phoneVerifiedNumber: admin.firestore.FieldValue.delete(),
+      phoneVerifiedDigits: admin.firestore.FieldValue.delete(),
+      phoneVerificationMethod: admin.firestore.FieldValue.delete(),
+      mobileMoneyPhoneOtpVerifiedPhone: admin.firestore.FieldValue.delete(),
+      mobileMoneyPhoneOtpVerifiedPhoneDigits: admin.firestore.FieldValue.delete(),
+    });
+    return {
+      success: true,
+      phoneNumber: phoneE164,
+      maskedPhone: maskPhoneNumberForOtp(phoneE164),
+      phoneVerified: false,
+    };
+  });
+
+/**
+ * Atomically enrolls the signed-in member as an organizer: sets users.role and
+ * creates organizers/{uid}. Client Firestore role elevation is blocked by rules.
+ */
+export const enrollAsOrganizer = functions.runWith({enforceAppCheck: true})
+  .https.onCall(async (data, context) => {
+    const uid = await assertAccountVerified(
+      context,
+      "Verify your email or phone before becoming an organizer."
+    );
+    const payload = (data || {}) as {
+      organizationName?: unknown;
+      name?: unknown;
+      email?: unknown;
+      bio?: unknown;
+      description?: unknown;
+    };
+    const organizationName = asNonEmptyString(payload.organizationName, payload.name)?.trim();
+    if (!organizationName || organizationName.length < 2 || organizationName.length > 120) {
+      throw new functions.https.HttpsError(
+        "invalid-argument",
+        "Enter your organization name (2–120 characters)."
+      );
+    }
+    const email = asNonEmptyString(payload.email) ||
+      asNonEmptyString(context.auth?.token?.email) ||
+      "";
+    const bio = (asNonEmptyString(payload.bio, payload.description) || "").trim().slice(0, 2000);
+    const userRef = db.collection("users").doc(uid);
+    const organizerRef = db.collection("organizers").doc(uid);
+    const [userSnap, organizerSnap] = await Promise.all([userRef.get(), organizerRef.get()]);
+    if (!userSnap.exists) {
+      throw new functions.https.HttpsError("not-found", "User profile not found.");
+    }
+    const userData = (userSnap.data() || {}) as Record<string, unknown>;
+    const currentRole = asNonEmptyString(
+      userData.role,
+      userData.userRole,
+      userData.userType
+    )?.toLowerCase() || "";
+    if (currentRole === "owner" || currentRole === "admin" || currentRole === "support") {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "Staff accounts cannot enroll as organizers from the app."
+      );
+    }
+    const now = admin.firestore.Timestamp.now();
+    const displayName = asNonEmptyString(userData.name, context.auth?.token?.name) || organizationName;
+    const alreadyOrganizer = currentRole === "organizer" && organizerSnap.exists;
+    const batch = db.batch();
+    batch.set(userRef, {
+      role: "organizer",
+      userRole: "organizer",
+      userType: "organizer",
+      organizationName,
+      updatedAt: now,
+    }, {merge: true});
+    batch.set(organizerRef, {
+      uid,
+      name: displayName,
+      organizationName,
+      email: email || null,
+      bio,
+      createdAt: organizerSnap.exists ? (organizerSnap.get("createdAt") || now) : now,
+      updatedAt: now,
+    }, {merge: true});
+    await batch.commit();
+    return {
+      success: true,
+      alreadyEnrolled: alreadyOrganizer,
+      role: "organizer",
+      organizationName,
     };
   });
 
@@ -31751,6 +32033,7 @@ export const getWalletTransferQuote = functions.runWith({enforceAppCheck: true})
     if (!context.auth?.uid) {
       throw new functions.https.HttpsError("unauthenticated", "You must be logged in.");
     }
+    await assertAccountVerified(context);
     const payload = (data || {}) as WalletTransferQuoteRequestPayload;
     const amount = roundMoney(Number(payload.amount || 0));
     if (!Number.isFinite(amount) || amount <= 0) {

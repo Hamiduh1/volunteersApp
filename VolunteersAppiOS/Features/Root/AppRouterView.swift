@@ -29,7 +29,7 @@ struct AppRouterView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 Button("Retry") {
-                    session.start()
+                    session.retryFailedBootstrap()
                 }
                 .buttonStyle(.borderedProminent)
             }
