@@ -114,17 +114,18 @@ final class OrganizerEventComposerViewModel: ObservableObject {
     private func commercePayoutSetupMessage(uid: String, action: String) async -> String? {
         do {
             let setupStatus = try await paymentsRepository.fetchCommerceSettlementSetupStatus(uid: uid)
-            if setupStatus.hasAnyLiveSettlementLane {
+            // Paid-event earnings require Stripe Connect, same as Marketplace.
+            if setupStatus.hasStripeCommerceSettlementLane {
                 return nil
             }
 
             if setupStatus.stripeSupportedForProfile {
-                return "Set up a live settlement lane in Wallet > Payment Methods before you \(action). You can finish Business payouts where Stripe is supported, or save a verified bank or mobile money receive route for provider settlement."
+                return "Finish Stripe seller setup in Wallet > Payment Methods (Seller earnings) before you \(action). Mobile money receive routes do not pay event ticket earnings."
             }
 
-            return "Save a verified bank or mobile money receive route in Wallet > Payment Methods before you \(action). This organizer corridor uses provider settlement instead of card payouts."
+            return "Paid-event payouts need Stripe in a supported country. Open Wallet > Payment Methods and finish Seller earnings before you \(action)."
         } catch {
-            return "We couldn't confirm your live settlement lane right now. Open Wallet > Payment Methods, save a verified receive route, and try again before you \(action)."
+            return "We couldn't verify Stripe seller setup right now. Open Wallet > Payment Methods and finish Seller earnings before you \(action)."
         }
     }
 }

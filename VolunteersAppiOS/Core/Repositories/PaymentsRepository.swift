@@ -17,7 +17,7 @@ struct CardFundingSetupIntent {
     let clientSecret: String
 }
 
-/// In-app commerce services that can receive business earnings through Stripe Connect.
+/// In-app commerce services that can receive seller earnings through Stripe Connect.
 /// Raw values match the backend's STRIPE_CONNECT_COMMERCE_SERVICES.
 enum StripeConnectCommerceService: String, CaseIterable, Identifiable {
     case marketplace = "MARKETPLACE"
@@ -41,6 +41,23 @@ enum StripeConnectCommerceService: String, CaseIterable, Identifiable {
         case .otherInAppCommerce: return "Other in-app commerce"
         }
     }
+
+    /// Products whose payouts go through Stripe Connect (card/bank inside Express).
+    /// Mobile money receive routes never settle these.
+    var requiresStripeConnectDestination: Bool {
+        switch self {
+        case .marketplace, .garageSale, .paidEvents, .organizerEarnings:
+            return true
+        case .datingServices, .sponsoredAds, .otherInAppCommerce:
+            return false
+        }
+    }
+
+    /// Shown in the seller-setup picker. Ads/dating fees are paid to the platform
+    /// and do not need a separate Connect destination.
+    static var sellerSetupOptions: [StripeConnectCommerceService] {
+        allCases.filter(\.requiresStripeConnectDestination)
+    }
 }
 
 struct AfriexPayoutMethodSyncResult {
@@ -55,9 +72,18 @@ struct CommerceSettlementSetupStatus {
     let stripePayoutReady: Bool
     let regionalDestinationReady: Bool
     let stripeSupportedForProfile: Bool
+    /// Products already enabled on the user's Stripe Express account.
+    let enabledCommerceServices: [String]
 
+    /// True when the seller can receive Marketplace / Garage / paid-event money.
+    /// Regional Afriex receive routes do **not** count — those are for Send Money only.
+    var hasStripeCommerceSettlementLane: Bool {
+        stripePayoutReady
+    }
+
+    @available(*, deprecated, message: "Use hasStripeCommerceSettlementLane for Marketplace/Garage/Events.")
     var hasAnyLiveSettlementLane: Bool {
-        stripePayoutReady || regionalDestinationReady
+        hasStripeCommerceSettlementLane
     }
 }
 
@@ -139,13 +165,20 @@ final class PaymentsRepository {
         )
         let data = (map["data"] as? [String: Any]) ?? map
 
+        let rawServices = (data["commerceServices"] as? [Any]) ?? []
+        let commerceServices = rawServices.compactMap { value -> String? in
+            let cleaned = String(describing: value).trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            return cleaned.isEmpty ? nil : cleaned
+        }
+
         return PayoutSetupStatusRecord(
             hasAccount: data.bool(keys: ["hasAccount", "hasStripeAccount", "accountExists"], fallback: false),
             detailsSubmitted: data.bool(keys: ["detailsSubmitted", "isDetailsSubmitted"], fallback: false),
             payoutsEnabled: data.bool(keys: ["payoutsEnabled", "isPayoutsEnabled"], fallback: false),
             chargesEnabled: data.bool(keys: ["chargesEnabled", "isChargesEnabled"], fallback: false),
             currentlyDue: (data["currentlyDue"] as? [String]) ?? [],
-            eventuallyDue: (data["eventuallyDue"] as? [String]) ?? []
+            eventuallyDue: (data["eventuallyDue"] as? [String]) ?? [],
+            commerceServices: commerceServices
         )
     }
 
@@ -163,6 +196,8 @@ final class PaymentsRepository {
             && (payoutStatus?.chargesEnabled == true)
             && (payoutStatus?.payoutsEnabled == true)
 
+        // Kept for diagnostics only. Afriex MM/bank receive routes fund Send Money;
+        // they never settle Marketplace, Garage Sales, or paid-event earnings.
         let regionalDestinationReady = methods.contains(where: isVerifiedProviderMobileMoneyMethod)
             || methods.contains(where: providerDestinationLooksReady)
 
@@ -180,7 +215,8 @@ final class PaymentsRepository {
         return CommerceSettlementSetupStatus(
             stripePayoutReady: stripePayoutReady,
             regionalDestinationReady: regionalDestinationReady,
-            stripeSupportedForProfile: stripeSupportedForProfile
+            stripeSupportedForProfile: stripeSupportedForProfile,
+            enabledCommerceServices: payoutStatus?.commerceServices ?? []
         )
     }
 

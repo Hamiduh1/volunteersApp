@@ -240,14 +240,14 @@ struct PaymentMethodsView: View {
                 Text("Choose what you want to do")
                     .font(.title3.weight(.bold))
                     .foregroundStyle(.white)
-                Text("Each job has its own section: paying for transfers, receiving from app members, and business earnings.")
+                Text("Three separate jobs: fund Send Money, receive transfers from members, and get paid for sales (Stripe seller earnings).")
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.88))
 
                 HStack(spacing: 8) {
                     dashboardMetric(value: "\(fundingMethodCount)", label: "Funding")
                     dashboardMetric(value: "\(receiveRouteCount)", label: "Receiving")
-                    dashboardMetric(value: businessPayoutsShortStatus, label: "Business")
+                    dashboardMetric(value: businessPayoutsShortStatus, label: "Seller")
                 }
 
                 HStack(spacing: 10) {
@@ -257,7 +257,7 @@ struct PaymentMethodsView: View {
                     quickAddPill(title: "Receive", icon: "arrow.down.circle.fill") {
                         expand(.receive)
                     }
-                    quickAddPill(title: "Business", icon: "briefcase.fill") {
+                    quickAddPill(title: "Seller", icon: "briefcase.fill") {
                         expand(.businessPayouts)
                     }
                 }
@@ -265,7 +265,7 @@ struct PaymentMethodsView: View {
             .padding(18)
 
             if let payout = viewModel.payoutStatus, payout.payoutsEnabled {
-                Label("Seller payouts active", systemImage: "checkmark.seal.fill")
+                Label("Seller earnings active", systemImage: "checkmark.seal.fill")
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
@@ -316,12 +316,16 @@ struct PaymentMethodsView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(viewModel.isWorking || payoutOnboarding.isPresenting)
                     .confirmationDialog(
-                        "Which earnings is this for?",
+                        "Enable seller earnings for…",
                         isPresented: $showCommerceServicePicker,
                         titleVisibility: .visible
                     ) {
-                        ForEach(StripeConnectCommerceService.allCases) { service in
-                            Button(service.label) {
+                        ForEach(StripeConnectCommerceService.sellerSetupOptions) { service in
+                            Button(
+                                viewModel.isCommerceServiceEnabled(service)
+                                    ? "\(service.label) (enabled)"
+                                    : service.label
+                            ) {
                                 Task {
                                     await viewModel.startPayoutSetup(commerceService: service)
                                     openPayoutOnboardingLinkIfAvailable()
@@ -330,7 +334,7 @@ struct PaymentMethodsView: View {
                         }
                         Button("Cancel", role: .cancel) {}
                     } message: {
-                        Text("Seller payouts are enabled per in-app service. Run setup again to add another service.")
+                        Text("One Stripe seller account covers Marketplace, Garage Sales, paid events, and organizer earnings. Enabling a product adds it to that same account—you do not create a separate account per product. Mobile money is only for Send Money.")
                     }
                 }
 
@@ -499,16 +503,21 @@ struct PaymentMethodsView: View {
         activitySection(
             .businessPayouts,
             number: 3,
-            title: "Stripe business payouts",
-            summary: viewModel.shouldShowPayoutSetupCard ? viewModel.payoutOverviewState.label : "Not available for this account",
-            subtitle: "Only for receiving your own earnings from Marketplace, Garage Sales, paid events, and other in-app sales. It is never used for Send Money, and buying something or paying for an ad does not need it.",
+            title: "Seller earnings (Stripe)",
+            summary: viewModel.shouldShowPayoutSetupCard ? viewModel.payoutOverviewState.label : "Not available in this country",
+            subtitle: "Stripe Express pays Marketplace, Garage Sales, paid events, and organizer earnings to your bank. One seller account for every product. Send Money uses Funding + Receive (card, US ACH, or mobile money)—never this section. Paying for an ad does not need seller setup.",
             icon: "briefcase.fill",
             tint: .purple
         ) {
             if viewModel.shouldShowPayoutSetupCard {
+                if !viewModel.enabledCommerceServiceLabels.isEmpty {
+                    Text("Enabled products: \(viewModel.enabledCommerceServiceLabels.joined(separator: ", "))")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
                 payoutSetupContent
             } else {
-                emptySectionText("Business payout setup is not available for this account right now. Send Money does not use Stripe Connect.")
+                emptySectionText("Seller earnings through Stripe are not available for your profile country yet. Mobile money and bank routes under Receive are only for Send Money transfers.")
             }
         }
     }

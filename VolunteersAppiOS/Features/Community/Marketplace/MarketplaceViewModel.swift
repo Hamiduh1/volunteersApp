@@ -567,15 +567,17 @@ final class MarketplaceViewModel: ObservableObject {
     private func commercePayoutSetupMessage(uid: String, action: String) async -> String? {
         do {
             let setupStatus = try await paymentsRepository.fetchCommerceSettlementSetupStatus(uid: uid)
-            if setupStatus.hasAnyLiveSettlementLane {
+            // Marketplace payouts require Stripe Connect. Afriex mobile money / bank
+            // receive routes are for Send Money only and must not unlock selling.
+            if setupStatus.hasStripeCommerceSettlementLane {
                 return nil
             }
             if setupStatus.stripeSupportedForProfile {
-                return "Finish a payout destination in Wallet > Payment Methods before \(action). In supported markets, card or bank earnings setup can stay active, and regional payout destinations can also be used where available."
+                return "Finish Stripe seller setup in Wallet > Payment Methods (Seller earnings) before \(action). Mobile money receive routes do not pay Marketplace earnings."
             }
-            return "Save a verified bank or mobile money payout destination in Wallet > Payment Methods before \(action). Your current market is using a regional settlement lane instead of card-based payouts."
+            return "Marketplace seller payouts need Stripe in a supported country. Open Wallet > Payment Methods to confirm Seller earnings setup before \(action)."
         } catch {
-            return "We couldn't verify your payout destination right now. Open Wallet > Payment Methods and confirm that you have a live bank, mobile money, or supported earnings destination before \(action)."
+            return "We couldn't verify Stripe seller setup right now. Open Wallet > Payment Methods and finish Seller earnings before \(action)."
         }
     }
 

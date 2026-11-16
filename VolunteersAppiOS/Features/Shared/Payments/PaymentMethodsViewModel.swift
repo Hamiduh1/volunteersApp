@@ -107,8 +107,24 @@ final class PaymentMethodsViewModel: ObservableObject {
         methods.filter { normalizedType($0) == "MOBILE_MONEY" }
     }
 
+    /// Seller earnings (Stripe Express) stay visible whenever the profile country
+    /// supports Connect. Afriex mobile-money / bank receive routes are a separate
+    /// remittance lane and must not hide this section.
     var shouldShowPayoutSetupCard: Bool {
-        stripePayoutSetupAllowedForCurrentUser && !shouldPreferRegionalPayoutSetupOnly
+        stripePayoutSetupAllowedForCurrentUser
+    }
+
+    var enabledCommerceServiceLabels: [String] {
+        let enabled = Set((payoutStatus?.commerceServices ?? []).map { $0.uppercased() })
+        return StripeConnectCommerceService.sellerSetupOptions
+            .filter { enabled.contains($0.rawValue) }
+            .map(\.label)
+    }
+
+    func isCommerceServiceEnabled(_ service: StripeConnectCommerceService) -> Bool {
+        (payoutStatus?.commerceServices ?? [])
+            .map { $0.uppercased() }
+            .contains(service.rawValue)
     }
 
     var receiveMoneySummary: String {
@@ -161,7 +177,7 @@ final class PaymentMethodsViewModel: ObservableObject {
             return StripePayoutDisplayState(
                 kind: .statusUnavailable,
                 label: "Status Unavailable",
-                message: "Seller payout status is unavailable right now. Refresh to load the latest details.",
+                message: "Seller earnings status is unavailable right now. Refresh to load the latest details.",
                 actionTitle: nil
             )
         }
@@ -170,13 +186,13 @@ final class PaymentMethodsViewModel: ObservableObject {
             let message: String
             if !payoutStatus.currentlyDue.isEmpty {
                 let requirementList = formattedRequirementList(from: payoutStatus.currentlyDue)
-                message = "Continue seller setup. Stripe still needs: \(requirementList)."
+                message = "Continue Stripe seller setup. Still needed: \(requirementList)."
             } else if payoutStatus.detailsSubmitted {
                 message = "Seller setup is pending while Stripe reviews your account or waits for final requirements to clear."
             } else if payoutStatus.hasAccount {
-                message = "Your seller account exists. Continue seller setup to finish your details and payout bank."
+                message = "Your Stripe seller account exists. Continue setup to finish your details and payout bank."
             } else {
-                message = "Only needed if you earn money in the app, such as Marketplace, Garage Sales or paid events. Stripe collects your details and payout bank."
+                message = "Needed to receive Marketplace, Garage Sales, and paid-event earnings. One Stripe seller account covers every product—you enable each product on that same account. Mobile money receive routes are only for Send Money."
             }
 
             return StripePayoutDisplayState(
@@ -187,12 +203,16 @@ final class PaymentMethodsViewModel: ObservableObject {
             )
         }
 
+        let enabledLabels = enabledCommerceServiceLabels
+        let enabledSummary = enabledLabels.isEmpty ?
+            "No products enabled yet." :
+            "Enabled: \(enabledLabels.joined(separator: ", "))."
         // Express accounts keep the payout bank inside Stripe, so payoutsEnabled is the readiness signal.
         return StripePayoutDisplayState(
             kind: .readyToWithdraw,
             label: "Seller Payout Ready",
-            message: "Stripe pays your in-app commerce earnings to the bank you added during seller setup. Add another earnings service whenever you start selling somewhere new.",
-            actionTitle: "Add Earnings Service"
+            message: "Stripe pays seller earnings to the bank from setup. \(enabledSummary) Add another product anytime—you reuse the same Stripe account.",
+            actionTitle: "Enable Another Product"
         )
     }
 
@@ -299,18 +319,24 @@ final class PaymentMethodsViewModel: ObservableObject {
         isWorking = true
         errorMessage = nil
         statusMessage = nil
+        onboardingUrl = ""
         defer { isWorking = false }
         do {
             try await repository.createConnectAccount(commerceService: commerceService)
-            if payoutStatus?.payoutsEnabled == true {
-                payoutStatus = try? await repository.fetchPayoutStatus()
-                statusMessage = "\(commerceService.label) earnings now pay out to your Stripe seller account."
+            // Always re-fetch. A stale cached status (or a replaced Express account)
+            // must not skip the onboarding link after createConnectAccount.
+            let freshStatus = try? await repository.fetchPayoutStatus()
+            payoutStatus = freshStatus
+            if freshStatus?.payoutsEnabled == true {
+                statusMessage = "\(commerceService.label) is enabled on your Stripe seller account. Earnings pay out to the bank from seller setup."
                 return
             }
             onboardingUrl = try await repository.createOnboardingLink(commerceService: commerceService)
             payoutStatus = try? await repository.fetchPayoutStatus()
             if onboardingUrl.isEmpty {
                 errorMessage = "Seller setup did not return a Stripe link. Try again in a moment."
+            } else {
+                statusMessage = "Continue in Stripe to finish seller details for \(commerceService.label)."
             }
         } catch {
             errorMessage = AppErrorMapper.message(from: error)

@@ -27,7 +27,7 @@ struct OrganizerEventComposerView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Label("Launch a live-ready event", systemImage: "calendar.badge.plus")
                             .font(.headline.weight(.semibold))
-                        Text("Paid events use the best live settlement lane for the organizer corridor. Event proceeds do not sit in an in-app organizer wallet.")
+                        Text("Paid events pay out through Stripe seller earnings. Ticket proceeds do not sit in an in-app organizer wallet.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
 
@@ -77,7 +77,7 @@ struct OrganizerEventComposerView: View {
                     } label: {
                         Label("Open payment methods", systemImage: "creditcard.and.123")
                     }
-                    Text("Use a live receive route that matches the organizer market. Business payouts stay available where Stripe is supported, and supported African corridors can use bank or mobile money routes for provider settlement.")
+                    Text("Finish Stripe seller setup in Payment Methods (Seller earnings) before selling paid tickets. Mobile money receive routes are for Send Money only and do not pay event earnings.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

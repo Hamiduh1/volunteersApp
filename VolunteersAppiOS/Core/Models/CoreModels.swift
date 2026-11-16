@@ -1445,6 +1445,26 @@ struct PayoutSetupStatusRecord {
     let chargesEnabled: Bool
     let currentlyDue: [String]
     let eventuallyDue: [String]
+    /// Commerce products already tagged on this one Stripe Express account.
+    let commerceServices: [String]
+
+    init(
+        hasAccount: Bool,
+        detailsSubmitted: Bool,
+        payoutsEnabled: Bool,
+        chargesEnabled: Bool,
+        currentlyDue: [String],
+        eventuallyDue: [String],
+        commerceServices: [String] = []
+    ) {
+        self.hasAccount = hasAccount
+        self.detailsSubmitted = detailsSubmitted
+        self.payoutsEnabled = payoutsEnabled
+        self.chargesEnabled = chargesEnabled
+        self.currentlyDue = currentlyDue
+        self.eventuallyDue = eventuallyDue
+        self.commerceServices = commerceServices
+    }
 }
 
 struct CallLogRecord: Codable, Identifiable {
