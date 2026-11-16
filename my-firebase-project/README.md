@@ -1,19 +1,12 @@
-# Firebase backend
+# Firebase backend (mirror)
 
-The Firebase backend for both apps lives in the Android repo:
+**Source of truth and deploy target:** Android repo
 [github.com/Hamiduh1/volunteersApp](https://github.com/Hamiduh1/volunteersApp), branch
-`otp-mobilemoney-clean`. That includes the Cloud Functions
-(`my-firebase-project/my-firebase-functions`), the Firestore, Storage and Realtime Database
-rules and indexes (`my-firebase-project/`) and the website (`public/`).
+`otp-mobilemoney-clean` (`my-firebase-project/`).
 
-Nothing backend is deployed from this repo; its `firebase.json` only configures the local emulators.
+This folder is a **read-only mirror** of that backend (Cloud Functions `src/`,
+Firestore / Storage / Database rules, indexes) so iOS work can cross-check
+callables and rules without a separate checkout. Do **not** deploy from this
+Mac or this repo — the Android machine holds the live `.env`.
 
-Read the backend from here without a separate checkout:
-
-```bash
-git fetch android
-git show android/otp-mobilemoney-clean:my-firebase-project/my-firebase-functions/src/index.ts
-```
-
-Deploy from the Android repo root, by name for functions, on a machine that has its `.env` files
-in `my-firebase-project/my-firebase-functions/`.
+Synced from Android when backend Send Money / gallery / assistant changes land.
