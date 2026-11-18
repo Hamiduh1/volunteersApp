@@ -186,44 +186,8 @@ final class AuthService {
 
         let verificationDispatch = await dispatchVerificationEmailAfterSignUp()
 
-        if normalizedRole == AppUserRole.organizer.rawValue {
-            do {
-                try await Firestore.firestore()
-                    .collection(FirestoreCollection.organizers.rawValue)
-                    .document(user.uid)
-                    .setData(
-                        [
-                            "uid": user.uid,
-                            "name": cleanName.isEmpty ? emailPrefix : cleanName,
-                            "organizationName": cleanCompany.isEmpty ? "Organizer" : cleanCompany,
-                            "createdAt": FieldValue.serverTimestamp(),
-                            "lastUpdatedAt": FieldValue.serverTimestamp(),
-                        ],
-                        merge: true
-                    )
-            } catch {
-                // Login ensureOrganizerProfile still heals; don't fail signup after Auth+users exist.
-                print("AuthService: organizer profile write failed: \(error.localizedDescription)")
-            }
-        } else if normalizedRole == AppUserRole.employer.rawValue {
-            do {
-                try await Firestore.firestore()
-                    .collection(FirestoreCollection.employers.rawValue)
-                    .document(user.uid)
-                    .setData(
-                        [
-                            "uid": user.uid,
-                            "name": cleanName.isEmpty ? emailPrefix : cleanName,
-                            "organizationName": cleanCompany.isEmpty ? "Employer" : cleanCompany,
-                            "contactEmail": cleanEmail,
-                            "createdAt": FieldValue.serverTimestamp(),
-                        ],
-                        merge: true
-                    )
-            } catch {
-                print("AuthService: employer profile write failed: \(error.localizedDescription)")
-            }
-        }
+        // Organizer/employer companion docs are created only after verification via
+        // enrollAsOrganizer / enrollAsEmployer (Firestore client create is denied).
 
         return AuthSignUpResult(
             user: user,
@@ -301,5 +265,72 @@ final class AuthService {
             ],
             requiresAppCheck: true
         )
+    }
+
+    /// Creates `employers/{uid}` + locks users.role after account verification.
+    func enrollAsEmployer(organizationName: String?, email: String? = nil) async throws {
+        let cleanOrg = organizationName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var payload: [String: Any] = [:]
+        if !cleanOrg.isEmpty {
+            payload["organizationName"] = cleanOrg
+        }
+        if let email, !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["email"] = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        try await AppCheckPreflight.ensureTokenReady(forcingRefresh: false)
+        _ = try await FunctionsService.shared.call(
+            function: .enrollAsEmployer,
+            data: payload,
+            requiresAppCheck: true
+        )
+    }
+
+    /// Creates `organizers/{uid}` + locks users.role after account verification.
+    func enrollAsOrganizer(organizationName: String?, email: String? = nil) async throws {
+        let cleanOrg = organizationName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var payload: [String: Any] = [:]
+        if !cleanOrg.isEmpty {
+            payload["organizationName"] = cleanOrg
+        }
+        if let email, !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["email"] = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        try await AppCheckPreflight.ensureTokenReady(forcingRefresh: false)
+        _ = try await FunctionsService.shared.call(
+            function: .enrollAsOrganizer,
+            data: payload,
+            requiresAppCheck: true
+        )
+    }
+
+    /// After verify / login: enroll employer or organizer when users.role requests it.
+    func enrollRoleCompanionIfNeeded(userDoc: DocumentSnapshot) async {
+        let data = userDoc.data() ?? [:]
+        let role = AppUserRole(
+            rawRole: (data["role"] as? String)
+                ?? (data["userRole"] as? String)
+                ?? (data["userType"] as? String)
+        )
+        let organizationName = [
+            data["organizationName"] as? String,
+            data["companyName"] as? String,
+            data["name"] as? String
+        ]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+            ?? (role == .employer ? "Employer" : "Organizer")
+        let email = (data["email"] as? String) ?? currentUser?.email
+        do {
+            switch role {
+            case .employer:
+                try await enrollAsEmployer(organizationName: organizationName, email: email)
+            case .organizer:
+                try await enrollAsOrganizer(organizationName: organizationName, email: email)
+            default:
+                break
+            }
+        } catch {
+            print("AuthService: role companion enroll failed: \(error.localizedDescription)")
+        }
     }
 }

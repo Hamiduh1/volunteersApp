@@ -86,6 +86,8 @@ enum CallableFunction: String, CaseIterable {
     case requestPasswordResetLink
     case requestEmailVerificationCode
     case verifyEmailVerificationCode
+    case enrollAsEmployer
+    case enrollAsOrganizer
     case askAppAssistant
     case submitAIAssistantEscalation
     case bootstrapOwnerSelf

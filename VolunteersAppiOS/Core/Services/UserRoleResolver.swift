@@ -64,25 +64,11 @@ enum UserRoleResolver {
     }
 
     private static func employerSignalExists(uid: String, db: Firestore) async -> Bool {
-        if await documentExists(
+        // Only the server-enrolled employers/{uid} doc elevates role. Owned jobs
+        // alone must not turn a volunteer into an employer.
+        await documentExists(
             db.collection(FirestoreCollection.employers.rawValue).document(uid)
-        ) {
-            return true
-        }
-
-        let queries: [Query] = [
-            db.collection(FirestoreCollection.jobs.rawValue)
-                .whereField("employerId", isEqualTo: uid)
-                .limit(to: 1),
-            db.collection(FirestoreCollection.jobs.rawValue)
-                .whereField("employerUid", isEqualTo: uid)
-                .limit(to: 1)
-        ]
-
-        for query in queries where await queryHasResults(query) {
-            return true
-        }
-        return false
+        )
     }
 
     private static func documentExists(_ ref: DocumentReference) async -> Bool {

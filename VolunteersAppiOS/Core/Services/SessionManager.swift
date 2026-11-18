@@ -276,6 +276,8 @@ final class SessionManager: ObservableObject {
         } catch {
             if isPermissionDeniedError(error) {
                 let refreshedUser = await refreshedAuthUserIfPossible(user) ?? user
+                // users/{uid} unreadable: Auth emailVerified is the only gate we have.
+                // Phone-verified members normally can read their user doc after rules heal.
                 if !refreshedUser.isEmailVerified {
                     startupFallbackTask?.cancel()
                     startUserDocumentListenerIfNeeded(uid: refreshedUser.uid)

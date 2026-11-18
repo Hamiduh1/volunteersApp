@@ -78,10 +78,8 @@ final class LoginViewModel: ObservableObject {
                 }
 
                 let resolvedRole = await resolveStoredRole(userId: user.uid, userDoc: userDoc)
-                if resolvedRole == .employer {
-                    try await ensureEmployerProfile(for: user, userDoc: userDoc)
-                } else if resolvedRole == .organizer {
-                    try await ensureOrganizerProfile(for: user, userDoc: userDoc)
+                if resolvedRole == .employer || resolvedRole == .organizer {
+                    await AuthService.shared.enrollRoleCompanionIfNeeded(userDoc: userDoc)
                 }
             } catch {
                 if isPermissionDeniedError(error) {
@@ -384,68 +382,6 @@ final class LoginViewModel: ObservableObject {
     private func resolveStoredRole(userId: String, userDoc: DocumentSnapshot) async -> AppUserRole {
         let data = userDoc.data() ?? [:]
         return await UserRoleResolver.resolve(uid: userId, userData: data, db: db)
-    }
-
-    private func ensureOrganizerProfile(for user: User, userDoc: DocumentSnapshot) async throws {
-        let organizerRef = db.collection("organizers").document(user.uid)
-        let organizerDoc = try await organizerRef.getDocument()
-        if organizerDoc.exists { return }
-
-        let organizationName =
-            (userDoc.get("organizationName") as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? (userDoc.get("companyName") as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? (userDoc.get("name") as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? "Organizer"
-
-        let displayName =
-            (userDoc.get("name") as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? organizationName
-
-        try await organizerRef.setData(
-            [
-                "uid": user.uid,
-                "name": displayName,
-                "organizationName": organizationName,
-                "createdAt": FieldValue.serverTimestamp(),
-                "lastUpdatedAt": FieldValue.serverTimestamp(),
-            ],
-            merge: true
-        )
-    }
-
-    private func ensureEmployerProfile(for user: User, userDoc: DocumentSnapshot) async throws {
-        let employerRef = db.collection("employers").document(user.uid)
-        let employerDoc = try await employerRef.getDocument()
-        if employerDoc.exists { return }
-
-        let organizationName =
-            (userDoc.get("organizationName") as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? (userDoc.get("companyName") as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? (userDoc.get("name") as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? "Employer"
-
-        let displayName =
-            (userDoc.get("name") as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? organizationName
-
-        try await employerRef.setData(
-            [
-                "uid": user.uid,
-                "name": displayName,
-                "organizationName": organizationName,
-                "contactEmail": user.email ?? "",
-                "createdAt": FieldValue.serverTimestamp()
-            ],
-            merge: true
-        )
     }
 
     private func isPermissionDeniedError(_ error: Error) -> Bool {

@@ -32,6 +32,10 @@ struct AppRouterView: View {
                     session.retryFailedBootstrap()
                 }
                 .buttonStyle(.borderedProminent)
+                Button("Sign Out") {
+                    try? AuthService.shared.signOut()
+                }
+                .buttonStyle(.bordered)
             }
             .padding()
         }

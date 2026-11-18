@@ -145,6 +145,10 @@ final class EmailVerificationViewModel: ObservableObject {
             try await AuthService.shared.verifyEmailCode(email: cleanEmail, code: extractedCode)
             if let currentUser = AuthService.shared.currentUser {
                 try? await currentUser.reload()
+                let userDoc = try? await db.collection("users").document(currentUser.uid).getDocument()
+                if let userDoc {
+                    await AuthService.shared.enrollRoleCompanionIfNeeded(userDoc: userDoc)
+                }
             }
             verificationSuccess = true
             infoMessage = AuthService.shared.currentUser == nil
@@ -268,6 +272,10 @@ final class EmailVerificationViewModel: ObservableObject {
                 requiresAppCheck: true
             )
             try? await user.reload()
+            let userDoc = try? await db.collection("users").document(user.uid).getDocument()
+            if let userDoc {
+                await AuthService.shared.enrollRoleCompanionIfNeeded(userDoc: userDoc)
+            }
             verificationSuccess = true
             infoMessage = "Phone verified successfully. Opening your dashboard..."
         } catch {

@@ -315,6 +315,45 @@ final class EmployerRepository {
         let cleanDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanLocation = location.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanCategory = category.trimmingCharacters(in: .whitespacesAndNewlines)
+        let slots = max(volunteersNeeded, 1)
+
+        guard cleanOrganization.count >= 2, cleanOrganization.count <= 120 else {
+            throw NSError(
+                domain: "EmployerRepository",
+                code: 1201,
+                userInfo: [NSLocalizedDescriptionKey: "Organization name must be 2–120 characters."]
+            )
+        }
+        guard !cleanOpportunity.isEmpty, cleanOpportunity.count <= 160 else {
+            throw NSError(
+                domain: "EmployerRepository",
+                code: 1202,
+                userInfo: [NSLocalizedDescriptionKey: "Enter an opportunity title (max 160 characters)."]
+            )
+        }
+        guard !cleanRole.isEmpty, cleanRole.count <= 120 else {
+            throw NSError(
+                domain: "EmployerRepository",
+                code: 1203,
+                userInfo: [NSLocalizedDescriptionKey: "Enter a role title (max 120 characters)."]
+            )
+        }
+        guard !cleanDescription.isEmpty, cleanDescription.count <= 5000 else {
+            throw NSError(
+                domain: "EmployerRepository",
+                code: 1204,
+                userInfo: [NSLocalizedDescriptionKey: "Enter a job description (max 5,000 characters)."]
+            )
+        }
+
+        let employerDoc = try await db.collection(FirestoreCollection.employers.rawValue).document(uid).getDocument()
+        guard employerDoc.exists else {
+            throw NSError(
+                domain: "EmployerRepository",
+                code: 1205,
+                userInfo: [NSLocalizedDescriptionKey: "Finish employer enrollment after verifying your account, then try again."]
+            )
+        }
 
         try await ref.setData([
             "postingId": ref.documentID,
@@ -334,8 +373,8 @@ final class EmployerRepository {
             "applicationDeadline": Timestamp(date: scheduledDate),
             "eventDateTime": Timestamp(date: scheduledDate),
             "eventTimestamp": Timestamp(date: scheduledDate),
-            "volunteersNeeded": max(volunteersNeeded, 0),
-            "totalSlots": max(volunteersNeeded, 0),
+            "volunteersNeeded": slots,
+            "totalSlots": slots,
             "slotsFilled": 0,
             "postedDate": FieldValue.serverTimestamp(),
             "status": "open",
@@ -379,6 +418,30 @@ final class EmployerRepository {
         let cleanDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanLocation = location.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanCategory = category.trimmingCharacters(in: .whitespacesAndNewlines)
+        let slots = max(volunteersNeeded, 1)
+
+        guard cleanOrganization.count >= 2, cleanOrganization.count <= 120 else {
+            throw NSError(
+                domain: "EmployerRepository",
+                code: 1211,
+                userInfo: [NSLocalizedDescriptionKey: "Organization name must be 2–120 characters."]
+            )
+        }
+        guard !cleanOpportunity.isEmpty, !cleanRole.isEmpty, !cleanDescription.isEmpty else {
+            throw NSError(
+                domain: "EmployerRepository",
+                code: 1212,
+                userInfo: [NSLocalizedDescriptionKey: "Title, role, and description are required."]
+            )
+        }
+
+        // Preserve closed/deleted status; never force a closed job back to active on edit.
+        let existing = try await ref.getDocument()
+        let existingStatus = ((existing.get("status") as? String) ?? "open")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let isDeleted = (existing.get("isDeleted") as? Bool) == true
+        let shouldStayActive = !isDeleted && ["open", "active"].contains(existingStatus)
 
         try await ref.setData([
             "postingId": jobId,
@@ -398,9 +461,9 @@ final class EmployerRepository {
             "applicationDeadline": Timestamp(date: scheduledDate),
             "eventDateTime": Timestamp(date: scheduledDate),
             "eventTimestamp": Timestamp(date: scheduledDate),
-            "volunteersNeeded": max(volunteersNeeded, 0),
-            "totalSlots": max(volunteersNeeded, 0),
-            "isActive": true,
+            "volunteersNeeded": slots,
+            "totalSlots": slots,
+            "isActive": shouldStayActive,
             "employerUid": uid,
             "employerId": uid,
             "employerName": employerName,
@@ -477,20 +540,26 @@ final class EmployerRepository {
                 merge: true
             )
 
-        try await db.collection(FirestoreCollection.employers.rawValue)
-            .document(uid)
-            .setData(
-                [
-                    "uid": uid,
-                    "organizationName": cleanOrganization,
-                    "contactEmail": cleanContactEmail,
-                    "description": cleanDescription,
-                    "profileCompleted": true,
-                    "updatedAt": FieldValue.serverTimestamp(),
-                    "lastUpdatedAt": FieldValue.serverTimestamp()
-                ],
-                merge: true
+        let employerRef = db.collection(FirestoreCollection.employers.rawValue).document(uid)
+        let employerSnap = try await employerRef.getDocument()
+        if !employerSnap.exists {
+            try await AuthService.shared.enrollAsEmployer(
+                organizationName: cleanOrganization.isEmpty ? "Employer" : cleanOrganization,
+                email: cleanContactEmail
             )
+        }
+        try await employerRef.setData(
+            [
+                "uid": uid,
+                "organizationName": cleanOrganization,
+                "contactEmail": cleanContactEmail,
+                "description": cleanDescription,
+                "profileCompleted": true,
+                "updatedAt": FieldValue.serverTimestamp(),
+                "lastUpdatedAt": FieldValue.serverTimestamp()
+            ],
+            merge: true
+        )
     }
 
     func saveEmployerProfileImage(uid: String, profileUrl: String) async throws {
@@ -504,15 +573,21 @@ final class EmployerRepository {
                 ],
                 merge: true
             )
-        try await db.collection(FirestoreCollection.employers.rawValue)
-            .document(uid)
-            .setData(
-                [
-                    "profileUrl": cleanUrl,
-                    "lastUpdatedAt": FieldValue.serverTimestamp()
-                ],
-                merge: true
+        let employerRef = db.collection(FirestoreCollection.employers.rawValue).document(uid)
+        guard (try await employerRef.getDocument()).exists else {
+            throw NSError(
+                domain: "EmployerRepository",
+                code: 1220,
+                userInfo: [NSLocalizedDescriptionKey: "Finish employer enrollment before updating your profile photo."]
             )
+        }
+        try await employerRef.setData(
+            [
+                "profileUrl": cleanUrl,
+                "lastUpdatedAt": FieldValue.serverTimestamp()
+            ],
+            merge: true
+        )
     }
 
     private func fetchUserDisplayName(uid: String) async throws -> String {
