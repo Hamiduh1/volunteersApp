@@ -502,7 +502,13 @@ final class PaymentMethodsViewModel: ObservableObject {
     }
 
     /// Android parity (`AddCreditCardSheet` + `addPaymentMethodWithExternalAccount`): Stripe card token, then `addPaymentMethod` + `attachExternalAccount`.
-    func addCard(name: String, number: String, expiry: String, cvc: String) async -> PaymentMethodActionResult {
+    func addCard(
+        name: String,
+        number: String,
+        expiry: String,
+        cvc: String,
+        offSessionConsentAccepted: Bool
+    ) async -> PaymentMethodActionResult {
         let sanitizedNumber = number.filter(\.isNumber)
         let sanitizedCVC = cvc.filter(\.isNumber)
         if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -516,6 +522,12 @@ final class PaymentMethodsViewModel: ObservableObject {
         }
         if let error = validateCVC(sanitizedCVC) {
             return PaymentMethodActionResult(success: false, message: error)
+        }
+        guard offSessionConsentAccepted else {
+            return PaymentMethodActionResult(
+                success: false,
+                message: "Confirm that this card may be saved for future transfers before continuing."
+            )
         }
         guard let expiryComponents = parsedExpiry(expiry) else {
             return PaymentMethodActionResult(success: false, message: "Expiry must be in MM/YY format.")
@@ -531,7 +543,9 @@ final class PaymentMethodsViewModel: ObservableObject {
                let error = StripePaymentsService.shared.lastConfigurationError {
                 return PaymentMethodActionResult(success: false, message: AppErrorMapper.message(from: error))
             }
-            let setupIntent = try await repository.createCardFundingSetupIntent()
+            let setupIntent = try await repository.createCardFundingSetupIntent(
+                offSessionConsentAccepted: true
+            )
             try await StripePaymentsService.shared.confirmCardFundingSetup(
                 clientSecret: setupIntent.clientSecret,
                 cardholderName: name,
@@ -542,7 +556,8 @@ final class PaymentMethodsViewModel: ObservableObject {
             )
             let response = try await repository.saveCardFundingMethod(
                 setupIntentId: setupIntent.setupIntentId,
-                isDefault: methods.isEmpty
+                isDefault: methods.isEmpty,
+                offSessionConsentAccepted: true
             )
             try await reloadLocalMethodAndPayoutState()
             if let linkedMethod = methods.first(where: { self.methodId($0) == response.paymentMethodId }) {
@@ -554,7 +569,14 @@ final class PaymentMethodsViewModel: ObservableObject {
         }
     }
 
-    func relinkCard(methodId: String, name: String, number: String, expiry: String, cvc: String) async -> PaymentMethodActionResult {
+    func relinkCard(
+        methodId: String,
+        name: String,
+        number: String,
+        expiry: String,
+        cvc: String,
+        offSessionConsentAccepted: Bool
+    ) async -> PaymentMethodActionResult {
         let cleanMethodId = methodId.trimmingCharacters(in: .whitespacesAndNewlines)
         let sanitizedNumber = number.filter(\.isNumber)
         let sanitizedCVC = cvc.filter(\.isNumber)
@@ -573,6 +595,12 @@ final class PaymentMethodsViewModel: ObservableObject {
         if let error = validateCVC(sanitizedCVC) {
             return PaymentMethodActionResult(success: false, message: error)
         }
+        guard offSessionConsentAccepted else {
+            return PaymentMethodActionResult(
+                success: false,
+                message: "Confirm that this card may be saved for future transfers before continuing."
+            )
+        }
         guard let expiryComponents = parsedExpiry(expiry) else {
             return PaymentMethodActionResult(success: false, message: "Expiry must be in MM/YY format.")
         }
@@ -587,7 +615,9 @@ final class PaymentMethodsViewModel: ObservableObject {
                let error = StripePaymentsService.shared.lastConfigurationError {
                 return PaymentMethodActionResult(success: false, message: AppErrorMapper.message(from: error))
             }
-            let setupIntent = try await repository.createCardFundingSetupIntent()
+            let setupIntent = try await repository.createCardFundingSetupIntent(
+                offSessionConsentAccepted: true
+            )
             try await StripePaymentsService.shared.confirmCardFundingSetup(
                 clientSecret: setupIntent.clientSecret,
                 cardholderName: name,
@@ -599,7 +629,8 @@ final class PaymentMethodsViewModel: ObservableObject {
             let response = try await repository.saveCardFundingMethod(
                 setupIntentId: setupIntent.setupIntentId,
                 isDefault: methods.first(where: { self.methodId($0) == cleanMethodId })?.isDefault == true,
-                replacingPaymentMethodId: cleanMethodId
+                replacingPaymentMethodId: cleanMethodId,
+                offSessionConsentAccepted: true
             )
             try await reloadLocalMethodAndPayoutState()
             if let linkedMethod = methods.first(where: { self.methodId($0) == response.paymentMethodId }) {

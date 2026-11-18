@@ -1178,6 +1178,7 @@ private struct AddCardSheet: View {
     @State private var number = ""
     @State private var expiry = ""
     @State private var cvc = ""
+    @State private var offSessionConsentAccepted = false
     @State private var sheetErrorMessage: String?
 
     var body: some View {
@@ -1235,6 +1236,20 @@ private struct AddCardSheet: View {
                             }
                         }
 
+                        PaymentCardContainer {
+                            Toggle(isOn: $offSessionConsentAccepted) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Save for future transfers")
+                                        .font(.subheadline.weight(.semibold))
+                                    Text("I agree this card may be stored and charged later for Send Money and other transfers I start in the app.")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            .tint(.blue)
+                        }
+
                         if StripePaymentsService.shared.isTestMode {
                             StripeTestCardHintCard()
                         }
@@ -1252,7 +1267,13 @@ private struct AddCardSheet: View {
                         Task {
                             sheetErrorMessage = nil
                             viewModel.errorMessage = nil
-                            let result = await viewModel.addCard(name: name, number: number, expiry: expiry, cvc: cvc)
+                            let result = await viewModel.addCard(
+                                name: name,
+                                number: number,
+                                expiry: expiry,
+                                cvc: cvc,
+                                offSessionConsentAccepted: offSessionConsentAccepted
+                            )
                             if result.success {
                                 viewModel.statusMessage = result.message
                                 isPresented = false
@@ -1268,7 +1289,7 @@ private struct AddCardSheet: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.blue)
-                    .disabled(viewModel.isWorking)
+                    .disabled(viewModel.isWorking || !offSessionConsentAccepted)
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 10)
@@ -1282,6 +1303,7 @@ private struct AddCardSheet: View {
             .onChange(of: number) { _, _ in clearSheetError() }
             .onChange(of: expiry) { _, _ in clearSheetError() }
             .onChange(of: cvc) { _, _ in clearSheetError() }
+            .onChange(of: offSessionConsentAccepted) { _, _ in clearSheetError() }
         }
     }
 
@@ -1722,6 +1744,7 @@ private struct RelinkCardSheet: View {
     @State private var number = ""
     @State private var expiry: String
     @State private var cvc = ""
+    @State private var offSessionConsentAccepted = false
     @State private var sheetErrorMessage: String?
 
     init(viewModel: PaymentMethodsViewModel, method: PaymentMethodRecord) {
@@ -1780,6 +1803,20 @@ private struct RelinkCardSheet: View {
                                 Spacer(minLength: 0)
                             }
                         }
+
+                        PaymentCardContainer {
+                            Toggle(isOn: $offSessionConsentAccepted) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Save for future transfers")
+                                        .font(.subheadline.weight(.semibold))
+                                    Text("I agree this card may be stored and charged later for Send Money and other transfers I start in the app.")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            .tint(.orange)
+                        }
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
@@ -1799,7 +1836,8 @@ private struct RelinkCardSheet: View {
                                 name: name,
                                 number: number,
                                 expiry: expiry,
-                                cvc: cvc
+                                cvc: cvc,
+                                offSessionConsentAccepted: offSessionConsentAccepted
                             )
                             if result.success {
                                 viewModel.statusMessage = result.message
@@ -1816,7 +1854,7 @@ private struct RelinkCardSheet: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.orange)
-                    .disabled(viewModel.isWorking || viewModel.methodId(method).isEmpty)
+                    .disabled(viewModel.isWorking || viewModel.methodId(method).isEmpty || !offSessionConsentAccepted)
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 10)
@@ -1830,6 +1868,7 @@ private struct RelinkCardSheet: View {
             .onChange(of: number) { _, _ in clearSheetError() }
             .onChange(of: expiry) { _, _ in clearSheetError() }
             .onChange(of: cvc) { _, _ in clearSheetError() }
+            .onChange(of: offSessionConsentAccepted) { _, _ in clearSheetError() }
         }
     }
 

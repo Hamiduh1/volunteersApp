@@ -428,6 +428,15 @@ final class GlobalWalletHomeViewModel: ObservableObject {
             errorMessage = "User session unavailable."
             return
         }
+        if WalletProductReleasePolicy.isTransactionOnlyRelease {
+            errorMessage = WalletProductReleasePolicy.walletFundingUnavailableMessage
+            hostedWalletSetupNote = WalletProductReleasePolicy.noHeldFundsDetail
+            hostedWalletSetupState = .setupRequired(
+                provider: .afriex,
+                detail: WalletProductReleasePolicy.noHeldFundsMessage
+            )
+            return
+        }
         isLoading = true
         isActivatingHostedWallet = true
         errorMessage = nil
@@ -452,9 +461,7 @@ final class GlobalWalletHomeViewModel: ObservableObject {
                 currency: summary.currency
             ))
             hostedWalletSetupState = .active(provider: summary.provider)
-            statusMessage = WalletProductReleasePolicy.isTransactionOnlyRelease ?
-                "Transfer setup ready." :
-                "Wallet ready."
+            statusMessage = "Wallet ready."
             hostedWalletSetupNote = nil
             errorMessage = nil
             await refresh(uid: currentUid)
@@ -1191,6 +1198,15 @@ final class GlobalWalletHomeViewModel: ObservableObject {
 
     private func ensuredProviderHostedSummary(uid: String, autoActivate: Bool) async throws -> WalletSummary {
         let fetched = try await repository.fetchSummary(uid: uid)
+        if WalletProductReleasePolicy.isTransactionOnlyRelease {
+            // Never auto-provision provider wallet mirrors in transaction-only production.
+            hostedWalletSetupState = .setupRequired(
+                provider: .afriex,
+                detail: WalletProductReleasePolicy.noHeldFundsMessage
+            )
+            hostedWalletSetupNote = WalletProductReleasePolicy.noHeldFundsDetail
+            return fetched
+        }
         if fetched.isFullyActivatedHostedWallet {
             hostedWalletSetupState = .active(provider: fetched.provider)
             hostedWalletSetupNote = nil

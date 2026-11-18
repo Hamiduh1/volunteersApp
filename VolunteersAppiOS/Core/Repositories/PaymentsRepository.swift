@@ -364,9 +364,21 @@ final class PaymentsRepository {
         return try await addPaymentMethod(payload: payload)
     }
 
-    func createCardFundingSetupIntent() async throws -> CardFundingSetupIntent {
+    /// Must match Functions `CARD_OFF_SESSION_CONSENT_VERSION`.
+    static let cardOffSessionConsentVersion = "2026-11-17.v1"
+
+    func createCardFundingSetupIntent(offSessionConsentAccepted: Bool) async throws -> CardFundingSetupIntent {
+        guard offSessionConsentAccepted else {
+            throw PaymentMethodsError.invalidResponse(
+                "Confirm that this card may be saved for future transfers before continuing."
+            )
+        }
         let map = try await FunctionsService.shared.callMap(
             function: .createCardFundingSetupIntent,
+            data: [
+                "offSessionConsentAccepted": true,
+                "offSessionConsentVersion": Self.cardOffSessionConsentVersion
+            ],
             requiresAppCheck: true
         )
         let data = (map["data"] as? [String: Any]) ?? map
@@ -382,11 +394,19 @@ final class PaymentsRepository {
     func saveCardFundingMethod(
         setupIntentId: String,
         isDefault: Bool,
-        replacingPaymentMethodId: String? = nil
+        replacingPaymentMethodId: String? = nil,
+        offSessionConsentAccepted: Bool
     ) async throws -> (paymentMethodId: String, message: String) {
+        guard offSessionConsentAccepted else {
+            throw PaymentMethodsError.invalidResponse(
+                "Confirm that this card may be saved for future transfers before continuing."
+            )
+        }
         var payload: [String: Any] = [
             "setupIntentId": setupIntentId.trimmingCharacters(in: .whitespacesAndNewlines),
-            "isDefault": isDefault
+            "isDefault": isDefault,
+            "offSessionConsentAccepted": true,
+            "offSessionConsentVersion": Self.cardOffSessionConsentVersion
         ]
         if let replacingPaymentMethodId = replacingPaymentMethodId?.trimmingCharacters(in: .whitespacesAndNewlines),
            !replacingPaymentMethodId.isEmpty {
