@@ -822,7 +822,8 @@ final class PaymentsRepository {
         if !status.isEmpty {
             return status
         }
-        return method.phoneOwnershipVerified == true ? "VERIFIED" : "UNVERIFIED"
+        // Missing status is unverified — never infer VERIFIED from phoneOwnership.
+        return "UNVERIFIED"
     }
 
     private func providerDestinationLooksReady(_ method: PaymentMethodRecord) -> Bool {

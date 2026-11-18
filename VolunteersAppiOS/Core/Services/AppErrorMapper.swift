@@ -105,9 +105,20 @@ enum AppErrorMapper {
             return "We could not verify this mobile money number with the payment partner. Confirm the selected country, network, and number. If they are correct, this route is not enabled for this account yet."
         }
 
+        // Afriex GET /payment-method/resolve outages: "It's not you… reach out to
+        // support" + INTERNAL_SERVER_ERROR / HTTP 500. Match even when the URL
+        // fragment is missing from the callable message.
         if lower.contains("internal_server_error")
-            && (lower.contains("payment-method") || lower.contains("payment method") || lower.contains("get/api")) {
-            return "Mobile money verification is temporarily unavailable. No payment method was saved and no money was moved. Please try again shortly."
+            || lower.contains("internal server error")
+            || (lower.contains("it's not you") && lower.contains("reach out to support"))
+            || (lower.contains("its not you") && lower.contains("reach out to support")) {
+            if lower.contains("payment-method")
+                || lower.contains("payment method")
+                || lower.contains("mobile money")
+                || lower.contains("/api/v1/")
+                || lower.contains("get /api") {
+                return "Mobile money verification is temporarily unavailable. Your number was not rejected — try again shortly. No money was moved."
+            }
         }
 
         if lower.contains("afriex")

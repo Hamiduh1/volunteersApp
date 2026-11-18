@@ -627,7 +627,7 @@ final class WalletTransactViewModel: ObservableObject {
             switch destinationType {
             case .wallet:
                 if providerHostedRecipientMethods.isEmpty {
-                    return "Recipient needs a verified bank account or mobile money number in Payment Methods. Stripe seller earnings setup is not required for Send Money."
+                    return "Recipient needs a verified bank account or mobile money number in Payment Methods. Business payout setup is not required for this route."
                 }
                 if let selectedMethod = selectedProviderHostedRecipientMethod {
                     return "Delivers to \(providerHostedRecipientMethodLabel(selectedMethod))."

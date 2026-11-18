@@ -1257,7 +1257,9 @@ final class PaymentMethodsViewModel: ObservableObject {
         if !status.isEmpty {
             return status
         }
-        return method.phoneOwnershipVerified == true ? "VERIFIED" : "UNVERIFIED"
+        // Do not infer VERIFIED from phoneOwnership alone — pending Afriex
+        // resolve saves keep ownership proof without unlocking funding/receive.
+        return "UNVERIFIED"
     }
 
     func isReceiveRouteReady(_ method: PaymentMethodRecord) -> Bool {
