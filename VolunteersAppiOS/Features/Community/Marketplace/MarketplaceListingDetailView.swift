@@ -17,6 +17,9 @@ struct MarketplaceListingDetailView: View {
     @State private var checkoutLink: MarketplaceCheckoutLink?
     @State private var purchaseOutcome: MarketplacePurchaseOutcome?
     @State private var isConfirmingPayment = false
+    @State private var showHelpSheet = false
+    @State private var helpReason = "NOT_RECEIVED"
+    @State private var helpMessage = ""
 
     /// Prefer the live copy so price or photo edits show up while the page is open.
     private var item: MarketplaceItemRecord {
@@ -38,7 +41,19 @@ struct MarketplaceListingDetailView: View {
     }
 
     private var boughtByMe: Bool {
-        purchaseOutcome == .purchased || (item.isSold && item.buyerId == user.uid)
+        // Ownership comes from marketplace_orders; public listings never carry buyerId.
+        purchaseOutcome == .purchased || buyerOrder != nil
+    }
+
+    private var buyerOrder: MarketplaceOrderRecord? {
+        guard let itemId = item.id else { return nil }
+        return viewModel.buyerOrders.first { $0.itemId == itemId && $0.status.uppercased() != "REFUNDED" }
+    }
+
+    private var sellerOrder: MarketplaceOrderRecord? {
+        guard let itemId = item.id else { return nil }
+        return viewModel.sellerOrders.first { $0.itemId == itemId && $0.status.uppercased() != "REFUNDED" }
+            ?? viewModel.sellerOrders.first { $0.itemId == itemId }
     }
 
     private var media: [GarageSaleMediaRecord] {
@@ -98,6 +113,53 @@ struct MarketplaceListingDetailView: View {
         }
         .task(id: sellerId) {
             await viewModel.loadSellerSummary(for: sellerId)
+        }
+        .task(id: item.id) {
+            if isOwner {
+                if viewModel.sellerOrders.isEmpty { await viewModel.loadSales(user: user) }
+            } else {
+                if viewModel.buyerOrders.isEmpty { await viewModel.loadPurchases(user: user) }
+                if purchaseOutcome == nil, let itemId = item.id, !itemId.isEmpty {
+                    purchaseOutcome = try? await CommunityRepository()
+                        .fetchMarketplacePurchaseOutcome(itemId: itemId, buyerUid: user.uid)
+                }
+            }
+        }
+        .sheet(isPresented: $showHelpSheet) {
+            NavigationStack {
+                Form {
+                    Picker("Reason", selection: $helpReason) {
+                        Text("Item not received").tag("NOT_RECEIVED")
+                        Text("Cancel purchase").tag("CANCEL")
+                        Text("Other").tag("OTHER")
+                    }
+                    TextField("Optional details", text: $helpMessage, axis: .vertical)
+                        .lineLimit(3...6)
+                }
+                .navigationTitle("Need help")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showHelpSheet = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Send") {
+                            guard let order = buyerOrder else { return }
+                            showHelpSheet = false
+                            Task {
+                                await viewModel.requestOrderHelp(
+                                    user: user,
+                                    orderId: order.orderId,
+                                    reason: helpReason,
+                                    message: helpMessage
+                                )
+                            }
+                        }
+                        .disabled(buyerOrder == nil)
+                    }
+                }
+            }
+            .presentationDetents([.medium])
         }
         .onAppear { viewModel.openListingPageCount += 1 }
         .onDisappear { viewModel.openListingPageCount = max(0, viewModel.openListingPageCount - 1) }
@@ -178,12 +240,27 @@ struct MarketplaceListingDetailView: View {
             .padding(12)
             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         } else if boughtByMe {
-            banner(
-                title: "You bought this",
-                detail: "Message the seller to arrange pickup. Check the item when you meet.",
-                icon: "checkmark.seal.fill",
-                tint: .green
-            )
+            VStack(alignment: .leading, spacing: 10) {
+                banner(
+                    title: "You bought this",
+                    detail: buyerOrder.map { "Order status: \($0.status.replacingOccurrences(of: "_", with: " ").capitalized)." }
+                        ?? "Message the seller to arrange pickup. Check the item when you meet.",
+                    icon: "checkmark.seal.fill",
+                    tint: .green
+                )
+                if let order = buyerOrder, order.isOpenForBuyerHelp {
+                    Button("Need help with this order") { showHelpSheet = true }
+                        .font(.subheadline.weight(.semibold))
+                } else if buyerOrder?.status.uppercased() == "HELP_REQUESTED" {
+                    Text("Help request sent — waiting on the seller.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else if buyerOrder?.status.uppercased() == "HELP_DECLINED" {
+                    Text("Under platform review after the seller declined.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
         } else if purchaseOutcome == .soldToSomeoneElse {
             banner(
                 title: "Someone else bought this first",
@@ -199,12 +276,52 @@ struct MarketplaceListingDetailView: View {
                 tint: .orange
             )
         } else if item.isSold {
-            banner(
-                title: isOwner ? "Sold" : "This item has sold",
-                detail: soldDetail,
-                icon: "tag.fill",
-                tint: .secondary
-            )
+            VStack(alignment: .leading, spacing: 10) {
+                banner(
+                    title: isOwner ? "Sold" : "This item has sold",
+                    detail: soldDetail,
+                    icon: "tag.fill",
+                    tint: .secondary
+                )
+                if isOwner, let order = sellerOrder {
+                    Text("Order status: \(order.status.replacingOccurrences(of: "_", with: " ").capitalized)")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if order.canSellerMarkDelivered {
+                        Button("Mark delivered") {
+                            Task { await viewModel.markOrderDelivered(user: user, orderId: order.orderId) }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                    }
+                    if order.canSellerRespondToHelp {
+                        HStack(spacing: 12) {
+                            Button("Approve refund") {
+                                Task {
+                                    await viewModel.respondToOrderHelp(
+                                        user: user,
+                                        orderId: order.orderId,
+                                        approveRefund: true,
+                                        note: nil
+                                    )
+                                }
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            Button("Decline") {
+                                Task {
+                                    await viewModel.respondToOrderHelp(
+                                        user: user,
+                                        orderId: order.orderId,
+                                        approveRefund: false,
+                                        note: nil
+                                    )
+                                }
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
         } else if !isAvailable {
             banner(
                 title: "This item is no longer available",

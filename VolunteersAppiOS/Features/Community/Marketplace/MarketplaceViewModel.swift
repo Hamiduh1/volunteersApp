@@ -20,6 +20,8 @@ final class MarketplaceViewModel: ObservableObject {
     /// Nil until loaded; reset after a purchase so the next visit refetches.
     @Published private(set) var sales: [MarketplaceItemRecord]?
     @Published private(set) var purchases: [MarketplaceItemRecord]?
+    @Published private(set) var buyerOrders: [MarketplaceOrderRecord] = []
+    @Published private(set) var sellerOrders: [MarketplaceOrderRecord] = []
     @Published private(set) var deletingItemIds: Set<String> = []
     @Published private(set) var updatingItemIds: Set<String> = []
     @Published private(set) var marketplacePlatformFeeRate: Double = 0.02
@@ -321,6 +323,7 @@ final class MarketplaceViewModel: ObservableObject {
         category: String,
         price: Double,
         sellerPhone: String,
+        shareSellerPhone: Bool,
         locationName: String,
         latitude: Double,
         longitude: Double,
@@ -352,6 +355,7 @@ final class MarketplaceViewModel: ObservableObject {
                 category: category,
                 price: price,
                 sellerPhone: sellerPhone,
+                shareSellerPhone: shareSellerPhone,
                 locationName: locationName,
                 latitude: latitude,
                 longitude: longitude,
@@ -374,6 +378,7 @@ final class MarketplaceViewModel: ObservableObject {
         category: String,
         price: Double,
         sellerPhone: String,
+        shareSellerPhone: Bool,
         locationName: String,
         latitude: Double,
         longitude: Double,
@@ -401,6 +406,7 @@ final class MarketplaceViewModel: ObservableObject {
                 category: category,
                 price: price,
                 sellerPhone: sellerPhone,
+                shareSellerPhone: shareSellerPhone,
                 locationName: locationName,
                 latitude: latitude,
                 longitude: longitude,
@@ -475,6 +481,7 @@ final class MarketplaceViewModel: ObservableObject {
                outcome != .waiting {
                 if outcome == .purchased {
                     purchases = nil
+                    buyerOrders = []
                 }
                 return outcome
             }
@@ -485,6 +492,7 @@ final class MarketplaceViewModel: ObservableObject {
     func loadSales(user: AppSessionUser) async {
         do {
             sales = try await repository.fetchMarketplaceSales(sellerUid: user.uid)
+            sellerOrders = try await repository.fetchMarketplaceOrders(field: "sellerId", uid: user.uid)
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }
@@ -492,7 +500,43 @@ final class MarketplaceViewModel: ObservableObject {
 
     func loadPurchases(user: AppSessionUser) async {
         do {
-            purchases = try await repository.fetchMarketplacePurchases(buyerUid: user.uid)
+            let orders = try await repository.fetchMarketplaceOrders(field: "buyerId", uid: user.uid)
+            buyerOrders = orders
+            purchases = orders.map(\.asMarketplaceItemRecord)
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    func markOrderDelivered(user: AppSessionUser, orderId: String) async {
+        do {
+            try await repository.markMarketplaceOrderDelivered(orderId: orderId)
+            statusMessage = "Marked as delivered."
+            await loadSales(user: user)
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    func requestOrderHelp(user: AppSessionUser, orderId: String, reason: String, message: String?) async {
+        do {
+            try await repository.requestMarketplaceOrderHelp(orderId: orderId, reason: reason, message: message)
+            statusMessage = "Help request sent."
+            await loadPurchases(user: user)
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    func respondToOrderHelp(user: AppSessionUser, orderId: String, approveRefund: Bool, note: String?) async {
+        do {
+            try await repository.respondMarketplaceOrderHelp(
+                orderId: orderId,
+                action: approveRefund ? "APPROVE_REFUND" : "DECLINE",
+                note: note
+            )
+            statusMessage = approveRefund ? "Refund approved." : "Help request declined."
+            await loadSales(user: user)
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }

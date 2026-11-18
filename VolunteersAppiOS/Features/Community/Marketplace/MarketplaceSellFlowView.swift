@@ -49,6 +49,7 @@ struct MarketplaceSellFlowView: View {
     @State private var locationName = ""
     @State private var showDistance = true
     @State private var phone = ""
+    @State private var shareSellerPhone = false
 
     @State private var isCleaningCover = false
     @State private var cleanError: String?
@@ -82,7 +83,9 @@ struct MarketplaceSellFlowView: View {
         let existingLocation = (editing.locationName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         _locationName = State(initialValue: existingLocation == "Global" ? "" : existingLocation)
         _showDistance = State(initialValue: Self.savedCoordinates(of: editing) != nil)
-        _phone = State(initialValue: editing.sellerPhone ?? "")
+        let existingPhone = (editing.sellerPhone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        _phone = State(initialValue: existingPhone)
+        _shareSellerPhone = State(initialValue: !existingPhone.isEmpty)
     }
 
     private var isEditing: Bool { editing != nil }
@@ -638,12 +641,16 @@ struct MarketplaceSellFlowView: View {
 
     private var moreOptionsSection: some View {
         DisclosureGroup {
-            VStack(alignment: .leading, spacing: 6) {
-                TextField("Phone for buyers (optional)", text: $phone)
-                    .keyboardType(.phonePad)
-                    .focused($focusedField, equals: .phone)
-                    .fieldBackground()
-                Text("Shown on your listing to every member. Leave it empty to keep conversations in the app.")
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle("Show my phone on this listing", isOn: $shareSellerPhone)
+                    .font(.subheadline)
+                if shareSellerPhone {
+                    TextField("Phone number", text: $phone)
+                        .keyboardType(.phonePad)
+                        .focused($focusedField, equals: .phone)
+                        .fieldBackground()
+                }
+                Text("Chat invitations work without a phone. A published number is visible to every signed-in member.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -867,6 +874,7 @@ struct MarketplaceSellFlowView: View {
                 category: category,
                 price: priceValue,
                 sellerPhone: phone,
+                shareSellerPhone: shareSellerPhone,
                 locationName: locationName,
                 latitude: latitude,
                 longitude: longitude,
@@ -890,6 +898,7 @@ struct MarketplaceSellFlowView: View {
             category: category,
             price: priceValue,
             sellerPhone: phone,
+            shareSellerPhone: shareSellerPhone,
             locationName: locationName,
             latitude: latitude,
             longitude: longitude,

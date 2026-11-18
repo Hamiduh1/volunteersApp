@@ -14,6 +14,78 @@ enum MarketplacePurchaseOutcome {
     case waiting
 }
 
+/// Private buyer/seller order projection at `marketplace_orders/{orderId}`.
+struct MarketplaceOrderRecord: Identifiable {
+    var id: String { orderId }
+    var orderId: String
+    var itemId: String
+    var buyerId: String
+    var sellerId: String
+    var title: String
+    var amountUsd: Double
+    var status: String
+    var fulfillmentStatus: String
+    var imageUrl: String?
+    var soldAt: Timestamp?
+    var helpReason: String?
+    var helpMessage: String?
+
+    var isOpenForBuyerHelp: Bool {
+        let value = status.uppercased()
+        return value == "PAID" || value == "DELIVERED"
+    }
+
+    var canSellerMarkDelivered: Bool { status.uppercased() == "PAID" }
+    var canSellerRespondToHelp: Bool { status.uppercased() == "HELP_REQUESTED" }
+
+    var asMarketplaceItemRecord: MarketplaceItemRecord {
+        MarketplaceItemRecord(
+            id: itemId,
+            title: title,
+            description: nil,
+            price: amountUsd,
+            category: nil,
+            sellerName: nil,
+            sellerId: sellerId,
+            sellerPhone: nil,
+            imageUrls: imageUrl.map { [$0] },
+            media: nil,
+            locationName: nil,
+            countryCode: nil,
+            latitude: nil,
+            longitude: nil,
+            status: status.uppercased() == "REFUNDED" ? "AVAILABLE" : "SOLD",
+            timestamp: soldAt,
+            condition: nil,
+            buyerId: buyerId,
+            soldAt: soldAt
+        )
+    }
+
+    static func make(id: String, data: [String: Any]) -> MarketplaceOrderRecord? {
+        let orderId = ((data["orderId"] as? String) ?? id).trimmingCharacters(in: .whitespacesAndNewlines)
+        let itemId = ((data["itemId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let buyerId = ((data["buyerId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let sellerId = ((data["sellerId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !orderId.isEmpty, !itemId.isEmpty, !buyerId.isEmpty, !sellerId.isEmpty else { return nil }
+        let amount = MarketplaceItemRecord.parseFirestoreNumeric(data["amountUsd"]) ?? 0
+        return MarketplaceOrderRecord(
+            orderId: orderId,
+            itemId: itemId,
+            buyerId: buyerId,
+            sellerId: sellerId,
+            title: ((data["title"] as? String) ?? "Marketplace item").trimmingCharacters(in: .whitespacesAndNewlines),
+            amountUsd: amount,
+            status: ((data["status"] as? String) ?? "PAID").trimmingCharacters(in: .whitespacesAndNewlines),
+            fulfillmentStatus: ((data["fulfillmentStatus"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            imageUrl: (data["imageUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            soldAt: data["soldAt"] as? Timestamp,
+            helpReason: data["helpReason"] as? String,
+            helpMessage: data["helpMessage"] as? String
+        )
+    }
+}
+
 /// One photo or video in the order the seller arranged it; the first entry is the cover.
 enum MarketplaceMediaEditEntry {
     case existing(GarageSaleMediaRecord)

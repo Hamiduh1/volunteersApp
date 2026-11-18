@@ -19,6 +19,7 @@ enum FirestoreCollection: String, CaseIterable {
     case providerTransactions = "provider_transactions"
     case providerWebhooks = "provider_webhooks"
     case marketplaceItems = "marketplace_items"
+    case marketplaceOrders = "marketplace_orders"
     case purchaseRequests = "purchase_requests"
     case advertisements
     case garageSales = "garage_sales"
@@ -100,6 +101,11 @@ enum CallableFunction: String, CaseIterable {
     case rejoinBlindDate
     case sendDatingLike
     case requestMarketplacePurchase
+    case createMarketplaceListing
+    case markMarketplaceOrderDelivered
+    case requestMarketplaceOrderHelp
+    case respondMarketplaceOrderHelp
+    case resolveMarketplaceOrder
     case requestGarageSalePurchase
     case getPlatformFeeMobileMoneyOptions
     case getSecureExchangeRate

@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import FirebaseAuth
 import FirebaseFirestore
 import FirebaseStorage
@@ -749,6 +750,7 @@ final class CommunityRepository {
         category: String,
         price: Double,
         sellerPhone: String,
+        shareSellerPhone: Bool,
         locationName: String,
         latitude: Double,
         longitude: Double,
@@ -786,12 +788,6 @@ final class CommunityRepository {
             )
         }
 
-        let userDoc = try await db.collection(FirestoreCollection.users.rawValue).document(user.uid).getDocument()
-        let userData = userDoc.data() ?? [:]
-        let sellerName = (userData["name"] as? String) ?? (userData["username"] as? String) ?? (user.email ?? "Seller")
-        // Listings are readable by every signed-in member, so only publish a phone the seller typed in.
-        let resolvedSellerPhone = sellerPhone.trimmingCharacters(in: .whitespacesAndNewlines)
-
         var imageUrls: [String] = []
         var mediaPayload: [[String: String]] = []
         for item in media {
@@ -816,31 +812,31 @@ final class CommunityRepository {
         }
         try assertMarketplaceMediaUrlsValid(allMediaUrls, sellerId: user.uid)
 
+        let resolvedPhone = sellerPhone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLocation = locationName.trimmingCharacters(in: .whitespacesAndNewlines)
         var payload: [String: Any] = [
             "title": cleanTitle,
             "description": cleanDescription,
             "price": price,
             "category": category,
-            "sellerName": sellerName,
-            "sellerId": user.uid,
-            "sellerPhone": resolvedSellerPhone,
-            "imageUrls": imageUrls,
             "media": mediaPayload,
-            "locationName": locationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? "Global"
-                : locationName.trimmingCharacters(in: .whitespacesAndNewlines),
+            "imageUrls": imageUrls,
+            "locationName": cleanLocation.isEmpty ? "Global" : cleanLocation,
             "countryCode": "INT",
             "latitude": latitude,
             "longitude": longitude,
-            "status": "AVAILABLE",
-            "timestamp": FieldValue.serverTimestamp()
+            "shareSellerPhone": shareSellerPhone && !resolvedPhone.isEmpty,
+            "sellerPhone": resolvedPhone
         ]
         if let condition {
             payload["condition"] = condition.rawValue
         }
-        try await db.collection(FirestoreCollection.marketplaceItems.rawValue)
-            .document()
-            .setData(payload)
+        // Caps, Connect readiness, location rounding, and phone consent are enforced server-side.
+        _ = try await FunctionsService.shared.callMap(
+            function: .createMarketplaceListing,
+            data: payload,
+            requiresAppCheck: true
+        )
     }
 
     func updateMarketplaceItem(
@@ -851,6 +847,7 @@ final class CommunityRepository {
         category: String,
         price: Double,
         sellerPhone: String,
+        shareSellerPhone: Bool,
         locationName: String,
         latitude: Double,
         longitude: Double,
@@ -972,15 +969,18 @@ final class CommunityRepository {
         }
         try assertMarketplaceMediaUrlsValid(allMediaUrls, sellerId: user.uid)
 
+        let resolvedPhone = sellerPhone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let publishPhone = shareSellerPhone && !resolvedPhone.isEmpty
         var patch: [String: Any] = [
             "title": title.trimmingCharacters(in: .whitespacesAndNewlines),
             "description": description.trimmingCharacters(in: .whitespacesAndNewlines),
             "category": category.trimmingCharacters(in: .whitespacesAndNewlines),
             "price": price,
-            "sellerPhone": sellerPhone.trimmingCharacters(in: .whitespacesAndNewlines),
+            // Empty string clears a previously published phone when consent is off.
+            "sellerPhone": publishPhone ? resolvedPhone : "",
             "locationName": locationName.trimmingCharacters(in: .whitespacesAndNewlines),
-            "latitude": latitude,
-            "longitude": longitude,
+            "latitude": (latitude * 100).rounded() / 100,
+            "longitude": (longitude * 100).rounded() / 100,
             "imageUrls": mergedImageUrls,
             "media": mergedMedia,
             "updatedAt": FieldValue.serverTimestamp()
@@ -1184,15 +1184,32 @@ final class CommunityRepository {
         return MarketplaceCheckoutStart(checkoutURL: checkoutURL, alreadyPaid: alreadyPaid)
     }
 
-    /// Reads the listing straight from the server, since the Stripe webhook marks it sold.
+    /// Uses the private marketplace_orders projection; public listings never carry buyerId.
     func fetchMarketplacePurchaseOutcome(itemId: String, buyerUid: String) async throws -> MarketplacePurchaseOutcome {
+        let cleanItemId = itemId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanBuyer = buyerUid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanItemId.isEmpty, !cleanBuyer.isEmpty else { return .waiting }
+
+        let orderId = Self.marketplaceCommerceOrderId(kind: "MARKETPLACE", buyerId: cleanBuyer, itemId: cleanItemId)
+        let orderSnap = try await db.collection(FirestoreCollection.marketplaceOrders.rawValue)
+            .document(orderId)
+            .getDocument(source: .server)
+        if orderSnap.exists, let order = orderSnap.data() {
+            let orderStatus = ((order["status"] as? String) ?? "").uppercased()
+            if orderStatus == "REFUNDED" || orderStatus == "CLOSED" {
+                // Fall through to listing status for a clearer buyer message after refunds.
+            } else if !orderStatus.isEmpty {
+                return .purchased
+            }
+        }
+
         let snap = try await db.collection(FirestoreCollection.marketplaceItems.rawValue)
-            .document(itemId)
+            .document(cleanItemId)
             .getDocument(source: .server)
         guard let data = snap.data(), (data["isDeleted"] as? Bool) != true else { return .removed }
         let status = ((data["status"] as? String) ?? "AVAILABLE").uppercased()
         guard status == "SOLD" else { return .waiting }
-        return (data["buyerId"] as? String) == buyerUid ? .purchased : .soldToSomeoneElse
+        return .soldToSomeoneElse
     }
 
     func fetchMarketplaceSales(sellerUid: String) async throws -> [MarketplaceItemRecord] {
@@ -1200,7 +1217,55 @@ final class CommunityRepository {
     }
 
     func fetchMarketplacePurchases(buyerUid: String) async throws -> [MarketplaceItemRecord] {
-        try await fetchSoldMarketplaceItems(field: "buyerId", uid: buyerUid)
+        try await fetchMarketplaceOrdersAsItems(field: "buyerId", uid: buyerUid)
+    }
+
+    func fetchMarketplaceOrders(field: String, uid: String) async throws -> [MarketplaceOrderRecord] {
+        let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUid.isEmpty else { return [] }
+        let snapshot = try await db.collection(FirestoreCollection.marketplaceOrders.rawValue)
+            .whereField(field, isEqualTo: cleanUid)
+            .limit(to: 100)
+            .getDocuments()
+        return snapshot.documents
+            .compactMap { MarketplaceOrderRecord.make(id: $0.documentID, data: $0.data()) }
+            .sorted { ($0.soldAt?.dateValue() ?? .distantPast) > ($1.soldAt?.dateValue() ?? .distantPast) }
+    }
+
+    func markMarketplaceOrderDelivered(orderId: String) async throws {
+        _ = try await FunctionsService.shared.callMap(
+            function: .markMarketplaceOrderDelivered,
+            data: ["orderId": orderId],
+            requiresAppCheck: true
+        )
+    }
+
+    func requestMarketplaceOrderHelp(orderId: String, reason: String, message: String?) async throws {
+        var data: [String: Any] = ["orderId": orderId, "reason": reason]
+        if let message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            data["message"] = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        _ = try await FunctionsService.shared.callMap(
+            function: .requestMarketplaceOrderHelp,
+            data: data,
+            requiresAppCheck: true
+        )
+    }
+
+    func respondMarketplaceOrderHelp(orderId: String, action: String, note: String?) async throws {
+        var data: [String: Any] = ["orderId": orderId, "action": action]
+        if let note, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            data["note"] = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        _ = try await FunctionsService.shared.callMap(
+            function: .respondMarketplaceOrderHelp,
+            data: data,
+            requiresAppCheck: true
+        )
+    }
+
+    private func fetchMarketplaceOrdersAsItems(field: String, uid: String) async throws -> [MarketplaceItemRecord] {
+        try await fetchMarketplaceOrders(field: field, uid: uid).map(\.asMarketplaceItemRecord)
     }
 
     private func fetchSoldMarketplaceItems(field: String, uid: String) async throws -> [MarketplaceItemRecord] {
@@ -1212,6 +1277,12 @@ final class CommunityRepository {
         return snapshot.documents
             .compactMap { MarketplaceItemRecord.make(id: $0.documentID, data: $0.data(), includeSold: true) }
             .sorted { ($0.soldAt?.dateValue() ?? .distantPast) > ($1.soldAt?.dateValue() ?? .distantPast) }
+    }
+
+    /// Matches Cloud Functions `stripeCommerceOrderId(kind, buyerId, resourceId)`.
+    static func marketplaceCommerceOrderId(kind: String, buyerId: String, itemId: String) -> String {
+        let digest = SHA256.hash(data: Data("\(kind):\(buyerId):\(itemId)".utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     func sendMarketplaceChatInvitation(
