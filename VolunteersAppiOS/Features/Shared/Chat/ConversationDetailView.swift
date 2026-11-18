@@ -143,7 +143,7 @@ struct ConversationDetailView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(viewModel.messages.enumerated()), id: \.offset) { index, message in
+                            ForEach(Array(viewModel.messages.enumerated()), id: \.element.stableChatRowId) { index, message in
                                 let previous = index > 0 ? viewModel.messages[index - 1] : nil
                                 let showsDate = shouldShowDateDivider(current: message, previous: previous)
                                 if showsDate {
@@ -155,19 +155,27 @@ struct ConversationDetailView: View {
                                     startsRun: showsDate || previous?.senderId != message.senderId
                                 )
                             }
+                            // Stable sentinel so send/receive always lands on the latest bubble.
+                            Color.clear
+                                .frame(height: 1)
+                                .id(Self.messagesBottomAnchorId)
                         }
                         .padding(.horizontal, horizontalMessagePadding(for: geometry.size.width))
                         .padding(.vertical, 10)
                     }
+                    .defaultScrollAnchor(.bottom)
                     .onAppear {
-                        guard let lastId = viewModel.messages.last?.id else { return }
-                        DispatchQueue.main.async {
-                            scrollToBottomIfNeeded(proxy: proxy, messageId: lastId)
-                        }
+                        scrollToLatestMessage(proxy: proxy, animated: false)
                     }
-                    .onChange(of: viewModel.messages.count) { _, _ in
-                        if let lastId = viewModel.messages.last?.id {
-                            scrollToBottomIfNeeded(proxy: proxy, messageId: lastId)
+                    .onChange(of: viewModel.messages.last?.stableChatRowId) { _, _ in
+                        scrollToLatestMessage(proxy: proxy, animated: true)
+                    }
+                    .onChange(of: viewModel.scrollToBottomToken) { _, _ in
+                        scrollToLatestMessage(proxy: proxy, animated: true)
+                    }
+                    .onChange(of: composerFocused) { _, focused in
+                        if focused {
+                            scrollToLatestMessage(proxy: proxy, animated: true)
                         }
                     }
                 }
@@ -175,12 +183,18 @@ struct ConversationDetailView: View {
         }
     }
 
-    private func scrollToBottomIfNeeded(proxy: ScrollViewProxy, messageId: String) {
-        if reduceMotion {
-            proxy.scrollTo(messageId, anchor: .bottom)
-        } else {
-            withAnimation {
-                proxy.scrollTo(messageId, anchor: .bottom)
+    private static let messagesBottomAnchorId = "conversation-messages-bottom"
+
+    private func scrollToLatestMessage(proxy: ScrollViewProxy, animated: Bool) {
+        let scroll = {
+            proxy.scrollTo(Self.messagesBottomAnchorId, anchor: .bottom)
+        }
+        // Wait one run loop so LazyVStack has laid out the newly appended row.
+        DispatchQueue.main.async {
+            if !animated || reduceMotion {
+                scroll()
+            } else {
+                withAnimation(.easeOut(duration: 0.18), scroll)
             }
         }
     }
@@ -213,7 +227,7 @@ struct ConversationDetailView: View {
             }
         }
         .padding(.top, startsRun ? 7 : 2)
-        .id(message.id ?? "\(message.timestamp?.dateValue().timeIntervalSince1970 ?? 0)")
+        .id(message.stableChatRowId)
     }
 
     @ViewBuilder

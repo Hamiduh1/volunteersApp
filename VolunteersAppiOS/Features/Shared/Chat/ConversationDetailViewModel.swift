@@ -51,6 +51,8 @@ final class ConversationDetailViewModel: ObservableObject {
     private let locallyDismissedCallCooldown: TimeInterval = 15
     @Published private(set) var conversation: ChatConversationRecord?
     @Published private(set) var messages: [ChatMessageRecord] = []
+    /// Bumped on send so the transcript scrolls to the latest bubble immediately.
+    @Published private(set) var scrollToBottomToken: UInt = 0
     @Published var composerText = ""
     @Published private(set) var isUploadingMedia = false
     @Published private(set) var isImportingMedia = false
@@ -78,6 +80,8 @@ final class ConversationDetailViewModel: ObservableObject {
     private var receiptMarkTask: Task<Void, Never>?
     /// First snapshot after the listener starts is treated as baseline (no beep). Afterwards, new doc ids from others trigger a beep.
     private var messageSoundBaselineIds: Set<String>?
+    /// Locally appended rows that have not been confirmed by the Firestore listener yet.
+    private var optimisticMessageIds: Set<String> = []
     /// Mirrors `pendingMedia?.uploadSourceFileURL` so `deinit` can drop temp files without touching MainActor state.
     nonisolated(unsafe) private var pendingUploadSourceFileURLForDealloc: URL?
     private var locallyDismissedCallSessionIds: [String: Date] = [:]
@@ -333,7 +337,11 @@ final class ConversationDetailViewModel: ObservableObject {
             onChange: { [weak self] loadedMessages in
                 Task { @MainActor in
                     guard let self else { return }
-                    self.messages = loadedMessages
+                    let previousLastId = self.messages.last?.stableChatRowId
+                    self.messages = self.mergingOptimisticMessages(with: loadedMessages)
+                    if self.messages.last?.stableChatRowId != previousLastId {
+                        self.scrollToBottomToken &+= 1
+                    }
                     self.handleIncomingMessageSoundIfNeeded(loadedMessages: loadedMessages, currentUid: user.uid)
                     self.markReceiptsIfNeeded(user: user, conversationId: cleanConversationId)
                 }
@@ -576,6 +584,12 @@ final class ConversationDetailViewModel: ObservableObject {
                 pendingMedia = nil
                 composerText = ""
                 replyingTo = nil
+                let optimisticId = appendOptimisticMediaMessage(
+                    sender: user,
+                    draft: draft,
+                    caption: text,
+                    replyTo: replySnapshot
+                )
                 do {
                     try await repository.sendMediaMessage(
                         conversationId: resolvedConversationId,
@@ -597,6 +611,7 @@ final class ConversationDetailViewModel: ObservableObject {
                     draft.cleanupTemporaryFileIfNeeded()
                     pendingUploadSourceFileURLForDealloc = nil
                 } catch {
+                    removeOptimisticMessage(id: optimisticId)
                     setPendingMedia(draft)
                     composerText = text
                     replyingTo = replySnapshot
@@ -609,6 +624,11 @@ final class ConversationDetailViewModel: ObservableObject {
             let replySnapshot = replyingTo
             replyingTo = nil
             composerText = ""
+            let optimisticId = appendOptimisticTextMessage(
+                sender: user,
+                text: text,
+                replyTo: replySnapshot
+            )
             do {
                 try await repository.sendMessage(
                     conversationId: resolvedConversationId,
@@ -618,6 +638,7 @@ final class ConversationDetailViewModel: ObservableObject {
                     skipAccessValidation: conversation != nil
                 )
             } catch {
+                removeOptimisticMessage(id: optimisticId)
                 composerText = text
                 replyingTo = replySnapshot
                 throw error
@@ -944,5 +965,166 @@ final class ConversationDetailViewModel: ObservableObject {
 
     func isInitiatingAnyCall(conversationId: String) -> Bool {
         isInitiatingOutboundCall(conversationId: conversationId)
+    }
+
+    private func requestScrollToLatest() {
+        scrollToBottomToken &+= 1
+    }
+
+    @discardableResult
+    private func appendOptimisticTextMessage(
+        sender: AppSessionUser,
+        text: String,
+        replyTo: ChatMessageRecord?
+    ) -> String {
+        let id = "local-\(UUID().uuidString)"
+        let sentAtMs = Int64(Date().timeIntervalSince1970 * 1000)
+        optimisticMessageIds.insert(id)
+        messages.append(ChatMessageRecord(
+            id: id,
+            senderId: sender.uid,
+            senderDisplayName: senderDisplayName(for: sender),
+            messageText: text,
+            text: text,
+            timestamp: Timestamp(date: Date()),
+            isRead: false,
+            deliveredTo: [:],
+            readBy: [:],
+            messageType: "TEXT",
+            clientSentAtMs: sentAtMs,
+            storagePath: nil,
+            mediaUrl: nil,
+            mediaType: nil,
+            mediaStoragePath: nil,
+            replyToMessageId: replyTo?.id,
+            replyToText: replyTo?.messageText ?? replyTo?.text,
+            replyToSenderId: replyTo?.senderId,
+            replyToSenderName: replyTo?.senderDisplayName,
+            isDeleted: false,
+            deletedAt: nil,
+            deletedBy: nil
+        ))
+        requestScrollToLatest()
+        return id
+    }
+
+    @discardableResult
+    private func appendOptimisticMediaMessage(
+        sender: AppSessionUser,
+        draft: PendingChatMediaDraft,
+        caption: String,
+        replyTo: ChatMessageRecord?
+    ) -> String {
+        let id = "local-\(UUID().uuidString)"
+        let sentAtMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let mediaType = draft.type.rawValue
+        let previewText: String = {
+            let clean = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty { return clean }
+            switch draft.type {
+            case .image: return "Photo"
+            case .video: return "Video"
+            case .audio: return "Voice message"
+            }
+        }()
+        optimisticMessageIds.insert(id)
+        messages.append(ChatMessageRecord(
+            id: id,
+            senderId: sender.uid,
+            senderDisplayName: senderDisplayName(for: sender),
+            messageText: previewText,
+            text: previewText,
+            timestamp: Timestamp(date: Date()),
+            isRead: false,
+            deliveredTo: [:],
+            readBy: [:],
+            messageType: mediaType.uppercased(),
+            clientSentAtMs: sentAtMs,
+            storagePath: nil,
+            mediaUrl: nil,
+            mediaType: mediaType,
+            mediaStoragePath: nil,
+            replyToMessageId: replyTo?.id,
+            replyToText: replyTo?.messageText ?? replyTo?.text,
+            replyToSenderId: replyTo?.senderId,
+            replyToSenderName: replyTo?.senderDisplayName,
+            isDeleted: false,
+            deletedAt: nil,
+            deletedBy: nil
+        ))
+        requestScrollToLatest()
+        return id
+    }
+
+    private func removeOptimisticMessage(id: String) {
+        optimisticMessageIds.remove(id)
+        messages.removeAll { $0.id == id }
+    }
+
+    private func mergingOptimisticMessages(with loadedMessages: [ChatMessageRecord]) -> [ChatMessageRecord] {
+        guard !optimisticMessageIds.isEmpty else { return loadedMessages }
+
+        var remainingOptimisticIds = optimisticMessageIds
+        let pending = messages.filter { message in
+            guard let id = message.id, remainingOptimisticIds.contains(id) else { return false }
+            let body = ((message.messageText ?? message.text) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let sender = (message.senderId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let sentAt = message.clientSentAtMs ?? 0
+            let confirmed = loadedMessages.contains { server in
+                let serverSender = (server.senderId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard serverSender == sender else { return false }
+                let serverBody = ((server.messageText ?? server.text) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let sameBody = !body.isEmpty && serverBody == body
+                let closeTime: Bool = {
+                    guard let serverSentAt = server.clientSentAtMs else { return true }
+                    return abs(serverSentAt - sentAt) < 15_000
+                }()
+                let sameMediaType = (server.mediaType ?? "").lowercased() == (message.mediaType ?? "").lowercased()
+                return (sameBody || (!(message.mediaType ?? "").isEmpty && sameMediaType && closeTime)) && closeTime
+            }
+            if confirmed {
+                remainingOptimisticIds.remove(id)
+                return false
+            }
+            return true
+        }
+        optimisticMessageIds = remainingOptimisticIds
+        guard !pending.isEmpty else { return loadedMessages }
+
+        return (loadedMessages + pending).sorted {
+            Self.threadSortDate($0) < Self.threadSortDate($1)
+        }
+    }
+
+    private static func threadSortDate(_ message: ChatMessageRecord) -> Date {
+        if let timestamp = message.timestamp { return timestamp.dateValue() }
+        if let sentAtMs = message.clientSentAtMs {
+            return Date(timeIntervalSince1970: Double(sentAtMs) / 1000)
+        }
+        return .distantFuture
+    }
+
+    private func senderDisplayName(for sender: AppSessionUser) -> String {
+        let emailLocal = (sender.email ?? "")
+            .split(separator: "@")
+            .first
+            .map(String.init)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !emailLocal.isEmpty { return emailLocal }
+        return "You"
+    }
+}
+
+extension ChatMessageRecord {
+    /// Stable identity for transcript rows (including optimistic local sends).
+    var stableChatRowId: String {
+        if let id, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return id
+        }
+        let sent = clientSentAtMs ?? Int64((timestamp?.dateValue().timeIntervalSince1970 ?? 0) * 1000)
+        let body = ((messageText ?? text) ?? "").prefix(48)
+        return "anon-\(senderId ?? "")-\(sent)-\(body)"
     }
 }
