@@ -438,6 +438,12 @@ final class OrganizerRepository {
             "lastUpdatedAt": FieldValue.serverTimestamp()
         ], merge: true)
 
+        let organizerSnap = try await organizerRef.getDocument()
+        if !organizerSnap.exists {
+            try await AuthService.shared.enrollAsOrganizer(
+                organizationName: cleanOrg.isEmpty ? "Organizer" : cleanOrg
+            )
+        }
         try await organizerRef.setData([
             "uid": uid,
             "name": cleanName,
@@ -485,6 +491,39 @@ final class OrganizerRepository {
         let cleanLocationAddress = locationAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanRequirements = requirements.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanContactInfo = contactInfo.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeLimit = max(volunteerLimit, 1)
+        let safePayment = max(payment, 0)
+
+        guard cleanTitle.count >= 2, cleanTitle.count <= 160 else {
+            throw NSError(
+                domain: "OrganizerRepository",
+                code: 1301,
+                userInfo: [NSLocalizedDescriptionKey: "Event title must be 2–160 characters."]
+            )
+        }
+        guard !cleanDescription.isEmpty, cleanDescription.count <= 5000 else {
+            throw NSError(
+                domain: "OrganizerRepository",
+                code: 1302,
+                userInfo: [NSLocalizedDescriptionKey: "Enter an event description (max 5,000 characters)."]
+            )
+        }
+        guard !cleanLocationName.isEmpty else {
+            throw NSError(
+                domain: "OrganizerRepository",
+                code: 1303,
+                userInfo: [NSLocalizedDescriptionKey: "Location is required."]
+            )
+        }
+
+        let organizerDoc = try await db.collection(FirestoreCollection.organizers.rawValue).document(uid).getDocument()
+        guard organizerDoc.exists else {
+            throw NSError(
+                domain: "OrganizerRepository",
+                code: 1304,
+                userInfo: [NSLocalizedDescriptionKey: "Finish organizer enrollment after verifying your account, then try again."]
+            )
+        }
 
         try await ref.setData([
             "title": cleanTitle,
@@ -495,11 +534,11 @@ final class OrganizerRepository {
             "locationAddress": cleanLocationAddress,
             "eventDateTime": Timestamp(date: eventDate),
             "eventTimestamp": Timestamp(date: eventDate),
-            "volunteerLimit": volunteerLimit,
+            "volunteerLimit": safeLimit,
             "participantsCount": 0,
             "participantsCountVersion": 2,
-            "payment": payment,
-            "eventFee": payment,
+            "payment": safePayment,
+            "eventFee": safePayment,
             "requirements": cleanRequirements,
             "contactInfo": cleanContactInfo,
             "isActive": true,
@@ -553,6 +592,30 @@ final class OrganizerRepository {
         let cleanLocationAddress = locationAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanRequirements = requirements.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanContactInfo = contactInfo.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeLimit = max(volunteerLimit, 1)
+        let safePayment = max(payment, 0)
+
+        guard cleanTitle.count >= 2, cleanTitle.count <= 160 else {
+            throw NSError(
+                domain: "OrganizerRepository",
+                code: 1301,
+                userInfo: [NSLocalizedDescriptionKey: "Event title must be 2–160 characters."]
+            )
+        }
+        guard !cleanDescription.isEmpty, cleanDescription.count <= 5000 else {
+            throw NSError(
+                domain: "OrganizerRepository",
+                code: 1302,
+                userInfo: [NSLocalizedDescriptionKey: "Enter an event description (max 5,000 characters)."]
+            )
+        }
+        guard !cleanLocationName.isEmpty else {
+            throw NSError(
+                domain: "OrganizerRepository",
+                code: 1303,
+                userInfo: [NSLocalizedDescriptionKey: "Location is required."]
+            )
+        }
 
         try await ref.setData([
             "title": cleanTitle,
@@ -563,9 +626,9 @@ final class OrganizerRepository {
             "locationAddress": cleanLocationAddress,
             "eventDateTime": Timestamp(date: eventDate),
             "eventTimestamp": Timestamp(date: eventDate),
-            "volunteerLimit": volunteerLimit,
-            "payment": payment,
-            "eventFee": payment,
+            "volunteerLimit": safeLimit,
+            "payment": safePayment,
+            "eventFee": safePayment,
             "requirements": cleanRequirements,
             "contactInfo": cleanContactInfo,
             "opportunityType": "EVENT",

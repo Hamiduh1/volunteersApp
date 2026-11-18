@@ -33,34 +33,11 @@ enum UserRoleResolver {
     }
 
     private static func organizerSignalExists(uid: String, db: Firestore) async -> Bool {
-        if await documentExists(
+        // Only the server-enrolled organizers/{uid} doc elevates role. Hosted
+        // events alone must not turn a volunteer into an organizer.
+        await documentExists(
             db.collection(FirestoreCollection.organizers.rawValue).document(uid)
-        ) {
-            return true
-        }
-
-        if await queryHasResults(
-            db.collection(FirestoreCollection.users.rawValue)
-                .document(uid)
-                .collection(FirestoreSubcollection.hostedEvents.rawValue)
-                .limit(to: 1)
-        ) {
-            return true
-        }
-
-        let queries: [Query] = [
-            db.collection(FirestoreCollection.events.rawValue)
-                .whereField("organizerId", isEqualTo: uid)
-                .limit(to: 1),
-            db.collection(FirestoreCollection.events.rawValue)
-                .whereField("organizerUid", isEqualTo: uid)
-                .limit(to: 1)
-        ]
-
-        for query in queries where await queryHasResults(query) {
-            return true
-        }
-        return false
+        )
     }
 
     private static func employerSignalExists(uid: String, db: Firestore) async -> Bool {
@@ -74,10 +51,5 @@ enum UserRoleResolver {
     private static func documentExists(_ ref: DocumentReference) async -> Bool {
         guard let snapshot = try? await ref.getDocument() else { return false }
         return snapshot.exists
-    }
-
-    private static func queryHasResults(_ query: Query) async -> Bool {
-        guard let snapshot = try? await query.getDocuments() else { return false }
-        return !snapshot.documents.isEmpty
     }
 }
