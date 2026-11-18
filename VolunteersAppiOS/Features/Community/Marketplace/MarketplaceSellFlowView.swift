@@ -669,7 +669,7 @@ struct MarketplaceSellFlowView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else if !isEditing {
-                Text("Your listing stays up for \(MarketplaceItemRecord.maxListingAgeDays) days, then it's removed automatically.")
+                Text("Your listing stays up for \(MarketplaceItemRecord.maxListingAgeDays) days. Finish Seller earnings in Payment Methods before a buyer can pay.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

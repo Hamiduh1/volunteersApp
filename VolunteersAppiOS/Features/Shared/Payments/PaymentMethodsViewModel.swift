@@ -323,7 +323,7 @@ final class PaymentMethodsViewModel: ObservableObject {
         defer { isWorking = false }
         do {
             try await repository.createConnectAccount(commerceService: commerceService)
-            // Always re-fetch. A stale cached status (or a replaced Express account)
+            // Always re-fetch. A stale cached status (or a replaced seller account)
             // must not skip the onboarding link after createConnectAccount.
             let freshStatus = try? await repository.fetchPayoutStatus()
             payoutStatus = freshStatus

@@ -330,13 +330,6 @@ final class MarketplaceViewModel: ObservableObject {
         media: [CommunityAttachmentDraft],
         condition: MarketplaceCondition? = nil
     ) async -> Bool {
-        if let setupMessage = await commercePayoutSetupMessage(
-            uid: user.uid,
-            action: "posting a marketplace item"
-        ) {
-            listingFormError = setupMessage
-            return false
-        }
         guard canCreateMarketplacePost else {
             listingFormError = marketplacePostLimitMessage
             return false
@@ -362,7 +355,12 @@ final class MarketplaceViewModel: ObservableObject {
                 media: media,
                 condition: condition
             )
-            statusMessage = "Your listing is live."
+            // Connect is required when a buyer pays, not when the listing goes live.
+            if let reminder = await commercePayoutSetupReminder(uid: user.uid) {
+                statusMessage = "Your listing is live. \(reminder)"
+            } else {
+                statusMessage = "Your listing is live."
+            }
             return true
         } catch {
             listingFormError = AppErrorMapper.message(from: error)
@@ -608,20 +606,19 @@ final class MarketplaceViewModel: ObservableObject {
         }
     }
 
-    private func commercePayoutSetupMessage(uid: String, action: String) async -> String? {
+    /// Soft reminder after post — listing is allowed without Connect; checkout still needs Seller earnings.
+    private func commercePayoutSetupReminder(uid: String) async -> String? {
         do {
             let setupStatus = try await paymentsRepository.fetchCommerceSettlementSetupStatus(uid: uid)
-            // Marketplace payouts require Stripe Connect. Afriex mobile money / bank
-            // receive routes are for Send Money only and must not unlock selling.
             if setupStatus.hasStripeCommerceSettlementLane {
                 return nil
             }
             if setupStatus.stripeSupportedForProfile {
-                return "Finish Stripe seller setup in Wallet > Payment Methods (Seller earnings) before \(action). Mobile money receive routes do not pay Marketplace earnings."
+                return "Finish Seller earnings in Payment Methods before a buyer can pay. Mobile money receive routes do not pay Marketplace earnings."
             }
-            return "Marketplace seller payouts need Stripe in a supported country. Open Wallet > Payment Methods to confirm Seller earnings setup before \(action)."
+            return "Seller payouts need Stripe in a supported country. Open Payment Methods when you're ready to get paid."
         } catch {
-            return "We couldn't verify Stripe seller setup right now. Open Wallet > Payment Methods and finish Seller earnings before \(action)."
+            return "Finish Seller earnings in Payment Methods before a buyer can pay."
         }
     }
 
