@@ -328,11 +328,22 @@ final class DateRepository {
 
     func deleteDatingProfile(uid: String) async throws {
         try assertSessionUid(uid)
+        // Hide Blind Date discovery before removing Dating Loop eligibility.
+        try? await leaveBlindDate()
         try await db.collection(FirestoreCollection.datingProfiles.rawValue)
             .document(uid)
             .delete()
         try await deleteDatingPrivatePhone(uid: uid)
         try? await datingPrivateSwipesRef(uid: uid).delete()
+    }
+
+    /// Removes the member from Blind Date discovery (`status: left`).
+    func leaveBlindDate() async throws {
+        try await ensureAppCheckTokenReady()
+        _ = try await FunctionsService.shared.callMap(
+            function: .leaveBlindDate,
+            requiresAppCheck: true
+        )
     }
 
     private func datingPrivateContactRef(uid: String) -> DocumentReference {
@@ -654,25 +665,23 @@ final class DateRepository {
 
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanBio = bio.trimmingCharacters(in: .whitespacesAndNewlines)
-        let profilePictureUrl = mediaUrls.first ?? ""
-
         var payload: [String: Any] = [
             "bio": cleanBio,
             "gender": gender.rawValue,
-            "media": mediaUrls,
-            "profilePictureUrl": profilePictureUrl,
-            "updatedAt": FieldValue.serverTimestamp(),
+            "mediaUrls": Array(mediaUrls.prefix(12)),
         ]
         if !cleanName.isEmpty {
             payload["name"] = cleanName
         }
-
-        let profileRef = db.collection(FirestoreCollection.blindDateProfiles.rawValue).document(uid)
-        try await profileRef.setData(payload, merge: true)
-        // Separate write so a backend without the `lookingFor` rule never blocks the profile save.
         if let lookingFor {
-            try? await profileRef.updateData(["lookingFor": lookingFor.rawValue])
+            payload["lookingFor"] = lookingFor.rawValue
         }
+        // Media ownership is validated server-side; client Firestore media writes are denied.
+        _ = try await FunctionsService.shared.callMap(
+            function: .updateBlindDateProfile,
+            data: payload,
+            requiresAppCheck: true
+        )
     }
 
     func updateDatingLookingFor(uid: String, lookingFor: DatingLookingFor) async throws {
@@ -960,8 +969,8 @@ final class DateRepository {
         }
     }
 
-    /// Persists a Dating Loop like. The backing collection is shared with legacy invitations,
-    /// but Dating Loop likes never create or unlock a chat by themselves.
+    /// Persists a Dating Loop like via `sendDatingLike` (App Check + daily rate limits).
+    /// Dating Loop likes never create or unlock a chat by themselves.
     func sendDatingLike(
         currentUid: String,
         recipientId: String,
@@ -976,67 +985,23 @@ final class DateRepository {
             )
         }
 
-        let blockedUserIds = try await safetyRepository.fetchBlockedUserIds(uid: currentUid)
-        if blockedUserIds.contains(recipientId) {
-            throw NSError(
-                domain: "DateRepository",
-                code: 5007,
-                userInfo: [NSLocalizedDescriptionKey: "You cannot like a user you have blocked."]
-            )
-        }
-
-        async let senderProfile = db.collection(FirestoreCollection.datingProfiles.rawValue)
-            .document(currentUid)
-            .getDocument()
-        async let recipientProfile = db.collection(FirestoreCollection.datingProfiles.rawValue)
-            .document(recipientId)
-            .getDocument()
-        let (senderProfileDoc, recipientProfileDoc) = try await (senderProfile, recipientProfile)
-        guard senderProfileDoc.exists, recipientProfileDoc.exists else {
-            throw NSError(
-                domain: "DateRepository",
-                code: 5008,
-                userInfo: [NSLocalizedDescriptionKey: "This Dating Loop profile is no longer available."]
-            )
-        }
-
-        let currentUserDoc = try await db.collection(FirestoreCollection.users.rawValue)
-            .document(currentUid)
-            .getDocument()
-        let senderName =
-            (currentUserDoc.get("name") as? String)?.nonEmpty
-            ?? (currentUserDoc.get("username") as? String)?.nonEmpty
-            ?? "A User"
-        let senderPic = (currentUserDoc.get("profileImageUrl") as? String) ?? ""
-
-        let inviteRef = db.collection(FirestoreCollection.users.rawValue)
-            .document(recipientId)
-            .collection(FirestoreSubcollection.invitations.rawValue)
-            .document(currentUid)
-
-        let existing = try await inviteRef.getDocument()
-        if existing.exists {
-            if let state = datingLoopInviteState(from: existing.data() ?? [:]) {
-                return .alreadyExists(state)
-            }
-            throw NSError(
-                domain: "DateRepository",
-                code: 5005,
-                userInfo: [NSLocalizedDescriptionKey: "A chat request with this member is already pending."]
-            )
-        }
-
-        try await inviteRef.setData(
-            [
-                "senderId": currentUid,
-                "senderName": senderName,
-                "senderProfilePicUrl": senderPic,
-                "status": "pending",
-                "timestamp": FieldValue.serverTimestamp(),
-                "context": superLike ? Self.datingLoopSuperLikeContext : "Dating Loop Profile"
+        try await ensureAppCheckTokenReady()
+        let response = try await FunctionsService.shared.callMap(
+            function: .sendDatingLike,
+            data: [
+                "recipientId": recipientId,
+                "superLike": superLike
             ],
-            merge: true
+            requiresAppCheck: true
         )
+        let data = (response["data"] as? [String: Any]) ?? response
+        if (data["alreadyExists"] as? Bool) == true {
+            let status = ((data["status"] as? String) ?? "pending").lowercased()
+            if status == "accepted" || status == "matched" {
+                return .alreadyExists(.accepted(chatId: nil))
+            }
+            return .alreadyExists(.pending)
+        }
         return .created
     }
 

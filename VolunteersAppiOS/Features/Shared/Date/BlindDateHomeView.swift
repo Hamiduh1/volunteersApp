@@ -307,7 +307,14 @@ struct BlindDateHomeView: View {
                 }
             }
         case .active:
-            EmptyView()
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Your pass is active only while your Dating Loop profile stays eligible.")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.8))
+                secondaryButton("Leave Blind Date", systemImage: "eye.slash") {
+                    Task { await viewModel.leaveBlindDate() }
+                }
+            }
         }
     }
 

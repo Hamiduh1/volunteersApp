@@ -753,6 +753,18 @@ struct DateHubView: View {
                         }
                     )
 
+                    if viewModel.blindStatus == .active {
+                        Section {
+                            Text("A Blind Date pass stays active only while your Dating Loop profile remains eligible. Leaving hides you from discovery immediately.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button("Leave Blind Date", role: .destructive) {
+                                Task { await viewModel.leaveBlindDate() }
+                            }
+                            .disabled(viewModel.isProcessingBlindPayment)
+                        }
+                    }
+
                     Section("Blind Date Screen") {
                         loopContentCard(tint: .purple) {
                             if viewModel.blindStatus == .matched {

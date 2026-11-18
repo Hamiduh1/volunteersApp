@@ -1152,6 +1152,7 @@ final class DateHubViewModel {
         do {
             try await repository.deleteDatingProfile(uid: user.uid)
             myDatingProfile = nil
+            myBlindProfile = nil
             clearAgeVerificationStorage()
             hasVerifiedAge = false
             profileName = ""
@@ -1164,9 +1165,26 @@ final class DateHubViewModel {
             profilePrompts = []
             profileJobTitle = ""
             profileSchool = ""
-            statusMessage = "Dating profile deleted."
+            statusMessage = "Dating profile deleted. Blind Date is hidden from discovery."
             let (profiles, _) = try await repository.fetchDatingProfiles(currentUid: user.uid, limit: datingProfilesLimit)
             datingProfiles = profiles
+            await reloadBlindDateState()
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    /// Leaves Blind Date discovery. Pass stays inactive until join/rejoin with an eligible Dating Loop profile.
+    func leaveBlindDate() async {
+        guard !isProcessingBlindPayment else { return }
+        isProcessingBlindPayment = true
+        errorMessage = nil
+        statusMessage = nil
+        defer { isProcessingBlindPayment = false }
+        do {
+            try await repository.leaveBlindDate()
+            statusMessage = "Profile hidden. You left Blind Date discovery."
+            await reloadBlindDateState()
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }

@@ -92,10 +92,13 @@ enum CallableFunction: String, CaseIterable {
     case submitAIAssistantEscalation
     case bootstrapOwnerSelf
     case joinBlindDate
+    case leaveBlindDate
+    case updateBlindDateProfile
     case acceptBlindDateInvitation
     case startBlindDateMatchChat
     case declineBlindDateInvitation
     case rejoinBlindDate
+    case sendDatingLike
     case requestMarketplacePurchase
     case requestGarageSalePurchase
     case getPlatformFeeMobileMoneyOptions
