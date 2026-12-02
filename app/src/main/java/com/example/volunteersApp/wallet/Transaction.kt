@@ -35,6 +35,7 @@ data class Transaction(
     val targetCurrency: String? = null, // e.g., "UGX" for a mobile money transfer
     val creditedAmount: Double = 0.0,   // The final amount credited in the target currency
     val payoutRequestId: String? = null,
+    val collectionRequestId: String? = null,
     val processedAt: Date? = null,
 
     /** Original send loop: APP_USER, MOBILE_MONEY, or BANK (when persisted by backend). */
@@ -43,6 +44,8 @@ data class Transaction(
     val beneficiaryId: String? = null,
     val recipientName: String? = null,
     val recipientCountry: String? = null,
+    val recipientPhone: String? = null,
+    val recipientNetwork: String? = null,
     val destinationRoute: String? = null,
     val sourceCurrency: String? = null,
     val destinationCurrency: String? = null,
@@ -99,6 +102,8 @@ data class Beneficiary(
     val accountRouteVerified: Boolean = false,
     // Server-only marker shared by iOS and Android after provider verification.
     val isVerified: Boolean = false,
+    /** Pending Afriex resolve marker (e.g. PENDING_AFRIEX_PAYOUT_VALIDATION). */
+    val providerRouteValidation: String? = null,
     val providerVerifiedAtMs: Long = 0L,
     // Server-generated identity for a provider-verified route. It lets iOS and
     // Android recognize the same saved recipient without another lookup.
@@ -222,6 +227,7 @@ internal fun DocumentSnapshot.toSharedBeneficiary(): Beneficiary {
         accountNameVerified = flag("accountNameVerified"),
         accountRouteVerified = flag("accountRouteVerified"),
         isVerified = serverMarkedVerified,
+        providerRouteValidation = text("providerRouteValidation"),
         providerVerifiedAtMs = milliseconds(
             "providerVerifiedAtMs",
             "providerVerifiedAt",
@@ -242,6 +248,7 @@ internal fun Beneficiary.hasReusableProviderVerificationProof(): Boolean {
     // A verified-looking draft is not a saved recipient and must never opt into
     // the transfer-time verification-reuse path.
     if (id.isBlank()) return false
+    if (afriexBeneficiaryDestinationRoute(type) == "MOBILE_MONEY" && hasPendingMobileMoneyRoute(this)) return false
     val status = verificationStatus.orEmpty().uppercase(Locale.US)
     val verifiedStatus = status in setOf(
         "VERIFIED",

@@ -52,6 +52,22 @@ but is not sent to the documented Mobile Money resolve request.
 | Successful response without a name outside `NG`/`GH` | Expected route-only validation. | Let the user confirm the entered name and save the verified route. |
 | Generic provider-unavailable response | Afriex could not complete route validation at that time. It is not fixed by adding name-enquiry fields or requesting extra permissions. | Retry later; if persistent, send Afriex the redacted timestamp, ISO2 country, provider code, and HTTP status. |
 
+### Saved-recipient Confirm during a resolve outage (2026-12-02)
+
+`refreshSavedBeneficiaryVerification` (the "Confirm saved recipient" action)
+handles a resolve 5xx/timeout as follows:
+
+- Corridors **without** name enquiry (everything except `NG` and `GH`): the
+  sender's explicit confirmation is accepted and the recipient is stored as
+  `VERIFIED_AFRIEX_ROUTE_CUSTOMER_CONFIRMED` with
+  `providerRouteValidation=AFRIEX_RESOLVE_UNAVAILABLE_CUSTOMER_CONFIRMED`.
+  That value means no provider route proof exists; Afriex validates the
+  destination again when the payout is created. Clients show "The number will
+  be checked when you send."
+- `NG` and `GH`: the recipient stays pending
+  (`PENDING_AFRIEX_ROUTE_RESOLUTION`) and cannot be quoted or paid.
+- Key/permission failures (`401`/`403`) never take the confirmation path.
+
 Afriex confirmed there are no additional Business API permissions or payload
 parameters that enable recipient-name enquiry outside `NG` and `GH`.
 

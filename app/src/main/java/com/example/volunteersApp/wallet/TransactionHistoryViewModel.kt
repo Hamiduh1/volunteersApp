@@ -11,8 +11,11 @@ import com.google.firebase.firestore.firestore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import com.example.volunteersApp.firebase.FirestoreCollection
 import com.example.volunteersApp.firebase.FirestoreSubcollection
+import com.example.volunteersApp.firebase.CallableFunction
+import com.example.volunteersApp.firebase.FunctionsClient
 
 class TransactionHistoryViewModel : ViewModel() {
     private val db = Firebase.firestore
@@ -41,7 +44,13 @@ class TransactionHistoryViewModel : ViewModel() {
     val isLoading = _isLoading.asStateFlow()
 
     private var allTransactions = emptyList<Transaction>()
+    private var pendingCollections = emptyList<Transaction>()
     private var historyListener: ListenerRegistration? = null
+    private var pendingCollectionListener: PendingTransferCollectionsListener? = null
+
+    private fun publishTransactions() {
+        _transactions.value = consolidateTransferActivity(allTransactions + pendingCollections)
+    }
 
     init {
         fetchHistory()
@@ -51,11 +60,23 @@ class TransactionHistoryViewModel : ViewModel() {
         _isLoading.value = true
         val uid = auth.currentUser?.uid
         if (uid.isNullOrBlank()) {
+            historyListener?.remove()
+            pendingCollectionListener?.remove()
+            allTransactions = emptyList()
+            pendingCollections = emptyList()
             _transactions.value = emptyList()
             _isLoading.value = false
             return
         }
         historyListener?.remove()
+        pendingCollectionListener?.remove()
+        pendingCollections = emptyList()
+        pendingCollectionListener = PendingTransferCollectionsListener(db) { pending ->
+            if (auth.currentUser?.uid == uid) {
+                pendingCollections = pending
+                publishTransactions()
+            }
+        }.also { it.start(uid) }
         attachHistoryListener(uid = uid, queryIndex = 0)
     }
 
@@ -66,6 +87,7 @@ class TransactionHistoryViewModel : ViewModel() {
         }
         val query = historyQueryBuilders[queryIndex](uid)
         historyListener = query.addSnapshotListener { snapshot, error ->
+            if (auth.currentUser?.uid != uid) return@addSnapshotListener
             if (error != null) {
                 if (queryIndex < historyQueryBuilders.lastIndex) {
                     Log.w(
@@ -87,7 +109,7 @@ class TransactionHistoryViewModel : ViewModel() {
                     doc.toObject(Transaction::class.java)?.copy(id = doc.id)
                 }
                 allTransactions = list
-                _transactions.value = consolidateTransferActivity(list)
+                publishTransactions()
             }
             _isLoading.value = false
         }
@@ -97,8 +119,25 @@ class TransactionHistoryViewModel : ViewModel() {
         fetchHistory()
     }
 
+    suspend fun refreshTransferReceipt(receipt: WalletReceiptUi): WalletReceiptUi {
+        val requestId = receipt.payoutRequestId ?: return receipt
+        runCatching {
+            FunctionsClient.callMap(CallableFunction.POLL_AFRIEX_TRANSACTION_STATUS, mapOf("payoutRequestId" to requestId))
+        }.onFailure {
+            if (it is CancellationException) throw it
+            Log.w("HistoryVM", "Transfer status refresh failed", it)
+        }
+        val result = runCatching {
+            FunctionsClient.callMap(CallableFunction.GET_WALLET_TRANSFER_RECEIPT, mapOf("payoutRequestId" to requestId))
+        }.onFailure {
+            if (it is CancellationException) throw it
+            Log.w("HistoryVM", "Transfer receipt refresh failed", it)
+        }.getOrNull()
+        return result?.let { receipt.withServerReceipt(it, receipt.statusLine) } ?: receipt
+    }
+
     fun filterHistory(filter: String) {
-        val base = consolidateTransferActivity(allTransactions)
+        val base = consolidateTransferActivity(allTransactions + pendingCollections)
         _transactions.value = if (filter == "ALL") {
             base
         } else {
@@ -109,6 +148,8 @@ class TransactionHistoryViewModel : ViewModel() {
     override fun onCleared() {
         historyListener?.remove()
         historyListener = null
+        pendingCollectionListener?.remove()
+        pendingCollectionListener = null
         super.onCleared()
     }
 }

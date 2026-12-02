@@ -123,6 +123,7 @@ compose-material-icons-extended = { group = "androidx.compose.material", name = 
 compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
 compose-ui-tooling = { group = "androidx.compose.ui", name = "ui-tooling" }
 compose-activity = { group = "androidx.activity", name = "activity-compose", version.ref = "activity" }
+compose-runtime = { group = "androidx.compose.runtime", name = "runtime" }
 compose-runtime-livedata = { group = "androidx.compose.runtime", name = "runtime-livedata" }
 compose-runtime-saveable = { group = "androidx.compose.runtime", name = "runtime-saveable" }
 navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "navigation" }

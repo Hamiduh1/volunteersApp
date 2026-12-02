@@ -93,19 +93,19 @@
     "CM", "CI", "EG", "ET", "GH", "KE", "NG", "RW", "SN", "ZA", "UG",
     "US",
     "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IE", "IT", "LV",
-    "LT", "LU", "MT", "NL", "NO", "PL", "PT", "RO", "SK", "SI", "ES", "SE", "UA", "GB",
+    "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE", "GB",
     "CN", "IN", "PK"
   ],
   "bankPayoutLiveIso2": [
     "CM", "CI", "EG", "ET", "GH", "KE", "NG", "RW", "SN", "ZA", "UG",
     "US",
     "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IE", "IT", "LV",
-    "LT", "LU", "MT", "NL", "NO", "PL", "PT", "RO", "SK", "SI", "ES", "SE", "UA", "GB",
+    "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE", "GB",
     "CN", "IN", "PK"
   ],
   "europeBankPayoutLiveIso2": [
     "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IE", "IT", "LV",
-    "LT", "LU", "MT", "NL", "NO", "PL", "PT", "RO", "SK", "SI", "ES", "SE", "UA", "GB"
+    "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE", "GB"
   ],
   "africaLocalBankPayoutLiveIso2": [
     "CM", "CI", "EG", "ET", "GH", "KE", "NG", "RW", "SN", "ZA", "UG"
@@ -196,7 +196,7 @@
     {"name": "Luxembourg", "iso2": "LU", "currency": "EUR", "region": "Europe", "deposit": {"VIRTUAL_BANK_ACCOUNT": "COMING_SOON"}, "payout": {"BANK_ACCOUNT": "LIVE", "SWIFT": "LIVE"}},
     {"name": "Malta", "iso2": "MT", "currency": "EUR", "region": "Europe", "deposit": {"VIRTUAL_BANK_ACCOUNT": "COMING_SOON"}, "payout": {"BANK_ACCOUNT": "LIVE", "SWIFT": "LIVE"}},
     {"name": "Netherlands", "iso2": "NL", "currency": "EUR", "region": "Europe", "deposit": {"VIRTUAL_BANK_ACCOUNT": "COMING_SOON"}, "payout": {"BANK_ACCOUNT": "LIVE", "SWIFT": "LIVE"}},
-    {"name": "Norway", "iso2": "NO", "currency": "EUR", "region": "Europe", "deposit": {"VIRTUAL_BANK_ACCOUNT": "COMING_SOON"}, "payout": {"BANK_ACCOUNT": "LIVE", "SWIFT": "LIVE"}},
+    {"name": "Norway", "iso2": "NO", "currency": "EUR", "region": "Europe", "deposit": {"VIRTUAL_BANK_ACCOUNT": "COMING_SOON"}, "payout": {"BANK_ACCOUNT": "COMING_SOON", "SWIFT": "LIVE"}},
     {"name": "Poland", "iso2": "PL", "currency": "EUR", "region": "Europe", "deposit": {"VIRTUAL_BANK_ACCOUNT": "COMING_SOON"}, "payout": {"BANK_ACCOUNT": "LIVE", "SWIFT": "LIVE"}},
     {"name": "Portugal", "iso2": "PT", "currency": "EUR", "region": "Europe", "deposit": {"VIRTUAL_BANK_ACCOUNT": "COMING_SOON"}, "payout": {"BANK_ACCOUNT": "LIVE", "SWIFT": "LIVE"}},
     {"name": "Romania", "iso2": "RO", "currency": "EUR", "region": "Europe", "deposit": {"VIRTUAL_BANK_ACCOUNT": "COMING_SOON"}, "payout": {"BANK_ACCOUNT": "LIVE", "SWIFT": "LIVE"}},
@@ -206,7 +206,7 @@
     {"name": "Spain", "iso2": "ES", "currency": "EUR", "region": "Europe", "deposit": {"VIRTUAL_BANK_ACCOUNT": "COMING_SOON"}, "payout": {"BANK_ACCOUNT": "LIVE", "SWIFT": "LIVE"}},
     {"name": "Sweden", "iso2": "SE", "currency": "EUR", "region": "Europe", "deposit": {"VIRTUAL_BANK_ACCOUNT": "COMING_SOON"}, "payout": {"BANK_ACCOUNT": "LIVE", "SWIFT": "LIVE"}},
     {"name": "Switzerland", "iso2": "CH", "currency": "CHF", "region": "Europe", "deposit": {}, "payout": {"SWIFT": "LIVE"}},
-    {"name": "Ukraine", "iso2": "UA", "currency": "EUR", "region": "Europe", "deposit": {"VIRTUAL_BANK_ACCOUNT": "COMING_SOON"}, "payout": {"BANK_ACCOUNT": "LIVE", "SWIFT": "LIVE"}},
+    {"name": "Ukraine", "iso2": "UA", "currency": "EUR", "region": "Europe", "deposit": {"VIRTUAL_BANK_ACCOUNT": "COMING_SOON"}, "payout": {"BANK_ACCOUNT": "COMING_SOON", "SWIFT": "LIVE"}},
     {"name": "United Kingdom", "iso2": "GB", "currency": "GBP", "region": "Europe", "deposit": {"VIRTUAL_BANK_ACCOUNT": "COMING_SOON"}, "payout": {"BANK_ACCOUNT": "LIVE", "SWIFT": "LIVE"}},
     {"name": "Australia", "iso2": "AU", "currency": "AUD", "region": "AsiaPacific", "deposit": {}, "payout": {"SWIFT": "LIVE"}},
     {"name": "Bangladesh", "iso2": "BD", "currency": "BDT", "region": "AsiaPacific", "deposit": {}, "payout": {"SWIFT": "LIVE"}},

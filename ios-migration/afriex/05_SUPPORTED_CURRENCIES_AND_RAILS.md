@@ -82,9 +82,9 @@ EUR bank payouts use **SEPA** (valid IBAN required). GBP payouts use **Faster Pa
 
 | Coverage | ISO2 list |
 | --- | --- |
-| Local bank **Live** (`BANK_ACCOUNT`) | AT, BE, BG, HR, CY, CZ, DK, EE, FI, FR, DE, GR, HU, IE, IT, LV, LT, LU, MT, NL, NO, PL, PT, RO, SK, SI, ES, SE, UA (EUR), GB (GBP) |
+| Local bank **Live** (`BANK_ACCOUNT`) | AT, BE, BG, HR, CY, CZ, DK, EE, FI, FR, DE, GR, HU, IE, IT, LV, LT, LU, MT, NL, PL, PT, RO, SK, SI, ES, SE (EUR), GB (GBP) |
 | VA deposit **Coming soon** | Same EUR countries + GB |
-| SWIFT **Live** (USD) | All local-bank countries above **plus** GI, LI, CH, RU |
+| SWIFT **Live** (USD) | All local-bank countries above **plus** NO, UA, GI, LI, CH, RU |
 
 ## Asia & Pacific
 
@@ -142,10 +142,16 @@ Distinct from SWIFT. Use local bank when the recipient country supports `BANK_AC
 | --- | --- |
 | Africa (11) | CM, CI, EG, ET, GH, KE, NG, RW, SN, ZA, UG |
 | Americas (1) | US |
-| Europe (30) | AT, BE, BG, HR, CY, CZ, DK, EE, FI, FR, DE, GR, HU, IE, IT, LV, LT, LU, MT, NL, NO, PL, PT, RO, SK, SI, ES, SE, UA, GB |
+| Europe (28) | AT, BE, BG, HR, CY, CZ, DK, EE, FI, FR, DE, GR, HU, IE, IT, LV, LT, LU, MT, NL, PL, PT, RO, SK, SI, ES, SE, GB |
 | Asia (3) | CN, IN, PK |
 
 **VolunteersApp Bank Account loop:** prefer **Local Bank** when `localBankPayoutLiveIso2` includes the recipient country; use **SWIFT Bank** for SWIFT-covered countries without local bank.
+
+> **Current provider status:** Norway (NO) and Ukraine (UA) local-bank payout are **Coming soon**. They remain available through the USD SWIFT rail, subject to the required SWIFT recipient details.
+
+> **Production pricing gate:** a local-bank route may be shown by Afriex's provider catalog, but Send Money may quote it only when its agreed provider fee is present in Schedule 1 or in the server-owned corridor-fee configuration. The Android default picker exposes the five priced bank corridors: Egypt, Ghana, Kenya, Nigeria, and South Africa.
+
+> **Card funding scope:** `STRIPE_CARD_COLLECTION_COUNTRIES` restricts the destination country only when the resolved delivery rail is mobile money, including an App User receiving through mobile money. Local-bank and SWIFT deliveries do not use this 19-country list; their separate corridor, verification, and pricing checks still apply. All card-funded sends still require Stripe remittance approval and a charge-ready card. This list is not a sender card issuer-country list.
 
 ---
 

@@ -125,7 +125,11 @@ fun Transaction.toWalletReceiptUi(): WalletReceiptUi {
         amountLine = signedAmount,
         statusLine = normalizeTransferStatus(status),
         dateTimeLine = dateText,
-        recipientLine = sanitizedNote?.takeIf { it.isNotBlank() } ?: "Recipient route",
+        recipientLine = listOfNotNull(
+            recipientName?.takeIf { it.isNotBlank() },
+            listOfNotNull(recipientNetwork, recipientPhone).filter { it.isNotBlank() }.joinToString(" ")
+                .takeIf { it.isNotBlank() },
+        ).joinToString(" · ").ifBlank { sanitizedNote?.takeIf { it.isNotBlank() } ?: "Recipient route" },
         fundingLine = sanitizeCustomerFacingProviderText(
             receiptFundingMethod(this).removePrefix("Funding: ")
         ),
@@ -133,6 +137,7 @@ fun Transaction.toWalletReceiptUi(): WalletReceiptUi {
             receiptDeliveryRoute(this).removePrefix("Delivery: ")
         ),
         referenceLine = payoutRequestId ?: id.ifBlank { "Reference pending" },
+        payoutRequestId = payoutRequestId?.trim()?.takeIf { it.isNotEmpty() },
         noteLine = sanitizedNote,
         messageLine = if (WalletProductReleasePolicy.isTransactionOnlyRelease) {
             "Open Activity again to refresh delivery status."
@@ -154,6 +159,7 @@ fun buildWalletTransferReceipt(
     sendLane: String? = null,
     totalFee: Double? = null,
     totalDebit: Double? = null,
+    quote: WalletTransferQuote? = null,
 ): WalletReceiptUi {
     val formatter = NumberFormat.getCurrencyInstance().apply {
         currency = runCatching { Currency.getInstance(currencyCode) }
@@ -161,7 +167,10 @@ fun buildWalletTransferReceipt(
     }
     val recipientLabel = when (val recipient = selectedRecipient) {
         is User -> {
-            val detail = recipient.email?.takeIf { it.isNotBlank() }
+            val mobileRoute = selectedRecipientMethod as? PaymentMethod.MobileMoney
+            val detail = mobileRoute?.let { listOf(it.network, it.phoneNumber).filter(String::isNotBlank).joinToString(" ") }
+                ?.takeIf { it.isNotBlank() }
+                ?: recipient.email?.takeIf { it.isNotBlank() }
                 ?: recipient.phoneNumber?.takeIf { it.isNotBlank() }
                 ?: recipient.name.orEmpty()
             listOfNotNull(
@@ -202,6 +211,23 @@ fun buildWalletTransferReceipt(
             recipientMethod = selectedRecipientMethod,
         ),
         referenceLine = reference,
+        payoutRequestId = result.payoutRequestId?.trim()?.takeIf { it.isNotEmpty() },
+        recipientAmountLine = quote?.let { q ->
+            val value = q.recipientAmount ?: q.targetAmount
+            val code = q.recipientCurrency ?: q.targetCurrency
+            if (value != null && !code.isNullOrBlank()) {
+                "$code ${NumberFormat.getNumberInstance().format(value)}"
+            } else null
+        },
+        fxRateLine = quote?.let { q ->
+            val rate = q.fxRate
+            val source = q.sourceCurrency ?: q.debitCurrency
+            val target = q.recipientCurrency ?: q.targetCurrency
+            if (rate != null && rate > 0 && !source.isNullOrBlank() && !target.isNullOrBlank()) {
+                val rateFormatter = NumberFormat.getNumberInstance().apply { maximumFractionDigits = 8 }
+                "1 $source = ${rateFormatter.format(rate)} $target"
+            } else null
+        },
         noteLine = transferNote.takeIf { it.isNotBlank() },
         messageLine = result.message?.let { sanitizeCustomerFacingProviderText(it) },
         countryFlag = country?.let { countryFlag(it) },

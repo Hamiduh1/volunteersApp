@@ -47,6 +47,9 @@ data class WalletReceiptUi(
     val fundingLine: String,
     val deliveryLine: String,
     val referenceLine: String,
+    val payoutRequestId: String? = null,
+    val recipientAmountLine: String? = null,
+    val fxRateLine: String? = null,
     val noteLine: String? = null,
     val messageLine: String? = null,
     val countryFlag: String? = null,
@@ -160,6 +163,12 @@ fun WalletReceiptSheet(
                     receipt.totalDebitLine?.takeIf { it.isNotBlank() }?.let {
                         ReceiptDetailRow("Total paid", it)
                     }
+                    receipt.recipientAmountLine?.takeIf { it.isNotBlank() }?.let {
+                        ReceiptDetailRow("Recipient gets", it)
+                    }
+                    receipt.fxRateLine?.takeIf { it.isNotBlank() }?.let {
+                        ReceiptDetailRow("Exchange rate", it)
+                    }
                     ReceiptDetailRow("Status", sanitizeCustomerFacingProviderText(receipt.statusLine))
                     ReceiptDetailRow("Date", receipt.dateTimeLine)
                     ReceiptDetailRow(
@@ -191,7 +200,7 @@ fun WalletReceiptSheet(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {          
+            ) {
                 if (onRefresh != null && !receipt.isTerminal) {
                     OutlinedButton(
                         onClick = onRefresh,

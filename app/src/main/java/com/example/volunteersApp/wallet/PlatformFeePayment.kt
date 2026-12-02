@@ -45,12 +45,15 @@ data class PlatformFeePaymentChoice(
     val paymentMethodId: String? = null,
 ) {
     val isMobileMoney: Boolean
-        get() = rail == PlatformFeePaymentRail.MOBILE_MONEY && !paymentMethodId.isNullOrBlank()
+        get() = rail == PlatformFeePaymentRail.MOBILE_MONEY
 
-    fun toPayload(): Map<String, Any> = if (isMobileMoney) {
-        mapOf("paymentRail" to rail.wireValue, "paymentMethodId" to paymentMethodId.orEmpty())
-    } else {
-        mapOf("paymentRail" to PlatformFeePaymentRail.STRIPE.wireValue)
+    fun toPayload(): Map<String, Any> = when (rail) {
+        PlatformFeePaymentRail.MOBILE_MONEY -> {
+            val methodId = paymentMethodId?.trim().orEmpty()
+            require(methodId.isNotEmpty()) { "Select a mobile money payment method before continuing." }
+            mapOf("paymentRail" to rail.wireValue, "paymentMethodId" to methodId)
+        }
+        PlatformFeePaymentRail.STRIPE -> mapOf("paymentRail" to rail.wireValue)
     }
 
     companion object {
@@ -174,10 +177,6 @@ fun PlatformFeePaymentSelector(
         loading = true
         options = fetchPlatformFeeMobileMoneyOptions(kind)
         loading = false
-        val selectedId = choice.paymentMethodId
-        if (choice.isMobileMoney && options.eligibleMethods.none { it.id == selectedId }) {
-            onChoiceChange(PlatformFeePaymentChoice.Stripe)
-        }
     }
 
     Column(modifier = modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -189,6 +188,14 @@ fun PlatformFeePaymentSelector(
             detail = null,
             onClick = { onChoiceChange(PlatformFeePaymentChoice.Stripe) },
         )
+        if (!loading && choice.isMobileMoney &&
+            options.eligibleMethods.none { it.id == choice.paymentMethodId }) {
+            Text(
+                "The selected mobile money method is unavailable. Choose a payment method before continuing.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
         when {
             loading -> Row(
                 modifier = Modifier.padding(start = 12.dp, top = 4.dp),

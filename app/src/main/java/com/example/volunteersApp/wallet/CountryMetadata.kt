@@ -129,8 +129,8 @@ private val afriexBankPayoutProviderCatalogIsos = setOf(
     "CM", "CI", "EG", "ET", "GH", "KE", "NG", "RW", "SN", "ZA", "UG",
     "US",
     "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR",
-    "HU", "IE", "IT", "LV", "LT", "LU", "MT", "NL", "NO", "PL", "PT", "RO",
-    "SK", "SI", "ES", "SE", "UA", "GB",
+    "HU", "IE", "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO",
+    "SK", "SI", "ES", "SE", "GB",
     "CN", "IN", "PK"
 )
 
@@ -143,7 +143,7 @@ private val afriexBankPayoutProviderCatalogIsos = setOf(
  * must reject before funding. SWIFT remains a separately selected rail.
  */
 private val afriexLocalBankProductPayoutIsos = setOf(
-    "EG", "GH", "KE", "NG", "US", "ZA"
+    "EG", "GH", "KE", "NG", "ZA"
 )
 
 /** Afriex local-bank settlement currencies; SWIFT settlement is always USD. */

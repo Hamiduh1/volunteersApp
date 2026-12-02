@@ -54,6 +54,9 @@ sealed class PaymentMethod {
         val providerResolvedName: String? = null,
         val accountRouteVerified: Boolean = false,
         val appUserReceiveRouteVerified: Boolean = false,
+        val isVerified: Boolean = false,
+        /** Pending Afriex resolve marker (e.g. PENDING_AFRIEX_PAYOUT_VALIDATION). */
+        val providerRouteValidation: String? = null,
     ) : PaymentMethod()
 
     data class BankAccount(

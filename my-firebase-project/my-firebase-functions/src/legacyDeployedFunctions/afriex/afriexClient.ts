@@ -5,7 +5,7 @@ import {defineString} from "firebase-functions/params";
 
 // Declare the production routing values so Firebase deploys the intended
 // Afriex environment rather than relying on an inherited function revision.
-const afriexEnvironmentParam = defineString("AFRIEX_ENV", {default: "sandbox"});
+const afriexEnvironmentParam = defineString("AFRIEX_ENV", {default: "live"});
 const afriexLiveApiBaseUrlParam = defineString("AFRIEX_LIVE_API_BASE_URL", {default: ""});
 const afriexLiveApiKeyParam = defineString("AFRIEX_LIVE_API_KEY", {default: ""});
 const afriexLiveWebhookPublicKeyParam = defineString("AFRIEX_LIVE_WEBHOOK_PUBLIC_KEY", {default: ""});
@@ -142,6 +142,34 @@ export const resolveAfriexLiveMode = (): AfriexLiveMode => {
 };
 
 export const resolveAfriexEnvironment = (): AfriexEnvironment => {
+  // Live mode / live key / live URL beat a retained AFRIEX_ENV=sandbox param so
+  // Owner diagnostics and customer FX cannot stay on sandbox.api.afriex.com (~3496 UGX).
+  const liveModeRaw = firstNonEmpty(
+    process.env.AFRIEX_LIVE_MODE,
+    process.env.AFRIEX_PRODUCT_MODE
+  ).toLowerCase();
+  const liveModeEnabled = [
+    "1", "true", "enabled", "live", "prod", "production",
+    "transaction_only", "transaction-only", "hosted_wallet", "hosted", "wallet",
+  ].includes(liveModeRaw);
+  const liveApiKey = firstNonEmpty(
+    process.env.AFRIEX_LIVE_API_KEY,
+    afriexLiveApiKeyParam.value(),
+    process.env.MOBILE_MONEY_PROVIDER_LIVE_API_KEY
+  );
+  const liveBaseUrl = firstNonEmpty(
+    process.env.AFRIEX_LIVE_API_BASE_URL,
+    afriexLiveApiBaseUrlParam.value(),
+    process.env.MOBILE_MONEY_PROVIDER_LIVE_API_BASE_URL
+  ).toLowerCase();
+  if (
+    liveModeEnabled ||
+    liveApiKey.startsWith("sk_live_") ||
+    (liveBaseUrl.includes("api.afriex.com") && !liveBaseUrl.includes("sandbox."))
+  ) {
+    return "live";
+  }
+
   const explicit = firstNonEmpty(
     process.env.AFRIEX_ENV,
     afriexEnvironmentParam.value()

@@ -42,8 +42,11 @@ enum class DestinationType {
 // Functions prices and charges Send Money against the USD settlement ledger.
 private const val SEND_MONEY_CHARGE_CURRENCY = "USD"
 
+private const val SAVED_RECIPIENT_PENDING_MESSAGE =
+    "Afriex could not check this mobile money number right now. The recipient stays saved as pending and was not changed. Try Confirm again later."
+
 private const val TRANSFER_OUTCOME_UNKNOWN_MESSAGE =
-    "We couldn't confirm whether this transfer went through. Check Activity for its status before sending again."
+    "We couldn't confirm this transfer. Do not send again; check Activity and contact support if no status appears."
 
 private data class PendingTransferRequest(val fingerprint: String, val id: String)
 
@@ -54,7 +57,8 @@ internal fun isTransferOutcomeUnknown(error: Throwable): Boolean {
         if (
             current is com.google.firebase.functions.FirebaseFunctionsException &&
             (current.code == com.google.firebase.functions.FirebaseFunctionsException.Code.DEADLINE_EXCEEDED ||
-                current.code == com.google.firebase.functions.FirebaseFunctionsException.Code.UNAVAILABLE)
+                current.code == com.google.firebase.functions.FirebaseFunctionsException.Code.UNAVAILABLE ||
+                current.code == com.google.firebase.functions.FirebaseFunctionsException.Code.INTERNAL)
         ) {
             return true
         }
@@ -69,7 +73,8 @@ data class TransferCompletion(
     val message: String,
     val senderTransactionId: String? = null,
     val payoutRequestId: String? = null,
-    val statusLabel: String? = null
+    val statusLabel: String? = null,
+    val outcomeUncertain: Boolean = false,
 ) {
     val reference: String?
         get() = payoutRequestId ?: senderTransactionId
@@ -131,19 +136,25 @@ internal fun transferQuoteRecipientContext(
 }
 
 private fun recipientVerificationMessage(error: Throwable?, fallback: String): String {
-    // Do not surface provider, credential, or infrastructure details from a
-    // callable failure. The server retains those details for operations logs.
+    // Do not surface provider credentials or raw infrastructure details.
+    // Keep actionable validation copy from the server when present.
     val message = error?.message?.trim()?.takeIf { it.isNotBlank() } ?: return fallback
     val normalized = message.lowercase(Locale.US)
     return when {
         normalized.contains("could not verify") && normalized.contains("mobile money") ->
             "We could not verify this mobile money destination. Check the recipient number, country, and provider, then try again. No recipient was saved."
+        normalized.contains("check the recipient number") ||
+            normalized.contains("select the recipient") ||
+            normalized.contains("choose a current") ||
+            normalized.contains("different mobile money provider") ||
+            normalized.contains("payment profile could not be matched") ||
+            normalized.contains("add your name, email") ->
+            message
         normalized.contains("temporarily unavailable") ||
             normalized.contains("upstream") ||
             normalized.contains("approval required") ||
             normalized.contains("api access") ||
             normalized.contains("api key") ||
-            normalized.contains("afriex") ||
             normalized.contains("payment-method") ||
             (normalized.contains("partner") && normalized.contains("approv")) ->
             "Recipient verification is temporarily unavailable. No recipient was saved and no funds moved. Please try again later."
@@ -196,6 +207,9 @@ class TransactViewModel : ViewModel() {
     private var methodsListener: ListenerRegistration? = null
     private var beneficiariesListener: ListenerRegistration? = null
     private var recentTxListener: ListenerRegistration? = null
+    private var pendingCollectionListener: PendingTransferCollectionsListener? = null
+    private var recentTransactionRows = emptyList<Transaction>()
+    private var pendingCollectionRows = emptyList<Transaction>()
     private var mergedDepositRequestsListener: MergedDepositRequestsListener? = null
     private var recipientMethodsListener: ListenerRegistration? = null
     private var recipientMethodsFetchJob: Job? = null
@@ -284,6 +298,7 @@ class TransactViewModel : ViewModel() {
         methodsListener?.remove()
         beneficiariesListener?.remove()
         recentTxListener?.remove()
+        pendingCollectionListener?.remove()
         mergedDepositRequestsListener?.remove()
         recipientMethodsListener?.remove()
         recipientMethodsFetchJob?.cancel()
@@ -292,6 +307,9 @@ class TransactViewModel : ViewModel() {
         methodsListener = null
         beneficiariesListener = null
         recentTxListener = null
+        pendingCollectionListener = null
+        recentTransactionRows = emptyList()
+        pendingCollectionRows = emptyList()
         mergedDepositRequestsListener = null
         recipientMethodsListener = null
         recipientMethodsFetchJob = null
@@ -833,6 +851,11 @@ class TransactViewModel : ViewModel() {
                                 mapFirstString(map, "verificationStatus", "providerVerificationStatus")
                             )
                         ),
+                    isVerified = mapFirstBoolean(map, "isVerified", "verified") ||
+                        isVerifiedSharedPaymentRoute(
+                            mapFirstString(map, "verificationStatus", "providerVerificationStatus")
+                        ),
+                    providerRouteValidation = mapFirstString(map, "providerRouteValidation").ifBlank { null },
                 )
                 else -> null
             }
@@ -954,15 +977,19 @@ class TransactViewModel : ViewModel() {
             return false
         }
 
+        // iOS WalletTransactViewModel: server payoutReady alone is enough for App User receive.
         return when (method) {
             is PaymentMethod.CreditCard -> false
             is PaymentMethod.BankAccount -> {
+                if (method.payoutReady) return true
                 // Local bank and SWIFT receive routes both use the server-issued
                 // verification flag. The callable re-resolves the rail at quote/send.
-                method.payoutReady && method.appUserReceiveRouteVerified
-            }
-            is PaymentMethod.MobileMoney -> method.payoutReady &&
                 method.appUserReceiveRouteVerified
+            }
+            is PaymentMethod.MobileMoney -> {
+                if (method.payoutReady) return true
+                method.appUserReceiveRouteVerified
+            }
             else -> false
         }
     }
@@ -1148,6 +1175,14 @@ class TransactViewModel : ViewModel() {
 
     private fun listenForRecentTransactions(userId: String) {
         recentTxListener?.remove()
+        pendingCollectionListener?.remove()
+        pendingCollectionRows = emptyList()
+        pendingCollectionListener = PendingTransferCollectionsListener(db) { pending ->
+            if (auth.currentUser?.uid == userId) {
+                pendingCollectionRows = pending
+                _uiState.update { it.copy(recentTransactions = consolidateTransferActivity(recentTransactionRows + pending)) }
+            }
+        }.also { it.start(userId) }
         attachRecentTransactionsListener(userId = userId, queryIndex = 0)
     }
 
@@ -1155,6 +1190,7 @@ class TransactViewModel : ViewModel() {
         if (queryIndex > recentTxQueryBuilders.lastIndex) return
         val query = recentTxQueryBuilders[queryIndex](userId)
         recentTxListener = query.addSnapshotListener { snapshot, error ->
+            if (auth.currentUser?.uid != userId) return@addSnapshotListener
             if (error != null) {
                 if (queryIndex < recentTxQueryBuilders.lastIndex) {
                     Log.w(
@@ -1177,7 +1213,8 @@ class TransactViewModel : ViewModel() {
                     Log.w("TransactVM", "Skipping unreadable transaction ${doc.id}", parseError)
                 }.getOrNull()
             } ?: emptyList()
-            val consolidated = consolidateTransferActivity(recent)
+            recentTransactionRows = recent
+            val consolidated = consolidateTransferActivity(recentTransactionRows + pendingCollectionRows)
             Log.d(
                 "TransactVM",
                 "Recent transactions update: userId=$userId, count=${consolidated.size}"
@@ -1339,6 +1376,10 @@ class TransactViewModel : ViewModel() {
                         accountRouteVerified = routeVerified,
                         appUserReceiveRouteVerified = routeVerified,
                         payoutReady = doc.sharedBoolean("payoutReady", "externalAccountAttached") || routeVerified,
+                        isVerified = doc.sharedBoolean("isVerified", "verified") ||
+                            isVerifiedSharedPaymentRoute(verificationStatus),
+                        providerRouteValidation = doc.sharedString("providerRouteValidation")
+                            .ifBlank { null },
                     )
                 }
                 "CARD" -> doc.toObject(PaymentMethod.CreditCard::class.java)?.copy(
@@ -1478,10 +1519,21 @@ class TransactViewModel : ViewModel() {
                         ?: beneficiary.recipientNameConfirmedAtMs,
                     accountNameVerified = result["accountNameVerified"] as? Boolean ?: beneficiary.accountNameVerified,
                     accountRouteVerified = result["accountRouteVerified"] as? Boolean ?: beneficiary.accountRouteVerified,
+                    providerRouteValidation = text("providerRouteValidation") ?: beneficiary.providerRouteValidation,
                     isVerified = result["isVerified"] as? Boolean ?: beneficiary.isVerified,
                     providerVerifiedAtMs = millis("providerVerifiedAtMs") ?: beneficiary.providerVerifiedAtMs,
                     recipientIdentityKey = text("recipientIdentityKey") ?: beneficiary.recipientIdentityKey,
                 )
+                // Afriex outage: the server keeps the recipient pending (not
+                // verified). This is a retry notice, not a failure to add it again.
+                if (afriexBeneficiaryDestinationRoute(refreshed.type) == "MOBILE_MONEY" &&
+                    !isMobileMoneyRecipientReadyToSend(refreshed)
+                ) {
+                    onComplete(null, SAVED_RECIPIENT_PENDING_MESSAGE)
+                    return@launch
+                }
+                // Outside NG/GH, Afriex resolve confirms the route only (no
+                // recipient name). Customer confirmation + route proof is enough.
                 if (!refreshed.hasReusableProviderVerificationProof()) {
                     throw IllegalStateException(
                         "This saved recipient could not be verified. Add it again with the current details."
@@ -2141,11 +2193,31 @@ class TransactViewModel : ViewModel() {
         }
     }
 
+    /**
+     * Afriex remittance requires a sender Customer (POST /customer) before recipients.
+     * Surfaces profile gaps (name/email/phone/country) before verify/save.
+     */
+    private suspend fun ensureAfriexSenderCustomer() {
+        val result = FunctionsClient.callMap(
+            CallableFunction.ENSURE_AFRIEX_CUSTOMER,
+            emptyMap<String, Any?>(),
+        )
+        val success = result?.get("success") as? Boolean ?: false
+        val customer = result?.get("customer") as? Map<*, *>
+        val customerId = (customer?.get("customerId") as? String)?.trim()
+        if (!success || customerId.isNullOrBlank()) {
+            throw IllegalStateException(
+                "Complete your name, email, mobile number, and country in Profile before adding a recipient."
+            )
+        }
+    }
+
     private suspend fun createBeneficiaryVerificationId(
         beneficiaryPayload: RecipientBeneficiaryPayload,
         amount: Double,
         reuseSavedRecipientVerification: Boolean,
     ): String {
+        ensureAfriexSenderCustomer()
         val verificationPayload = beneficiaryPayload.toMobileMoneyVerificationRequestMap(
             amount = amount,
             reuseSavedRecipientVerification = reuseSavedRecipientVerification,
@@ -2744,6 +2816,42 @@ class TransactViewModel : ViewModel() {
                     },
                     finalPayload.toMap()
                 )
+                if (resultMap?.get("success") != true) {
+                    if (resultMap?.get("success") == false) {
+                        onComplete(
+                            TransferCompletion(
+                                false,
+                                (resultMap?.get("message") as? String)
+                                    ?: "The transfer was not submitted. Review the details and try again.",
+                            )
+                        )
+                    } else {
+                        clearTransferQuote()
+                        refresh()
+                        onComplete(
+                            TransferCompletion(
+                                false,
+                                TRANSFER_OUTCOME_UNKNOWN_MESSAGE,
+                                outcomeUncertain = true,
+                            )
+                        )
+                    }
+                    return@launch
+                }
+                val payoutRequestId = (resultMap?.get("payoutRequestId") as? String)
+                    ?.trim()?.takeIf { it.isNotEmpty() }
+                if (committedFundingSourceType.startsWith("EXTERNAL_") && payoutRequestId == null) {
+                    clearTransferQuote()
+                    refresh()
+                    onComplete(
+                        TransferCompletion(
+                            false,
+                            TRANSFER_OUTCOME_UNKNOWN_MESSAGE,
+                            outcomeUncertain = true,
+                        )
+                    )
+                    return@launch
+                }
                 pendingTransferRequest = null
                 val committedBalance = (resultMap?.get("senderNewBalance") as? Number)?.toDouble()
                 if (committedBalance != null) {
@@ -2751,7 +2859,6 @@ class TransactViewModel : ViewModel() {
                 }
                 val message = resultMap?.get("message") as? String ?: "Transfer completed."
                 val senderTransactionId = resultMap?.get("senderTransactionId") as? String
-                val payoutRequestId = resultMap?.get("payoutRequestId") as? String
                 val statusLabel = when {
                     // A collection approval starts provider delivery; it is not delivery confirmation.
                     payoutRequestId != null -> "In progress"
@@ -2769,13 +2876,27 @@ class TransactViewModel : ViewModel() {
                     )
                 )
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 Log.e("TransactVM", "Cloud Function 'initiateTransfer' failed", e)
-                if (sendCallStarted && isTransferOutcomeUnknown(e)) {
+                val details = (e as? com.google.firebase.functions.FirebaseFunctionsException)
+                    ?.details as? Map<*, *>
+                val needsReconciliation = details?.get("reasonCode") == "FUNDING_RECONCILIATION_REQUIRED"
+                if (sendCallStarted && (isTransferOutcomeUnknown(e) || needsReconciliation)) {
                     // The send may have reached the server and paid out without a response.
                     // Never invite a blind retry; the kept clientRequestId makes a retry safe.
                     clearTransferQuote()
                     refresh()
-                    onComplete(TransferCompletion(false, TRANSFER_OUTCOME_UNKNOWN_MESSAGE))
+                    val payoutRequestId = (details?.get("payoutRequestId") as? String)
+                        ?.trim()?.takeIf { it.isNotEmpty() }
+                    onComplete(
+                        TransferCompletion(
+                            false,
+                            TRANSFER_OUTCOME_UNKNOWN_MESSAGE,
+                            payoutRequestId = payoutRequestId,
+                            statusLabel = if (payoutRequestId != null) "Needs support" else null,
+                            outcomeUncertain = true,
+                        )
+                    )
                     return@launch
                 }
                 when (val failure = classifyWalletTransferFailure(e)) {
@@ -3214,6 +3335,7 @@ class TransactViewModel : ViewModel() {
                     onComplete(null, "Confirm the recipient name, country, provider, and mobile number before verifying.")
                     return@launch
                 }
+                ensureAfriexSenderCustomer()
                 Log.i(
                     "TransactVM",
                     "Mobile recipient verification requested: country=$normalizedCountry, " +
@@ -3263,12 +3385,13 @@ class TransactViewModel : ViewModel() {
                 }
                 val verifiedName = (result?.get("recipientName") as? String)?.trim()
                 val accountNameVerified = result?.get("accountNameVerified") as? Boolean ?: false
-                // `canProceed` is the signed server decision that the later
-                // save callable consumes. Route-only corridors may omit, or a
-                // rolling backend revision may report, legacy route metadata
-                // that conflicts with that decision. Do not reject an approved
-                // verification on optional display metadata.
-                val accountRouteVerified = canProceed
+                // Registration may proceed as pending during a provider outage
+                // (canProceed=true, accountRouteVerified=false). Quote/send stay
+                // blocked until a later resolve succeeds — do not treat pending
+                // as a verified payout route.
+                val accountRouteVerified = isMobileMoneyRegistrationRouteVerified(
+                    canProceed, result?.get("accountRouteVerified") as? Boolean
+                )
                 val resolvedCode = (result?.get("institutionCode") as? String)
                     ?.trim()
                     ?.takeIf { it.isNotBlank() }
@@ -3277,11 +3400,10 @@ class TransactViewModel : ViewModel() {
                     ?.trim()
                     ?.takeIf { it.isNotBlank() }
                     ?: normalizedNetwork
-                if (
-                    !accountRouteVerified ||
-                    (accountNameVerified && verifiedName.isNullOrBlank())
-                ) {
-                    throw IllegalStateException("The recipient verification response is incomplete. Verify again.")
+                if (accountNameVerified && verifiedName.isNullOrBlank()) {
+                    throw IllegalStateException(
+                        "The recipient verification response is incomplete. Verify again."
+                    )
                 }
                 onComplete(
                     ResolvedMobileMoneyRecipient(
@@ -3774,6 +3896,7 @@ class TransactViewModel : ViewModel() {
                     onComplete?.invoke(null, "Authentication is still syncing. Please try again.")
                     return@launch
                 }
+                ensureAfriexSenderCustomer()
                 val route = afriexBeneficiaryDestinationRoute(beneficiary.type)
                 val isApprovedMobileRegistration =
                     route == "MOBILE_MONEY" && !beneficiary.registrationVerificationId.isNullOrBlank()
@@ -3858,19 +3981,23 @@ class TransactViewModel : ViewModel() {
                         recipientPayload,
                     )
                 }
-                // The current server returns isVerified. A rolling deployment can
-                // return only verificationStatus from the older apply callable;
-                // both values are server-issued and must say VERIFIED before the
-                // UI treats a recipient as saved.
+                // Mobile recipients require explicit server-issued verification.
                 val serverMarkedVerified = (result?.get("isVerified") as? Boolean)
-                    ?: result?.get("verificationStatus")
+                    ?: (!isApprovedMobileRegistration && (result?.get("verificationStatus")
                         ?.toString()
                         ?.trim()
                         ?.equals("VERIFIED", ignoreCase = true)
-                    ?: false
+                    ?: false))
+                val savedPendingMobileRecipient = isApprovedMobileRegistration &&
+                    result?.get("isVerified") == false &&
+                    result["accountRouteVerified"] == false &&
+                    result["providerRouteValidation"] == "PENDING_AFRIEX_PAYOUT_VALIDATION" &&
+                    result["verificationStatus"] in setOf(
+                        "PENDING_AFRIEX_ROUTE_RESOLUTION", "PENDING_PROVIDER_VERIFICATION"
+                    )
                 if (
                     (isApprovedMobileRegistration || isBankRecipientRegistration) &&
-                    !serverMarkedVerified
+                    !serverMarkedVerified && !savedPendingMobileRecipient
                 ) {
                     throw IllegalStateException("The recipient was not marked verified. Verify the recipient again.")
                 }
@@ -3933,7 +4060,9 @@ class TransactViewModel : ViewModel() {
                     recipientNameConfirmedAtMs = confirmedAtMs,
                     accountNameVerified = accountNameVerified,
                     accountRouteVerified = result?.get("accountRouteVerified") as? Boolean
-                        ?: beneficiary.accountRouteVerified,
+                        ?: if (isApprovedMobileRegistration) false else beneficiary.accountRouteVerified,
+                    providerRouteValidation = (result?.get("providerRouteValidation") as? String)
+                        ?.takeIf { it.isNotBlank() } ?: beneficiary.providerRouteValidation,
                     isVerified = if (isApprovedMobileRegistration || isBankRecipientRegistration) {
                         serverMarkedVerified
                     } else {

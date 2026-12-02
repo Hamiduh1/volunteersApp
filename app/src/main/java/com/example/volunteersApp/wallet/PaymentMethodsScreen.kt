@@ -130,12 +130,12 @@ fun PaymentMethodsScreen(
             }
         } catch (e: Exception) {
             if (showError) {
-                val message = if (e is FirebaseFunctionsException && e.code == FirebaseFunctionsException.Code.NOT_FOUND) {
+            val message = if (e is FirebaseFunctionsException && e.code == FirebaseFunctionsException.Code.NOT_FOUND) {
                     "Stripe Connect business payout setup is unavailable. Please try again later or contact support."
-                } else {
+            } else {
                     e.message ?: "Failed to load Stripe Connect status."
-                }
-                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
             }
         } finally {
             isStatusLoading = false
@@ -336,44 +336,44 @@ fun PaymentMethodsScreen(
                                 }
                             },
                         ) {
-                            ElevatedCard {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
+                        ElevatedCard {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
                                     Text("Transfer funding", fontWeight = FontWeight.Bold)
-                                    Text(
+                                Text(
                                         "Use a charge-ready card, verified US ACH bank, or eligible mobile money account to pay for Send Money. SWIFT banks are payout-only and cannot fund.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Color.Gray
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        PaymentMethodMetricPill(cardCount.toString(), "Funding Cards", Modifier.weight(1f))
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.Gray
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    PaymentMethodMetricPill(cardCount.toString(), "Funding Cards", Modifier.weight(1f))
                                         PaymentMethodMetricPill(bankCount.toString(), "Funding Banks", Modifier.weight(1f))
                                         PaymentMethodMetricPill(mobileCount.toString(), "Funding Mobile", Modifier.weight(1f))
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        OutlinedButton(
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
                                             onClick = {
                                                 expandedSection = PaymentMethodsAccordionSection.FUNDING
                                                 showAddCardDialog = true
                                             },
-                                            modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f)
                                         ) { Text("Add card", maxLines = 1) }
-                                        OutlinedButton(
+                                    OutlinedButton(
                                             onClick = {
                                                 expandedSection = PaymentMethodsAccordionSection.FUNDING
                                                 showAddBankDialog = true
                                             },
-                                            modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f)
                                         ) { Text("Link funding bank", maxLines = 1) }
                                     }
                                     OutlinedButton(
@@ -482,11 +482,11 @@ fun PaymentMethodsScreen(
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Text("Provider-verified receive route", fontWeight = FontWeight.Bold)
-                                    Text(
+                                Text(
                                         "This route is for App User delivery only. It is not a funding bank, a local or SWIFT beneficiary for Send Money, or a Stripe Connect payout account.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Color.Gray
-                                    )
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.Gray
+                                )
                                     Button(
                                         onClick = {
                                             expandedSection = PaymentMethodsAccordionSection.APP_USER_RECEIVE
@@ -584,7 +584,7 @@ fun PaymentMethodsScreen(
                             },
                         ) {
                             if (supportsStripeConnectBusinessPayouts) {
-                                ElevatedCard {
+                        ElevatedCard {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -647,6 +647,10 @@ fun PaymentMethodsScreen(
                                         "Business payouts enabled: ${if (s.payoutsEnabled) "Yes" else "No"}",
                                         style = MaterialTheme.typography.bodySmall
                                     )
+                                    Text(
+                                        "Selected service enabled: ${if (selectedCommerceService.wireValue in s.commerceServices) "Yes" else "No"}",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
                                 } else {
                                     Text(
                                         "Stripe Connect status unavailable.",
@@ -654,16 +658,19 @@ fun PaymentMethodsScreen(
                                         color = Color.Gray
                                     )
                                 }
-                                if (!isStatusLoading && payoutSetupStatus?.payoutsEnabled == true) {
+                                if (!isStatusLoading && payoutSetupStatus?.commerceReady == true &&
+                                    selectedCommerceService.wireValue in payoutSetupStatus!!.commerceServices) {
                                     Text(
                                         "Your Stripe Connect business payout route is active.",
                                         color = Color(0xFF1B5E20),
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                 }
-                                if (!isStatusLoading && payoutSetupStatus != null && !payoutSetupStatus!!.payoutsEnabled) {
+                                if (!isStatusLoading && payoutSetupStatus != null &&
+                                    (!payoutSetupStatus!!.commerceReady ||
+                                        selectedCommerceService.wireValue !in payoutSetupStatus!!.commerceServices)) {
                                     Text(
-                                        "Finish Stripe Connect setup before receiving eligible business payouts.",
+                                        "Complete Stripe setup and enable the selected service before accepting its payments.",
                                         color = MaterialTheme.colorScheme.error,
                                         style = MaterialTheme.typography.bodySmall
                                     )
@@ -701,7 +708,8 @@ fun PaymentMethodsScreen(
                                         } else {
                                             val buttonLabel = when {
                                                 isStatusLoading -> "Checking..."
-                                                payoutSetupStatus?.payoutsEnabled == true -> "Manage Business Payouts"
+                                                payoutSetupStatus?.commerceReady == true &&
+                                                    selectedCommerceService.wireValue in payoutSetupStatus!!.commerceServices -> "Manage Business Payouts"
                                                 payoutSetupStatus?.hasAccount == true -> "Continue Stripe Setup"
                                                 else -> "Set Up Business Payouts"
                                             }
@@ -740,8 +748,8 @@ fun PaymentMethodsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color.Gray,
                                 )
-                            }
                         }
+                    }
                     }
 
                     if (hasRelinkRequirement) {
@@ -979,6 +987,47 @@ private fun bankListSubtitle(kind: String, last4: String): String {
 }
 
 @Composable
+private fun SavedMethodActions(
+    methodId: String,
+    methodLabel: String,
+    isDefault: Boolean,
+    onSetDefault: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var menuOpen by remember(methodId) { mutableStateOf(false) }
+    var confirmDelete by remember(methodId) { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { menuOpen = true }) {
+            Icon(Icons.Default.MoreVert, contentDescription = "Options for $methodLabel")
+        }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text(if (isDefault) "Default method" else "Set as default") },
+                enabled = !isDefault,
+                onClick = { menuOpen = false; onSetDefault() },
+                leadingIcon = { Icon(Icons.Default.Star, contentDescription = null) },
+            )
+            DropdownMenuItem(
+                text = { Text("Remove $methodLabel") },
+                onClick = { menuOpen = false; confirmDelete = true },
+                leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+            )
+        }
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Remove $methodLabel?") },
+            text = { Text("This removes the saved method from your account. You can add it again later.") },
+            confirmButton = {
+                TextButton(onClick = { confirmDelete = false; onDelete() }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
 fun CreditCardItem(card: PaymentMethod.CreditCard, onDelete: () -> Unit, onSetDefault: () -> Unit) {
     val last4 = card.last4.takeIf { it.isNotBlank() }
         ?: card.cardNumber.filter { it.isDigit() }.takeLast(4)
@@ -1017,16 +1066,7 @@ fun CreditCardItem(card: PaymentMethod.CreditCard, onDelete: () -> Unit, onSetDe
                     Text("Default for Send Money", style = MaterialTheme.typography.labelSmall, color = WalletAccent)
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (!card.isDefault) {
-                    IconButton(onClick = onSetDefault) {
-                        Icon(Icons.Default.Star, contentDescription = "Set as default", tint = WalletAccent)
-                    }
-                }
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete card", tint = MaterialTheme.colorScheme.error)
-                }
-            }
+            SavedMethodActions(card.id, "card", card.isDefault, onSetDefault, onDelete)
         }
     }
 }
@@ -1057,12 +1097,7 @@ fun BankAccountItem(bank: PaymentMethod.BankAccount, onDelete: () -> Unit, onSet
             },
             leadingContent = { Icon(Icons.Default.AccountBalance, null, tint = WalletAccent) },
             trailingContent = {
-                Row {
-                    if (!bank.isDefault) {
-                        TextButton(onClick = onSetDefault) { Text("Set default") }
-                    }
-                    IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) }
-                }
+                SavedMethodActions(bank.id, "bank account", bank.isDefault, onSetDefault, onDelete)
             }
         )
     }
@@ -1117,7 +1152,7 @@ fun MobileMoneyItem(
                             Text(mobile.phoneNumber, style = MaterialTheme.typography.bodySmall)
                         }
                         if (mobile.registeredName.isNotBlank()) {
-                            Text(mobile.registeredName, style = MaterialTheme.typography.bodySmall)
+                        Text(mobile.registeredName, style = MaterialTheme.typography.bodySmall)
                         }
                         if (mobile.appUserReceiveRouteVerified) {
                             Text(
@@ -1133,14 +1168,7 @@ fun MobileMoneyItem(
                         )
                     }
                 }
-                Row {
-                    if (!mobile.isDefault) {
-                        TextButton(onClick = onSetDefault) { Text("Set default") }
-                    }
-                    IconButton(onClick = onDelete) {
-                        Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error)
-                    }
-                }
+                SavedMethodActions(mobile.id, "mobile money account", mobile.isDefault, onSetDefault, onDelete)
             }
 
             MobileMoneyVerificationTimeline(status = normalizedStatus)
@@ -1269,6 +1297,7 @@ fun AddCardDialog(viewModel: PaymentsViewModel, onDismiss: () -> Unit, onSaved: 
     var name by remember { mutableStateOf("") }
     var cardWidget by remember { mutableStateOf<CardInputWidget?>(null) }
     var numberError by remember { mutableStateOf<String?>(null) }
+    var offSessionConsentAccepted by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1311,6 +1340,10 @@ fun AddCardDialog(viewModel: PaymentsViewModel, onDismiss: () -> Unit, onSaved: 
                         }
                     }
                 )
+                CardOffSessionConsentCheckbox(
+                    checked = offSessionConsentAccepted,
+                    onCheckedChange = { offSessionConsentAccepted = it },
+                )
                 if (numberError != null) {
                     Text(numberError ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
@@ -1318,11 +1351,19 @@ fun AddCardDialog(viewModel: PaymentsViewModel, onDismiss: () -> Unit, onSaved: 
         },
         confirmButton = {
             Button(
-                enabled = !isSaving,
+                enabled = !isSaving && offSessionConsentAccepted,
                 onClick = {
                 if (isSaving) return@Button
                 if (name.isBlank()) {
                     Toast.makeText(context, "Cardholder name is required.", Toast.LENGTH_LONG).show()
+                    return@Button
+                }
+                if (!offSessionConsentAccepted) {
+                    Toast.makeText(
+                        context,
+                        "Confirm that this card may be saved for future transfers before continuing.",
+                        Toast.LENGTH_LONG
+                    ).show()
                     return@Button
                 }
 
@@ -1360,38 +1401,39 @@ fun AddCardDialog(viewModel: PaymentsViewModel, onDismiss: () -> Unit, onSaved: 
                     callback = object : ApiResultCallback<Token> {
                     override fun onSuccess(result: Token) {
                         val fundingTokenId = result.id
-                        scope.launch {
-                            try {
-                                val saveResult = viewModel.addPaymentMethodWithExternalAccount(
-                                    methodData = methodData,
+                                    scope.launch {
+                                        try {
+                                            val saveResult = viewModel.addPaymentMethodWithExternalAccount(
+                                                methodData = methodData,
                                     externalAccountToken = fundingTokenId
-                                )
-                                Toast.makeText(
-                                    context,
-                                    saveResult.message,
-                                    if (saveResult.success) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
-                                ).show()
-                                if (saveResult.success) {
-                                    onSaved()
+                                            )
+                                            Toast.makeText(
+                                                context,
+                                                saveResult.message,
+                                                if (saveResult.success) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
+                                            ).show()
+                                            if (saveResult.success) {
+                                                onSaved()
+                                            }
+                                        } catch (e: Exception) {
+                                            Toast.makeText(context, e.message ?: "Failed to link card.", Toast.LENGTH_LONG).show()
+                                        } finally {
+                                            isSaving = false
+                                        }
+                                    }
                                 }
-                            } catch (e: Exception) {
-                                Toast.makeText(context, e.message ?: "Failed to link card.", Toast.LENGTH_LONG).show()
-                            } finally {
-                                isSaving = false
-                            }
-                        }
-                    }
 
-                    override fun onError(e: Exception) {
+                                override fun onError(e: Exception) {
                         Toast.makeText(context, e.message ?: "Card validation failed.", Toast.LENGTH_LONG).show()
-                        isSaving = false
+                                    isSaving = false
+                                }
+                            }
+                        )
                     }
-                    }
-                )
-                }
                 cardFundingSetup.start(
                     cardParams = params,
                     cardholderName = name,
+                    offSessionConsentAccepted = true,
                     onLegacyFallback = linkWithLegacyToken
                 ) { saveResult ->
                     Toast.makeText(
@@ -1399,11 +1441,11 @@ fun AddCardDialog(viewModel: PaymentsViewModel, onDismiss: () -> Unit, onSaved: 
                         saveResult.message,
                         if (saveResult.success) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
                     ).show()
-                    isSaving = false
+                        isSaving = false
                     if (saveResult.success) {
                         onSaved()
                     }
-                }
+                    }
             }) {
                 if (isSaving) {
                     CircularProgressIndicator(
@@ -1858,6 +1900,23 @@ private fun AccountInMyNameCheckbox(checked: Boolean, onCheckedChange: (Boolean)
     ) {
         Checkbox(checked = checked, onCheckedChange = onCheckedChange)
         Text("This account is in my name", style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun CardOffSessionConsentCheckbox(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        verticalAlignment = Alignment.Top,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+    ) {
+        Checkbox(checked = checked, onCheckedChange = onCheckedChange)
+        Text(
+            "I agree this card may be saved and charged for future transfers I authorize in the app.",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(top = 12.dp),
+        )
     }
 }
 
@@ -2365,27 +2424,27 @@ fun AddBankDialog(viewModel: PaymentsViewModel, onDismiss: () -> Unit, onSaved: 
                     callback = object : ApiResultCallback<Token> {
                         override fun onSuccess(result: Token) {
                             val fundingTokenId = result.id
-                            scope.launch {
-                                try {
-                                    val saveResult = viewModel.addPaymentMethodWithExternalAccount(
-                                        methodData = methodData,
+                                        scope.launch {
+                                            try {
+                                                val saveResult = viewModel.addPaymentMethodWithExternalAccount(
+                                                    methodData = methodData,
                                         externalAccountToken = fundingTokenId
-                                    )
-                                    Toast.makeText(
-                                        context,
-                                        saveResult.message,
-                                        if (saveResult.success) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
-                                    ).show()
-                                    if (saveResult.success) {
-                                        resetDialogFields()
-                                        onSaved()
-                                    }
-                                } catch (e: Exception) {
-                                    Toast.makeText(context, e.message ?: "Failed to link bank account.", Toast.LENGTH_LONG).show()
-                                } finally {
-                                    isSaving = false
-                                }
-                            }
+                                                )
+                                                Toast.makeText(
+                                                    context,
+                                                    saveResult.message,
+                                                    if (saveResult.success) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
+                                                ).show()
+                                                if (saveResult.success) {
+                                                    resetDialogFields()
+                                                    onSaved()
+                                                }
+                                            } catch (e: Exception) {
+                                                Toast.makeText(context, e.message ?: "Failed to link bank account.", Toast.LENGTH_LONG).show()
+                                            } finally {
+                                                isSaving = false
+                                            }
+                                        }
                         }
 
                         override fun onError(e: Exception) {

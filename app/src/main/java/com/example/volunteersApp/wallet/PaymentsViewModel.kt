@@ -653,9 +653,19 @@ class PaymentsViewModel : ViewModel() {
             ?: throw IllegalStateException("Bank setup client secret was not returned.")
     }
 
-    suspend fun createCardFundingSetupIntent(): CardFundingSetupIntent {
-        val rawMap = FunctionsClient.callMap(CallableFunction.CREATE_CARD_FUNDING_SETUP_INTENT, emptyMap<String, Any>())
-            ?: throw IllegalStateException("No response from server.")
+    suspend fun createCardFundingSetupIntent(
+        offSessionConsentAccepted: Boolean,
+    ): CardFundingSetupIntent {
+        if (!offSessionConsentAccepted) {
+            throw IllegalStateException("Confirm that this card may be saved for future transfers before continuing.")
+        }
+        val rawMap = FunctionsClient.callMap(
+            CallableFunction.CREATE_CARD_FUNDING_SETUP_INTENT,
+            mapOf(
+                "offSessionConsentAccepted" to true,
+                "offSessionConsentVersion" to CallableFunction.CARD_OFF_SESSION_CONSENT_VERSION,
+            ),
+        ) ?: throw IllegalStateException("No response from server.")
         val resultMap = unwrapCallableData(rawMap) ?: rawMap
         val setupIntentId = readString(resultMap, listOf("setupIntentId"))
             ?: throw IllegalStateException("Could not initialize card verification.")
@@ -674,11 +684,20 @@ class PaymentsViewModel : ViewModel() {
     suspend fun saveCardFundingMethod(
         setupIntentId: String,
         isDefault: Boolean,
-        replacingPaymentMethodId: String?
+        replacingPaymentMethodId: String?,
+        offSessionConsentAccepted: Boolean = true,
     ): PaymentMethodActionResult {
+        if (!offSessionConsentAccepted) {
+            return PaymentMethodActionResult(
+                success = false,
+                message = "Confirm that this card may be saved for future transfers before continuing.",
+            )
+        }
         val payload = mutableMapOf<String, Any>(
             "setupIntentId" to setupIntentId,
-            "isDefault" to isDefault
+            "isDefault" to isDefault,
+            "offSessionConsentAccepted" to true,
+            "offSessionConsentVersion" to CallableFunction.CARD_OFF_SESSION_CONSENT_VERSION,
         )
         replacingPaymentMethodId?.trim()?.takeIf { it.isNotBlank() }?.let {
             payload["replacingPaymentMethodId"] = it
@@ -981,7 +1000,10 @@ class PaymentsViewModel : ViewModel() {
         }
     }
 
-    suspend fun requestMobileMoneyVerification(paymentMethodId: String): PaymentMethodActionResult {
+    suspend fun requestMobileMoneyVerification(
+        paymentMethodId: String,
+        verificationLocalAmount: Double? = null,
+    ): PaymentMethodActionResult {
         if (paymentMethodId.isBlank()) {
             return PaymentMethodActionResult(
                 success = false,
@@ -992,15 +1014,26 @@ class PaymentsViewModel : ViewModel() {
             val payload = hashMapOf<String, Any>(
                 "paymentMethodId" to paymentMethodId
             )
+            // iOS PaymentsRepository sends verificationLocalAmount (+ amountUsd alias) when present.
+            verificationLocalAmount?.takeIf { it > 0.0 }?.let { amount ->
+                payload["verificationLocalAmount"] = amount
+                payload["amountUsd"] = amount
+            }
             val rawMap = FunctionsClient.callMap(CallableFunction.REQUEST_MOBILE_MONEY_METHOD_VERIFICATION, payload)
                 ?: throw IllegalStateException("No response from server.")
             val resultMap = unwrapCallableData(rawMap) ?: rawMap
+            val alreadyVerified = readBoolean(resultMap, listOf("alreadyVerified"), fallback = false)
             val message = readString(resultMap, listOf("message"))
-                ?: "Mobile money number verified. A provider prompt is shown only when funding a transfer."
+                ?: if (alreadyVerified) {
+                    "Mobile money number is already verified."
+                } else {
+                    "Mobile money number verified. A provider prompt is shown only when funding a transfer."
+                }
             PaymentMethodActionResult(
                 success = true,
                 message = message,
-                paymentMethodId = paymentMethodId
+                paymentMethodId = paymentMethodId,
+                alreadyVerified = alreadyVerified,
             )
         } catch (e: Exception) {
             Log.e("PaymentsVM", "requestMobileMoneyVerification failed", e)
@@ -1138,7 +1171,9 @@ class PaymentsViewModel : ViewModel() {
         val countryCode = resolveStripeConnectCountryCode()
         return StripePayoutAvailability(
             countryCode = countryCode,
-            supported = countryCode?.let(::isSupportedBankCountryIso) == true
+            // Stripe validates Connect eligibility during onboarding; the funding-bank
+            // country list is not a reliable list of supported seller countries.
+            supported = true
         )
     }
 
@@ -1165,7 +1200,10 @@ class PaymentsViewModel : ViewModel() {
                 statusMap,
                 keys = listOf("chargesEnabled", "isChargesEnabled"),
                 fallback = false
-            )
+            ),
+            commerceReady = readBoolean(statusMap, keys = listOf("commerceReady"), fallback = false),
+            commerceServices = (statusMap?.get("commerceServices") as? List<*>)
+                ?.filterIsInstance<String>()?.toSet().orEmpty()
         )
     }
     // Remember to clean up the listener when the ViewModel is destroyed
@@ -1232,7 +1270,9 @@ data class PayoutSetupStatus(
     val hasAccount: Boolean,
     val detailsSubmitted: Boolean,
     val payoutsEnabled: Boolean,
-    val chargesEnabled: Boolean
+    val chargesEnabled: Boolean,
+    val commerceReady: Boolean,
+    val commerceServices: Set<String>
 )
 
 data class StripePayoutAvailability(

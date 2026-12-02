@@ -132,7 +132,11 @@ private fun transferLifecycleScore(transaction: Transaction): Int {
  * Transaction-only activity should show one transfer lifecycle row, not separate funding + payout legs.
  */
 fun consolidateTransferActivity(transactions: List<Transaction>): List<Transaction> {
-    val groupedByPayout = transactions
+    val normalizedTransactions = transactions.map { transaction ->
+        val collectionId = transaction.collectionRequestId?.trim().orEmpty()
+        if (collectionId.isNotEmpty()) transaction.copy(payoutRequestId = collectionId) else transaction
+    }
+    val groupedByPayout = normalizedTransactions
         .mapNotNull { tx ->
             val payoutId = tx.payoutRequestId?.trim().orEmpty()
             payoutId.takeIf { it.isNotEmpty() }?.let { it to tx }
@@ -147,7 +151,7 @@ fun consolidateTransferActivity(transactions: List<Transaction>): List<Transacti
     }
 
     val payoutIdsWithRepresentative = representativesByPayout.keys
-    val standalone = transactions.filter { tx ->
+    val standalone = normalizedTransactions.filter { tx ->
         val payoutId = tx.payoutRequestId?.trim().orEmpty()
         payoutId.isEmpty()
     }

@@ -79,20 +79,18 @@ class TransferCorridorFeeCatalogTest {
     }
 
     @Test
-    fun bankPayoutsMirrorTheFullProviderCatalogAndKeepUnpricedFeesBlocked() {
+    fun bankPayoutsStayWithinThePricedProductScope() {
         val countries = afriexBankPayoutLiveCountries()
 
-        assertEquals(45, countries.size)
-        assertTrue("Cameroon" in countries)
-        assertTrue("United States" in countries)
-        assertTrue("United Kingdom" in countries)
-        assertTrue("China" in countries)
-        assertTrue("Pakistan" in countries)
+        assertEquals(5, countries.size)
+        assertTrue("Nigeria" in countries)
+        assertTrue("Ghana" in countries)
+        assertTrue("Kenya" in countries)
+        assertTrue("South Africa" in countries)
+        assertTrue("Egypt" in countries)
+        assertFalse("United States" in countries)
         assertEquals(1.40, TransferCorridorFeeCatalog.lookupTransferFeeUsd("Ghana", "BANK"), 0.001)
         assertEquals(1.60, TransferCorridorFeeCatalog.lookupTransferFeeUsd("Egypt", "BANK"), 0.001)
-        val cameroon = TransferCorridorFeeCatalog.adminEditableCorridors()
-            .first { it.key == "CM_BANK" }
-        assertTrue(cameroon.providerFeeRequired)
     }
 
     @Test
@@ -115,7 +113,9 @@ class TransferCorridorFeeCatalogTest {
             "Zambia" to 1.65,
             "Botswana" to 1.50,
             "Benin" to 1.80,
-            "Congo (Brazzaville)" to 1.80,
+            // The app resolves this corridor through CountryMetadata ("Congo");
+            // "Congo (Brazzaville)" is only the catalog's display label.
+            "Congo" to 1.80,
         )
 
         expectedFees.forEach { (country, expectedFee) ->

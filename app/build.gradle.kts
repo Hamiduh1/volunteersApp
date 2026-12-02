@@ -69,8 +69,8 @@ android {
         applicationId = "com.volunteersapp.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 25
-        versionName = "1.0.20"
+        versionCode = 26
+        versionName = "1.0.21"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // --- Improvement 2: Set manifest placeholders here ---
         // This reads the key from the properties loaded at the top.
@@ -268,6 +268,7 @@ dependencies {
     ksp(libs.room.compiler) // CORRECTED
 
     // Jetpack Compose
+    implementation(libs.compose.runtime)
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.graphics)
     implementation(libs.compose.animation)

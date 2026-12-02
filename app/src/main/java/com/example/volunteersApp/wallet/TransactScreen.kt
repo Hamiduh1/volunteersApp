@@ -112,7 +112,8 @@ fun beneficiaryVerificationPresentation(
     beneficiary: Beneficiary,
 ): BeneficiaryVerificationPresentation {
     if (!beneficiary.hasReusableProviderVerificationProof()) {
-        return BeneficiaryVerificationPresentation("Needs verification", false)
+        // Pending route resolve, or customer confirmation still required outside NG/GH.
+        return BeneficiaryVerificationPresentation("Needs confirmation", false)
     }
     val status = beneficiary.verificationStatus.orEmpty().uppercase(Locale.US)
     return when (afriexBeneficiaryDestinationRoute(beneficiary.type)) {
@@ -120,7 +121,7 @@ fun beneficiaryVerificationPresentation(
             beneficiary.accountNameVerified ->
                 BeneficiaryVerificationPresentation("Verified recipient name", true)
             beneficiary.accountRouteVerified || status == "VERIFIED_AFRIEX_ROUTE_CUSTOMER_CONFIRMED" ->
-                BeneficiaryVerificationPresentation("Verified route; name confirmed by you", true)
+                BeneficiaryVerificationPresentation("Recipient details confirmed by you", true)
             else -> BeneficiaryVerificationPresentation("Verified recipient", true)
         }
         "BANK" -> when {
@@ -158,7 +159,7 @@ private suspend fun awaitWalletTransferReceipt(
     }
 }
 
-private fun WalletReceiptUi.withServerReceipt(
+internal fun WalletReceiptUi.withServerReceipt(
     receipt: Map<String, Any?>,
     fallbackStatus: String,
 ): WalletReceiptUi {
@@ -169,8 +170,25 @@ private fun WalletReceiptUi.withServerReceipt(
         "FAILED" -> normalizedStatus.takeIf { isTerminalTransferStatus(it) && it != "Delivered" } ?: "Failed"
         else -> normalizedStatus
     }
+    val recipientName = (receipt["recipientName"] as? String)?.trim().orEmpty()
+    val network = (receipt["network"] as? String)?.trim().orEmpty()
+    val phone = (receipt["recipientPhone"] as? String)?.trim().orEmpty()
+    val recipientDetails = listOf(recipientName, listOf(network, phone).filter { it.isNotBlank() }.joinToString(" "))
+        .filter { it.isNotBlank() }.joinToString(" · ")
+    val recipientAmount = (receipt["recipientAmount"] as? Number)?.toDouble()
+    val recipientCurrency = (receipt["recipientCurrency"] as? String)?.trim().orEmpty()
+    val rate = (receipt["fxRate"] as? Number)?.toDouble()
+    val sourceCurrency = (receipt["currency"] as? String)?.trim().orEmpty()
     return copy(
         statusLine = status,
+        recipientLine = recipientDetails.ifBlank { recipientLine },
+        recipientAmountLine = recipientAmountLine ?: if (recipientAmount != null && recipientCurrency.isNotBlank()) {
+            "$recipientCurrency ${java.text.NumberFormat.getNumberInstance().format(recipientAmount)}"
+        } else null,
+        fxRateLine = fxRateLine ?: if (rate != null && rate > 0 && sourceCurrency.isNotBlank() && recipientCurrency.isNotBlank()) {
+            val formatter = java.text.NumberFormat.getNumberInstance().apply { maximumFractionDigits = 8 }
+            "1 $sourceCurrency = ${formatter.format(rate)} $recipientCurrency"
+        } else null,
         // The callable intentionally returns customer-safe status text only.
         messageLine = (receipt["message"] as? String)
             ?.let(::sanitizeCustomerFacingProviderText)
@@ -474,6 +492,8 @@ fun TransactScreen(
     var expandedSendMoneySection by remember { mutableStateOf(SendMoneyFormSection.RECIPIENT) }
     var transferNote by remember { mutableStateOf("") }
     var flowBanner by remember { mutableStateOf<FlowBannerState?>(null) }
+    var reviewSubmissionError by remember { mutableStateOf<String?>(null) }
+    var reviewOutcomeUncertain by remember { mutableStateOf(false) }
     var appUserRecentRecipients by remember { mutableStateOf(emptyList<User>()) }
     var transferReceipt by remember { mutableStateOf<WalletReceiptUi?>(null) }
     var isReceiptRefreshing by remember { mutableStateOf(false) }
@@ -800,6 +820,7 @@ fun TransactScreen(
             sendLane = selectedLane?.name,
             totalFee = uiState.transferQuote?.customerTotalFee(),
             totalDebit = uiState.transferQuote?.resolvedTotalDebit(amountValue),
+            quote = uiState.transferQuote,
         )
     }
 
@@ -1539,7 +1560,9 @@ fun TransactScreen(
 
 
     if (showReviewSheet) {
-        SendMoneyBottomSheet(onDismissRequest = { showReviewSheet = false }) {
+        SendMoneyBottomSheet(onDismissRequest = {
+            if (!isSelectedLaneProcessing) showReviewSheet = false
+        }) {
             TransferReviewSheet(
                 selectedRecipient = selectedRecipient,
                 selectedLane = selectedLane,
@@ -1548,10 +1571,12 @@ fun TransactScreen(
                 uiState = uiState,
                 selectedSource = selectedSource,
                 isProcessing = isSelectedLaneProcessing,
+                submissionError = reviewSubmissionError,
+                outcomeUncertain = reviewOutcomeUncertain,
                 onDismiss = { showReviewSheet = false },
                 onSendNow = {
-                    showReviewSheet = false
                     val recipient = selectedRecipient ?: return@TransferReviewSheet
+                    reviewSubmissionError = null
                     lastSendAgainLane = selectedLane
                     lastSendAgainRecipient = recipient
                     viewModel.transfer(
@@ -1567,6 +1592,8 @@ fun TransactScreen(
                             tone = if (result.success) FlowBannerTone.Success else FlowBannerTone.Error
                         )
                         if (result.success) {
+                            showReviewSheet = false
+                            reviewOutcomeUncertain = false
                             transferReceipt = buildTransferReceipt(result)
                             clearActiveAmountDraft()
                             transferNote = ""
@@ -1574,6 +1601,13 @@ fun TransactScreen(
                             searchQuery = ""
                             viewModel.selectRecipientMethod(null)
                             viewModel.setDestinationType(DestinationType.BANK)
+                        } else {
+                            reviewSubmissionError = sanitizeCustomerFacingProviderText(result.message)
+                            reviewOutcomeUncertain = result.outcomeUncertain
+                            if (result.outcomeUncertain && result.payoutRequestId != null) {
+                                showReviewSheet = false
+                                transferReceipt = buildTransferReceipt(result)
+                            }
                         }
                     }
                 }
@@ -1603,12 +1637,19 @@ fun TransactScreen(
     pendingReverifyBeneficiary?.let { beneficiary ->
         val destination = (beneficiary.mobileNumber ?: beneficiary.accountNumber ?: beneficiary.phone).orEmpty()
         val provider = (beneficiary.bankName ?: beneficiary.network).orEmpty()
+        val isMobileMoney = afriexBeneficiaryDestinationRoute(beneficiary.type) == "MOBILE_MONEY"
         AlertDialog(
             onDismissRequest = { if (!isReverifyingBeneficiary) pendingReverifyBeneficiary = null },
             title = { Text("Confirm saved recipient") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Confirm these details are still correct so we can re-check this recipient with the provider.")
+                    Text(
+                        if (isMobileMoney) {
+                            "Confirm the number and network. Outside Nigeria and Ghana, Afriex does not return the recipient name — your confirmation completes verification."
+                        } else {
+                            "Confirm these details are still correct so we can re-check this recipient with the provider."
+                        }
+                    )
                     Text(beneficiary.name.ifBlank { "Recipient" }, fontWeight = FontWeight.Bold)
                     if (destination.isNotBlank()) Text(destination)
                     if (provider.isNotBlank()) Text(provider)
@@ -1625,15 +1666,32 @@ fun TransactScreen(
                         isReverifyingBeneficiary = true
                         viewModel.refreshSavedBeneficiaryVerification(beneficiary) { refreshed, error ->
                             isReverifyingBeneficiary = false
-                            pendingReverifyBeneficiary = null
                             if (refreshed != null) {
+                                pendingReverifyBeneficiary = null
                                 selectedRecipient = refreshed
-                                flowBanner = FlowBannerState("Recipient verified.", FlowBannerTone.Success)
-                            } else {
-                                replacingBeneficiaryId = beneficiary.id.takeIf { it.isNotBlank() }
-                                showRegistrationSheet = true
                                 flowBanner = FlowBannerState(
-                                    error ?: "This saved recipient needs to be added again with the current details.",
+                                    if (refreshed.accountNameVerified) {
+                                        "Recipient name verified."
+                                    } else if (
+                                        refreshed.providerRouteValidation == MM_RESOLVE_UNAVAILABLE_CUSTOMER_CONFIRMED
+                                    ) {
+                                        "Recipient details confirmed. The number will be checked when you send."
+                                    } else {
+                                        "Recipient details confirmed. Ready to receive money."
+                                    },
+                                    FlowBannerTone.Success,
+                                )
+                            } else {
+                                val message = error.orEmpty()
+                                val needsEdit = message.contains("add", ignoreCase = true) &&
+                                    message.contains("again", ignoreCase = true)
+                                if (needsEdit) {
+                                    replacingBeneficiaryId = beneficiary.id.takeIf { it.isNotBlank() }
+                                    pendingReverifyBeneficiary = null
+                                    showRegistrationSheet = true
+                                }
+                                flowBanner = FlowBannerState(
+                                    error ?: "We could not verify this saved recipient. Try Confirm & verify again.",
                                     FlowBannerTone.Info,
                                 )
                             }
@@ -1689,11 +1747,20 @@ fun TransactScreen(
                             if (savedBeneficiary != null) {
                                 replacingBeneficiaryId = null
                                 showRegistrationSheet = false
-                                selectBeneficiary(savedBeneficiary)
-                                flowBanner = FlowBannerState(
-                                    "${savedBeneficiary.name} is verified and ready to receive money.",
-                                    FlowBannerTone.Success,
-                                )
+                                if (afriexBeneficiaryDestinationRoute(savedBeneficiary.type) == "MOBILE_MONEY" &&
+                                    !isMobileMoneyRecipientReadyToSend(savedBeneficiary)
+                                ) {
+                                    flowBanner = FlowBannerState(
+                                        "Recipient saved. Retry verification before sending money.",
+                                        FlowBannerTone.Info,
+                                    )
+                                } else {
+                                    selectBeneficiary(savedBeneficiary)
+                                    flowBanner = FlowBannerState(
+                                        "${savedBeneficiary.name} is verified and ready to receive money.",
+                                        FlowBannerTone.Success,
+                                    )
+                                }
                             } else {
                                 Toast.makeText(
                                     context,
@@ -1812,10 +1879,13 @@ fun TransactScreen(
 
     transferReceipt?.let { receipt ->
         LaunchedEffect(receipt.referenceLine, receipt.isTerminal) {
-            val payoutRequestId = receipt.referenceLine.takeIf {
-                it.isNotBlank() && it != "Pending sync"
-            } ?: return@LaunchedEffect
+            val payoutRequestId = receipt.payoutRequestId ?: return@LaunchedEffect
             var latestReceipt = receipt
+            val (initialReceipt, _) = awaitWalletTransferReceipt(viewModel, payoutRequestId)
+            if (initialReceipt != null) {
+                latestReceipt = latestReceipt.withServerReceipt(initialReceipt, latestReceipt.statusLine)
+                transferReceipt = latestReceipt
+            }
             while (!latestReceipt.isTerminal) {
                 if (isReceiptRefreshing) {
                     delay(1_000L)
@@ -1852,9 +1922,7 @@ fun TransactScreen(
         }
         val refreshReceiptStatus: () -> Unit = {
             if (!isReceiptRefreshing && !receipt.isTerminal) {
-                val payoutRequestId = receipt.referenceLine.takeIf {
-                    it.isNotBlank() && it != "Pending sync"
-                }
+                val payoutRequestId = receipt.payoutRequestId
                 if (payoutRequestId != null) {
                     isReceiptRefreshing = true
                     viewModel.pollAfriexTransactionStatus(payoutRequestId) { statusMap, error ->
@@ -1915,9 +1983,7 @@ fun TransactScreen(
             },
             onSendEmail = if (receipt.isTerminal) {
                 {
-                    val payoutRequestId = receipt.referenceLine.takeIf {
-                        it.isNotBlank() && it != "Pending sync"
-                    }
+                    val payoutRequestId = receipt.payoutRequestId
                     if (payoutRequestId != null) {
                         viewModel.sendWalletTransferReceipt(payoutRequestId, "EMAIL") { ok, msg ->
                             flowBanner = FlowBannerState(msg, if (ok) FlowBannerTone.Success else FlowBannerTone.Error)
@@ -1929,9 +1995,7 @@ fun TransactScreen(
             },
             onSendSms = if (receipt.isTerminal) {
                 {
-                    val payoutRequestId = receipt.referenceLine.takeIf {
-                        it.isNotBlank() && it != "Pending sync"
-                    }
+                    val payoutRequestId = receipt.payoutRequestId
                     if (payoutRequestId != null) {
                         viewModel.sendWalletTransferReceipt(payoutRequestId, "SMS") { ok, msg ->
                             flowBanner = FlowBannerState(msg, if (ok) FlowBannerTone.Success else FlowBannerTone.Error)
@@ -1959,6 +2023,7 @@ fun AddCreditCardSheet(
     var cardholderName by remember { mutableStateOf("") }
     var cardWidget by remember { mutableStateOf<CardInputWidget?>(null) }
     var cardError by remember { mutableStateOf<String?>(null) }
+    var offSessionConsentAccepted by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1996,6 +2061,23 @@ fun AddCreditCardSheet(
             }
         )
 
+        Row(
+            verticalAlignment = Alignment.Top,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { offSessionConsentAccepted = !offSessionConsentAccepted }
+        ) {
+            Checkbox(
+                checked = offSessionConsentAccepted,
+                onCheckedChange = { offSessionConsentAccepted = it },
+            )
+            Text(
+                "I agree this card may be saved and charged for future transfers I authorize in the app.",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(top = 12.dp),
+            )
+        }
+
         if (cardError != null) {
             Text(cardError ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
@@ -2005,11 +2087,19 @@ fun AddCreditCardSheet(
                 .fillMaxWidth()
                 .height(56.dp),
             // We can simplify the enabled check as CVC isn't part of the saved data.
-            enabled = cardholderName.isNotBlank() && !isSaving,
+            enabled = cardholderName.isNotBlank() && offSessionConsentAccepted && !isSaving,
             onClick = {
                 if (isSaving) return@Button
                 if (cardholderName.isBlank()) {
                     Toast.makeText(context, "Cardholder name is required.", Toast.LENGTH_LONG).show()
+                    return@Button
+                }
+                if (!offSessionConsentAccepted) {
+                    Toast.makeText(
+                        context,
+                        "Confirm that this card may be saved for future transfers before continuing.",
+                        Toast.LENGTH_LONG
+                    ).show()
                     return@Button
                 }
 
@@ -2084,6 +2174,7 @@ fun AddCreditCardSheet(
                 cardFundingSetup.start(
                     cardParams = params,
                     cardholderName = cardholderName,
+                    offSessionConsentAccepted = true,
                     onLegacyFallback = linkWithLegacyToken
                 ) { saveResult ->
                     Toast.makeText(
@@ -4487,10 +4578,13 @@ fun BeneficiaryRegistrationSheet(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            if (resolvedMobileRecipient?.accountNameVerified == true) {
-                                "7. Recipient name verified"
-                            } else {
-                                "7. Confirm the number with the recipient"
+                            when {
+                                resolvedMobileRecipient?.accountRouteVerified != true ->
+                                    "7. Confirm and save as pending"
+                                resolvedMobileRecipient?.accountNameVerified == true ->
+                                    "7. Recipient name verified"
+                                else ->
+                                    "7. Confirm the number with the recipient"
                             },
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
@@ -4504,10 +4598,14 @@ fun BeneficiaryRegistrationSheet(
                             color = SendMoneyTextPrimary
                         )
                         Text(
-                            if (resolvedMobileRecipient?.accountNameVerified == true) {
-                                "The recipient name was confirmed for $fullPhone on ${resolvedMobileRecipient?.institutionName.orEmpty()}. This is not a phone-ownership check."
-                            } else {
-                                "No registered name was returned for $fullPhone. Confirm this number directly with the recipient before saving."
+                            when {
+                                resolvedMobileRecipient?.accountRouteVerified != true ->
+                                    "Provider confirmation is temporarily unavailable for $fullPhone. " +
+                                        "You can save this recipient as pending; Send Money stays blocked until verification succeeds."
+                                resolvedMobileRecipient?.accountNameVerified == true ->
+                                    "The recipient name was confirmed for $fullPhone on ${resolvedMobileRecipient?.institutionName.orEmpty()}. This is not a phone-ownership check."
+                                else ->
+                                    "No registered name was returned for $fullPhone. Confirm this number directly with the recipient before saving."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = SendMoneyTextSecondary
@@ -4862,6 +4960,8 @@ fun BeneficiaryRegistrationSheet(
                 "Saving recipient..."
             } else {
                 when {
+                    !isBank && resolvedMobileRecipient?.accountRouteVerified != true ->
+                        "8. Save pending recipient"
                     !isBank -> "8. Save verified recipient"
                     bankRailKind == BankRailKind.SWIFT -> "Verify & save SWIFT recipient"
                     else -> "Verify & save recipient"
@@ -5200,6 +5300,8 @@ private fun TransferReviewSheet(
     uiState: TransactUiState,
     selectedSource: PaymentMethod?,
     isProcessing: Boolean,
+    submissionError: String?,
+    outcomeUncertain: Boolean,
     onDismiss: () -> Unit,
     onSendNow: () -> Unit,
 ) {
@@ -5275,7 +5377,7 @@ private fun TransferReviewSheet(
         quote != null -> "Quote ready"
         else -> "Quote pending"
     }
-    val blockingWarning = uiState.providerBlock?.let {
+    val blockingWarning = submissionError ?: uiState.providerBlock?.let {
         sanitizeCustomerFacingProviderText(it.backendReason)
     } ?: uiState.error?.let { sanitizeCustomerFacingProviderText(it) }
 
@@ -5302,6 +5404,13 @@ private fun TransferReviewSheet(
         )
         blockingWarning?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        if (isProcessing) {
+            Text(
+                "Submitting transfer. Please wait and do not send again.",
+                style = MaterialTheme.typography.bodySmall,
+                color = SendMoneyTextSecondary,
+            )
         }
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -5375,19 +5484,24 @@ private fun TransferReviewSheet(
                 currency = runCatching { Currency.getInstance(recipientCurrency) }
                     .getOrElse { Currency.getInstance("USD") }
             }
-            ReviewDetailRow("They get", recipientFormatter.format(recipientGets))
+            ReviewDetailRow("Estimated recipient amount", recipientFormatter.format(recipientGets))
         }
         ReviewDetailRow("Quote", quoteFreshness)
+        Text(
+            "The provider rate is not reserved and may change before payout.",
+            style = MaterialTheme.typography.bodySmall,
+            color = SendMoneyTextSecondary,
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
+            OutlinedButton(onClick = onDismiss, enabled = !isProcessing, modifier = Modifier.weight(1f)) {
                 Text("Back")
             }
             Button(
                 onClick = onSendNow,
-                enabled = canConfirmSend,
+                enabled = canConfirmSend && !outcomeUncertain,
                 modifier = Modifier.weight(1f),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = reviewAccent,
@@ -6692,7 +6806,7 @@ private fun LocalSpendReferenceEntry(
                     "Card payments are charged in USD. Your card issuer may use a different FX rate or add its own fee."
             }
             Text(
-                text = "$fundingDisclosure The confirmed delivery amount and fees are shown in the live quote below.",
+                text = "$fundingDisclosure The estimated delivery amount and fees are shown in the live quote below.",
                 style = MaterialTheme.typography.labelSmall,
                 color = SendMoneyTextSecondary,
             )
@@ -6764,7 +6878,7 @@ private fun TransferAmountStep(
                 onRetry = onRetryPricing,
             )
             selectedSource == null -> TransferQuotePendingCard(
-                message = "Choose a funding method to lock your live rate, delivery amount, and all fees."
+                message = "Choose a funding method to see the current rate, estimated delivery amount, and fees."
             )
             conversionRate != null -> {
                 val pseudoState = TransactUiState(
@@ -6837,7 +6951,7 @@ private fun BankAmountStep(
         shape = RoundedCornerShape(16.dp),
         colors = bankOutlinedFieldColors(),
         supportingText = {
-            Text("Cards and US ACH are charged in USD. Your recipient amount is locked in the live quote.")
+            Text("Cards and US ACH are charged in USD. The recipient amount is an estimate and may change before payout.")
         },
     )
 
@@ -6893,7 +7007,7 @@ private fun BankAmountStep(
                 onRetry = onRetryPricing,
             )
             selectedSource == null -> TransferQuotePendingCard(
-                message = "Choose a funding method to lock your live rate, delivery amount, and all fees."
+                message = "Choose a funding method to see the current rate, estimated delivery amount, and fees."
             )
             else -> TransferQuotePendingCard(
                 message = "Live pricing is being refreshed. Keep this screen open for a moment."
@@ -7051,7 +7165,7 @@ private fun BankQuotePreviewCard(
                     currency = runCatching { Currency.getInstance(recipientCurrency) }
                         .getOrElse { Currency.getInstance("USD") }
                 }
-                QuoteAmountRow("Recipient receives", recipientFormatter.format(quote.recipientAmount), emphasized = true)
+                QuoteAmountRow("Estimated recipient amount", recipientFormatter.format(quote.recipientAmount), emphasized = true)
             }
             Text(
                 if (selectedSource is PaymentMethod.MobileMoney) {
@@ -7141,7 +7255,7 @@ private fun MobileMoneyQuotePreviewCard(
                     currency = runCatching { Currency.getInstance(recipientCurrency) }
                         .getOrElse { Currency.getInstance("USD") }
                 }
-                QuoteAmountRow("Recipient receives", recipientFormatter.format(quote.recipientAmount), emphasized = true)
+                QuoteAmountRow("Estimated recipient amount", recipientFormatter.format(quote.recipientAmount), emphasized = true)
             }
             Text(
                 if (selectedSource is PaymentMethod.MobileMoney) {
@@ -7511,7 +7625,7 @@ private fun MobileMoneyAmountStep(
                 onRetry = onRetryPricing,
             )
             selectedSource == null -> TransferQuotePendingCard(
-                message = "Choose a funding method to lock your live rate, delivery amount, and all fees."
+                message = "Choose a funding method to see the current rate, estimated delivery amount, and fees."
             )
             else -> TransferQuotePendingCard(
                 message = "Live pricing is being refreshed. Keep this screen open for a moment."
@@ -8115,7 +8229,7 @@ private fun ExchangeRateStatusCard(
                 text = if (isLoading) {
                     "Fetching your protected live rate..."
                 } else {
-                    message ?: "Preparing your secure quote. Choose funding to lock the rate and fees."
+                    message ?: "Preparing your secure quote. Choose funding to see the current rate and fees."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = SendMoneyTextPrimary
@@ -8160,7 +8274,7 @@ fun TransferQuotePreviewCard(
                 color = SendMoneyTextSecondary
             )
             Text(
-                text = "Current customer rate, delivery amount, and all fees",
+                text = "Current customer rate, estimated delivery amount, and fees. The provider rate may change before payout.",
                 style = MaterialTheme.typography.bodySmall,
                 color = SendMoneyTextSecondary,
             )
@@ -8189,7 +8303,7 @@ fun TransferQuotePreviewCard(
                         Currency.getInstance("USD")
                     }
                 }
-                QuoteAmountRow("Recipient receives", formatter.format(recipientAmount), emphasized = true)
+                QuoteAmountRow("Estimated recipient amount", formatter.format(recipientAmount), emphasized = true)
             }
             Text(
                 if (selectedSource is PaymentMethod.MobileMoney) {
@@ -8231,7 +8345,7 @@ fun ConversionPreviewCard(amount: Double, uiState: TransactUiState, recipientCou
                         color = SendMoneyTextSecondary
                     )
                     Text(
-                        text = "Choose funding to lock the customer rate and final fees before you confirm.",
+                        text = "Choose funding to review the customer rate and fees before you confirm.",
                         style = MaterialTheme.typography.bodySmall,
                         color = SendMoneyTextSecondary,
                     )

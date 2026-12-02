@@ -53,6 +53,8 @@ fun walletReceiptPrintText(receipt: WalletReceiptUi): String {
   appendLine(receipt.amountLine)
         totalFee?.let { appendLine("Total fee: $it") }
         totalPaid?.let { appendLine("Total paid: $it") }
+        receipt.recipientAmountLine?.takeIf { it.isNotBlank() }?.let { appendLine("Recipient gets: $it") }
+        receipt.fxRateLine?.takeIf { it.isNotBlank() }?.let { appendLine("Exchange rate: $it") }
         appendLine()
         appendLine("Transaction details")
         appendLine("Recipient: $recipient")
@@ -188,6 +190,14 @@ fun writeWalletReceiptPdf(context: Context, receipt: WalletReceiptUi): File {
     }
     totalPaid?.let {
         canvas.drawText("Total paid: $it", left, y, bodyPaint)
+        y += 18f
+    }
+    receipt.recipientAmountLine?.takeIf { it.isNotBlank() }?.let {
+        canvas.drawText("Recipient gets: $it", left, y, bodyPaint)
+        y += 18f
+    }
+    receipt.fxRateLine?.takeIf { it.isNotBlank() }?.let {
+        canvas.drawText("Exchange rate: $it", left, y, bodyPaint)
         y += 18f
     }
     drawLine()

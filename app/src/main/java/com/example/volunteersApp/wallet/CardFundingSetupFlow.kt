@@ -22,6 +22,7 @@ const val CARD_VERIFICATION_CANCELLED_MESSAGE = "Card verification was cancelled
 internal class PendingCardFundingSetup(
     val setupIntentId: String,
     val replacingPaymentMethodId: String?,
+    val offSessionConsentAccepted: Boolean,
     val onFinished: (PaymentMethodActionResult) -> Unit
 )
 
@@ -44,6 +45,7 @@ class CardFundingSetupFlow internal constructor(
     fun start(
         cardParams: CardParams,
         cardholderName: String,
+        offSessionConsentAccepted: Boolean,
         onLegacyFallback: () -> Unit,
         onFinished: (PaymentMethodActionResult) -> Unit
     ) {
@@ -57,9 +59,18 @@ class CardFundingSetupFlow internal constructor(
             )
             return
         }
+        if (!offSessionConsentAccepted) {
+            onFinished(
+                PaymentMethodActionResult(
+                    success = false,
+                    message = "Confirm that this card may be saved for future transfers before continuing."
+                )
+            )
+            return
+        }
         scope.launch {
             val setupIntent = try {
-                viewModel.createCardFundingSetupIntent()
+                viewModel.createCardFundingSetupIntent(offSessionConsentAccepted = true)
             } catch (e: Exception) {
                 if (e is FirebaseFunctionsException && e.code == FirebaseFunctionsException.Code.NOT_FOUND) {
                     onLegacyFallback()
@@ -82,6 +93,7 @@ class CardFundingSetupFlow internal constructor(
                     expMonth = cardParams.expMonth,
                     expYear = cardParams.expYear
                 ),
+                offSessionConsentAccepted = true,
                 onFinished = onFinished
             )
             paymentLauncher.confirm(
@@ -102,7 +114,8 @@ class CardFundingSetupFlow internal constructor(
                     viewModel.saveCardFundingMethod(
                         setupIntentId = request.setupIntentId,
                         isDefault = false,
-                        replacingPaymentMethodId = request.replacingPaymentMethodId
+                        replacingPaymentMethodId = request.replacingPaymentMethodId,
+                        offSessionConsentAccepted = request.offSessionConsentAccepted,
                     )
                 )
             }

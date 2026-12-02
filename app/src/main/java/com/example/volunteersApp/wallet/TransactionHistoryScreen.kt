@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -183,13 +185,29 @@ fun TransactionHistoryScreen(
     }
 
     selectedReceipt?.let { receipt ->
+        LaunchedEffect(receipt.payoutRequestId, receipt.isTerminal) {
+            if (receipt.payoutRequestId == null) return@LaunchedEffect
+            var latest = receipt
+            do {
+                latest = viewModel.refreshTransferReceipt(latest)
+                if (selectedReceipt?.payoutRequestId != latest.payoutRequestId) return@LaunchedEffect
+                selectedReceipt = latest
+                if (!latest.isTerminal) delay(15_000L)
+            } while (!latest.isTerminal)
+        }
         WalletReceiptSheet(
             receipt = receipt,
             onDismiss = {
                 selectedReceipt = null
                 selectedReceiptTransaction = null
             },
-            onRefresh = { viewModel.refresh() },
+            onRefresh = {
+                scope.launch {
+                    val refreshed = viewModel.refreshTransferReceipt(receipt)
+                    if (selectedReceipt?.payoutRequestId == refreshed.payoutRequestId) selectedReceipt = refreshed
+                    viewModel.refresh()
+                }
+            },
             onSendAgain = selectedReceiptTransaction?.let { tx ->
                 {
                     onSendAgain?.invoke(tx)
