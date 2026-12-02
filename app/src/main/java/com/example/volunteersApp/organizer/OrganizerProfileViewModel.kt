@@ -17,7 +17,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import com.example.volunteersApp.firebase.CallableFunction
 import com.example.volunteersApp.firebase.FirestoreCollection
+import com.example.volunteersApp.firebase.RoleCompanionEnrollment
 import com.example.volunteersApp.firebase.StorageFolder
 
 data class OrganizerProfileUiState(
@@ -97,6 +99,16 @@ class OrganizerProfileViewModel : ViewModel() {
                     "profileImageUrl" to _uiState.value.profile?.profilePictureUrl
                 )
 
+                // organizers/{uid} can only be created by enrollAsOrganizer (rules: create false),
+                // matching the iOS organizer loop. Enroll first, then merge-update client fields.
+                RoleCompanionEnrollment.ensureCompanionExists(
+                    uid = userId,
+                    companionCollection = FirestoreCollection.ORGANIZERS,
+                    enrollFunction = CallableFunction.ENROLL_AS_ORGANIZER,
+                    organizationName = organization,
+                    email = auth.currentUser?.email
+                )
+
                 db.runBatch { batch ->
                     val userRef = db.collection(FirestoreCollection.USERS).document(userId)
                     val organizerRef = db.collection(FirestoreCollection.ORGANIZERS).document(userId)
@@ -134,6 +146,14 @@ class OrganizerProfileViewModel : ViewModel() {
                 val ref = storage.reference.child(StorageFolder.profileImage(userId, fileName))
                 ref.putFile(uri).await()
                 val url = ref.downloadUrl.await().toString()
+
+                RoleCompanionEnrollment.ensureCompanionExists(
+                    uid = userId,
+                    companionCollection = FirestoreCollection.ORGANIZERS,
+                    enrollFunction = CallableFunction.ENROLL_AS_ORGANIZER,
+                    organizationName = _uiState.value.organizationName,
+                    email = auth.currentUser?.email
+                )
 
                 db.runBatch { batch ->
                     val userRef = db.collection(FirestoreCollection.USERS).document(userId)

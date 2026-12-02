@@ -9,6 +9,7 @@ import com.example.volunteersApp.models.ImgUpload
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.firestore
 import com.google.firebase.storage.storage
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,13 +32,15 @@ class GalleryViewModel : ViewModel() {
     private val auth = Firebase.auth
     private val _uiState = MutableStateFlow(GalleryUiState())
     val uiState = _uiState.asStateFlow()
+    private var imagesListener: ListenerRegistration? = null
 
     init {
         listenForImages()
     }
 
     private fun listenForImages() {
-        db.collection(FirestoreCollection.GALLERY_UPLOADS)
+        imagesListener?.remove()
+        imagesListener = db.collection(FirestoreCollection.GALLERY_UPLOADS)
             .orderBy("timestamp", Query.Direction.DESCENDING)
             .addSnapshotListener { snapshot, e ->
                 if (e != null) {
@@ -45,13 +48,13 @@ class GalleryViewModel : ViewModel() {
                     return@addSnapshotListener
                 }
                 val images = snapshot?.toObjects(ImgUpload::class.java) ?: emptyList()
-                _uiState.update { it.copy(images = images) }
+                _uiState.update { it.copy(images = images, error = null) }
             }
     }
 
     fun uploadImage(uri: Uri, eventName: String) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, uploadProgress = 0f) }
+            _uiState.update { it.copy(isLoading = true, uploadProgress = 0f, error = null) }
             try {
                 val currentUser = auth.currentUser
                     ?: throw IllegalStateException("You must be logged in to upload gallery images.")
@@ -77,5 +80,11 @@ class GalleryViewModel : ViewModel() {
                 _uiState.update { it.copy(isLoading = false, error = e.localizedMessage) }
             }
         }
+    }
+
+    override fun onCleared() {
+        imagesListener?.remove()
+        imagesListener = null
+        super.onCleared()
     }
 }

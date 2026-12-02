@@ -36,6 +36,7 @@ data class MyEventsUiState(
     val events: List<MyEventItem> = emptyList(),
     val isLoading: Boolean = false,
     val error: String? = null,
+    val loadError: String? = null,
     val filter: MyEventsViewModel.EventFilter = MyEventsViewModel.EventFilter.APPLIED
 )
 
@@ -51,8 +52,12 @@ class MyEventsViewModel : ViewModel() {
     val uiState = _uiState.asStateFlow()
     private var volunteerApplicationsListener: ListenerRegistration? = null
     private var legacyApplicationsListener: ListenerRegistration? = null
+    private var legacyVolunteerIdListener: ListenerRegistration? = null
     private var volunteerApplicationDocs: List<DocumentSnapshot> = emptyList()
     private var legacyApplicationDocs: List<DocumentSnapshot> = emptyList()
+    private var legacyVolunteerIdDocs: List<DocumentSnapshot> = emptyList()
+    private val successfulApplicationQueries = mutableSetOf<String>()
+    private val failedApplicationQueries = mutableSetOf<String>()
     private var refreshGeneration = 0
 
     init {
@@ -62,6 +67,7 @@ class MyEventsViewModel : ViewModel() {
     fun setFilter(filter: EventFilter) {
         if (filter == _uiState.value.filter) return
         _uiState.update { it.copy(filter = filter) }
+        if (_uiState.value.loadError != null) return
         refreshEventItems()
     }
 
@@ -90,20 +96,36 @@ class MyEventsViewModel : ViewModel() {
 
     fun fetchMyEventsData() {
         val userId = auth.currentUser?.uid ?: return
-        if (volunteerApplicationsListener != null || legacyApplicationsListener != null) {
-            refreshEventItems()
-            return
+        if (volunteerApplicationsListener != null || legacyApplicationsListener != null || legacyVolunteerIdListener != null) {
+            if (successfulApplicationQueries.isNotEmpty()) {
+                refreshEventItems()
+                return
+            }
+            volunteerApplicationsListener?.remove()
+            legacyApplicationsListener?.remove()
+            legacyVolunteerIdListener?.remove()
+            volunteerApplicationsListener = null
+            legacyApplicationsListener = null
+            legacyVolunteerIdListener = null
         }
 
-        _uiState.update { it.copy(isLoading = true, error = null, events = emptyList()) }
+        _uiState.update { it.copy(isLoading = true, error = null, loadError = null, events = emptyList()) }
+        volunteerApplicationDocs = emptyList()
+        legacyApplicationDocs = emptyList()
+        legacyVolunteerIdDocs = emptyList()
+        successfulApplicationQueries.clear()
+        failedApplicationQueries.clear()
         val currentQuery: Query = db.collectionGroup(FirestoreCollectionGroup.APPLICATIONS)
             .whereEqualTo("volunteerUid", userId)
         volunteerApplicationsListener = currentQuery.addSnapshotListener { snapshot, error ->
             if (error != null) {
                 Log.e(TAG, "Error listening to event applications", error)
-                _uiState.update { it.copy(isLoading = false, error = "Failed to load your events.") }
+                volunteerApplicationDocs = emptyList()
+                recordApplicationQueryFailure("volunteerUid")
+                if (successfulApplicationQueries.isNotEmpty()) refreshEventItems()
                 return@addSnapshotListener
             }
+            recordApplicationQuerySuccess("volunteerUid")
             volunteerApplicationDocs = snapshot?.documents.orEmpty()
             refreshEventItems()
         }
@@ -115,16 +137,46 @@ class MyEventsViewModel : ViewModel() {
                 // The canonical volunteerUid path remains available when old data is denied.
                 Log.w(TAG, "Legacy event applications listener skipped", error)
                 legacyApplicationDocs = emptyList()
+                recordApplicationQueryFailure("userId")
             } else {
+                recordApplicationQuerySuccess("userId")
                 legacyApplicationDocs = snapshot?.documents.orEmpty()
             }
-            refreshEventItems()
+            if (successfulApplicationQueries.isNotEmpty()) refreshEventItems()
+        }
+
+        val legacyVolunteerIdQuery: Query = db.collectionGroup(FirestoreCollectionGroup.APPLICATIONS)
+            .whereEqualTo("volunteerId", userId)
+        legacyVolunteerIdListener = legacyVolunteerIdQuery.addSnapshotListener { snapshot, error ->
+            if (error != null) {
+                Log.w(TAG, "Legacy volunteerId event applications listener skipped", error)
+                legacyVolunteerIdDocs = emptyList()
+                recordApplicationQueryFailure("volunteerId")
+            } else {
+                recordApplicationQuerySuccess("volunteerId")
+                legacyVolunteerIdDocs = snapshot?.documents.orEmpty()
+            }
+            if (successfulApplicationQueries.isNotEmpty()) refreshEventItems()
+        }
+    }
+
+    private fun recordApplicationQuerySuccess(field: String) {
+        failedApplicationQueries.remove(field)
+        successfulApplicationQueries.add(field)
+    }
+
+    private fun recordApplicationQueryFailure(field: String) {
+        successfulApplicationQueries.remove(field)
+        failedApplicationQueries.add(field)
+        if (successfulApplicationQueries.isEmpty() && failedApplicationQueries.size == 3) {
+            refreshGeneration++
+            _uiState.update { it.copy(isLoading = false, loadError = "Unable to load your events. Please try again.") }
         }
     }
 
     private fun refreshEventItems() {
         val refreshId = ++refreshGeneration
-        val uniqueDocs = (volunteerApplicationDocs + legacyApplicationDocs)
+        val uniqueDocs = (volunteerApplicationDocs + legacyApplicationDocs + legacyVolunteerIdDocs)
             .associateBy { it.reference.path }
             .values
 
@@ -166,13 +218,13 @@ class MyEventsViewModel : ViewModel() {
 
                 if (refreshId == refreshGeneration) {
                     _uiState.update {
-                        it.copy(events = applyLocalFilter(eventItems), isLoading = false, error = null)
+                        it.copy(events = applyLocalFilter(eventItems), isLoading = false, error = null, loadError = null)
                     }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Error refreshing my events", e)
                 if (refreshId == refreshGeneration) {
-                    _uiState.update { it.copy(isLoading = false, error = "Failed to load your events.") }
+                    _uiState.update { it.copy(isLoading = false, loadError = "Unable to load your events. Please try again.") }
                 }
             }
         }
@@ -296,6 +348,7 @@ class MyEventsViewModel : ViewModel() {
     override fun onCleared() {
         volunteerApplicationsListener?.remove()
         legacyApplicationsListener?.remove()
+        legacyVolunteerIdListener?.remove()
         super.onCleared()
     }
 }

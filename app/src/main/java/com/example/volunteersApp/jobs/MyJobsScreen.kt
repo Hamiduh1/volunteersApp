@@ -87,12 +87,13 @@ fun MyJobsScreen(
             if (uiState.isLoading && uiState.filteredJobs.isEmpty()) {
                 CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
             } else if (uiState.error != null) {
-                Text(
-                    text = uiState.error.orEmpty(),
-                    color = MaterialTheme.colorScheme.error,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.align(Alignment.Center).padding(24.dp)
-                )
+                Column(
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(uiState.error.orEmpty(), color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+                    TextButton(onClick = viewModel::fetchMyJobs) { Text("Try again") }
+                }
             } else if (uiState.filteredJobs.isEmpty()) {
                 EmptyJobsPlaceholder(uiState.selectedFilter)
             } else {

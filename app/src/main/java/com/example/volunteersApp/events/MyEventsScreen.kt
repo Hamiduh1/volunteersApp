@@ -86,6 +86,14 @@ fun MyEventsScreen(
         Box(modifier = Modifier.fillMaxSize()) {
             if (uiState.isLoading) {
                 CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+            } else if (uiState.loadError != null) {
+                Column(
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(uiState.loadError.orEmpty(), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = viewModel::fetchMyEventsData) { Text("Try again") }
+                }
             } else if (uiState.events.isEmpty()) {
                 Text(
                     text = stringResource(R.string.no_events_to_display),

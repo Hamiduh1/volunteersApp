@@ -988,8 +988,8 @@ service cloud.firestore {
             'lastMessageType',
             'lastMessageDelivered',
             'lastMessageRead',
-            'updatedAt'
-          ])
+          'updatedAt'
+        ])
         && (!('lastMessage' in request.resource.data) || request.resource.data.lastMessage is string)
         && (!('lastMessageText' in request.resource.data) || request.resource.data.lastMessageText is string)
         && (!('lastMessageId' in request.resource.data) || request.resource.data.lastMessageId is string)
@@ -1431,8 +1431,8 @@ service cloud.firestore {
           'mediaStoragePath',
           'storagePath',
           'messageType',
-          'updatedAt'
-        ])
+        'updatedAt'
+      ])
         && request.resource.data.isDeleted == true
         && request.resource.data.deletedBy == request.auth.uid
         && request.resource.data.messageText == 'Message deleted'
@@ -3472,9 +3472,9 @@ service cloud.firestore {
     // --- JOKES ---
     // Collection-group compatibility for MindLoom feed (e.g., collectionGroup("jokes")).
     // Keep this read-only; writes stay scoped to /users/{userId}/jokes/{jokeId} above.
-    match /{path=**}/jokes/{jokeId} {
+    match /{path=**}/jokes/{jokeId} {   
       allow read: if isSignedIn();
-    }
+    }   
 
     match /jokes/{jokeId} {
       allow read: if isSignedIn();
@@ -3622,6 +3622,10 @@ service cloud.firestore {
     // Top-level applications/{id} and jobs|events/.../applications use the explicit
     // matches above. Empty `path` must not OR those stricter rules open.
     match /{path=**}/applications/{appId} {
+      // Collection-group queries cannot constrain the parent path. Permit only
+      // queries whose results are the signed-in applicant's own records; this
+      // does not grant manager access or any client write permission.
+      allow list: if isSignedIn() && isApplicationOwnerFromData(resource.data);
       allow read: if isSignedIn() &&
         path.size() > 0 &&
         !path.matches('^jobs(/|$)') &&

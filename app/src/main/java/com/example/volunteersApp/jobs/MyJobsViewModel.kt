@@ -47,7 +47,10 @@ class MyJobsViewModel : ViewModel() {
     private val TAG = "MyJobsViewModel"
     private var applicationsListener: ListenerRegistration? = null
     private var volunteerUidListener: ListenerRegistration? = null
+    private var volunteerIdListener: ListenerRegistration? = null
     private val applicationDocsByOwnerField = mutableMapOf<String, List<DocumentSnapshot>>()
+    private val successfulApplicationQueries = mutableSetOf<String>()
+    private val failedApplicationQueries = mutableSetOf<String>()
     private var loadJobsJob: Job? = null
 
     private val _uiState = MutableStateFlow(MyJobsUiState())
@@ -103,12 +106,15 @@ class MyJobsViewModel : ViewModel() {
         _uiState.update { it.copy(isLoading = true, error = null) }
         applicationsListener?.remove()
         volunteerUidListener?.remove()
+        volunteerIdListener?.remove()
         applicationDocsByOwnerField.clear()
+        successfulApplicationQueries.clear()
+        failedApplicationQueries.clear()
         // Job applications live in root `applications` and in the `jobs/{jobId}/applications`
-        // mirror, and older/iOS records may only carry `volunteerUid`, so read the collection
-        // group by both owner fields.
+        // mirror, and older/iOS records may only carry an alternate owner field.
         applicationsListener = listenForApplications("userId", userId)
         volunteerUidListener = listenForApplications("volunteerUid", userId)
+        volunteerIdListener = listenForApplications("volunteerId", userId)
     }
 
     private fun listenForApplications(ownerField: String, userId: String): ListenerRegistration =
@@ -118,11 +124,18 @@ class MyJobsViewModel : ViewModel() {
                 if (error != null) {
                     Log.e(TAG, "Error listening for my jobs ($ownerField)", error)
                     applicationDocsByOwnerField[ownerField] = emptyList()
-                    if (applicationDocsByOwnerField.values.all { it.isEmpty() }) {
-                        _uiState.update { it.copy(isLoading = false, error = "Failed to load jobs: ${error.localizedMessage}") }
+                    successfulApplicationQueries.remove(ownerField)
+                    failedApplicationQueries.add(ownerField)
+                    if (successfulApplicationQueries.isEmpty() && failedApplicationQueries.size == 3) {
+                        loadJobsJob?.cancel()
+                        _uiState.update { it.copy(isLoading = false, error = "Unable to load your jobs. Please try again.") }
+                    } else if (successfulApplicationQueries.isNotEmpty()) {
+                        rebuildJobsFromApplications()
                     }
                     return@addSnapshotListener
                 }
+                failedApplicationQueries.remove(ownerField)
+                successfulApplicationQueries.add(ownerField)
                 applicationDocsByOwnerField[ownerField] = applicationsSnapshot?.documents.orEmpty()
                 rebuildJobsFromApplications()
             }
@@ -273,6 +286,7 @@ class MyJobsViewModel : ViewModel() {
     override fun onCleared() {
         applicationsListener?.remove()
         volunteerUidListener?.remove()
+        volunteerIdListener?.remove()
         super.onCleared()
     }
 }

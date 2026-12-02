@@ -1481,13 +1481,8 @@ class MarketplaceViewModel : ViewModel() {
         // Afriex MM/bank receive routes are for Send Money only and don't pay Marketplace earnings.
         val raw = FunctionsClient.callMap(CallableFunction.GET_CONNECT_ACCOUNT_STATUS)
         fun Map<*, *>.sellerReady(): Boolean {
-            val hasAccount = this["hasAccount"] == true ||
-                this["hasStripeAccount"] == true ||
-                this["accountExists"] == true
-            val detailsSubmitted = this["detailsSubmitted"] == true || this["isDetailsSubmitted"] == true
-            val chargesEnabled = this["chargesEnabled"] == true || this["isChargesEnabled"] == true
-            val payoutsEnabled = this["payoutsEnabled"] == true || this["isPayoutsEnabled"] == true
-            return hasAccount && detailsSubmitted && chargesEnabled && payoutsEnabled
+            val services = this["commerceServices"] as? List<*> ?: emptyList<Any>()
+            return this["commerceReady"] == true && "MARKETPLACE" in services
         }
         if (raw != null && raw.sellerReady()) return true
         val nested = raw?.get("data") as? Map<*, *>
