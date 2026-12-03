@@ -184,6 +184,8 @@ object CallableFunction {
     const val SET_DEFAULT_PAYMENT_METHOD = "setDefaultPaymentMethod"
     const val REQUEST_EXTERNAL_DEPOSIT = "requestExternalDeposit"
     const val GET_RECIPIENT_PAYOUT_METHODS = "getRecipientPayoutMethods"
+    /** Activates pending Afriex payout destinations (iOS `syncAfriexPayoutMethods`). */
+    const val SYNC_AFRIEX_PAYOUT_METHODS = "syncAfriexPayoutMethods"
     const val GET_VOLUNTEER_LISTINGS = "getVolunteerListings"
     const val APPLY_FOR_EVENT = "applyForEvent"
     const val APPLY_FOR_JOB = "applyForJob"

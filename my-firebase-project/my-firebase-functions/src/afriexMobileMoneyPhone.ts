@@ -1,4 +1,4 @@
-  /**
+/**
  * Validates an international phone for Afriex's two mobile-money fields.
  * @param {string} value International phone, with optional separators.
  * @return {{e164: string, accountNumber: string}} Provider-safe formats.

@@ -72,7 +72,34 @@ shell verification gate before organizer home, event-create validation
 (title 2-160, `eventFee` / `payment` rules), paid-event Seller-earnings
 block, and not treating hosted events as proof of organizer role.
 
-## 7. Not part of this handoff
+## 7. App User loop and bank-fee backend changes (shared Cloud Functions)
+
+These are server-side, so iOS gets them on deploy with no code change:
+
+- **Bank quote fee.** `getWalletTransferQuote` (BANK route) falls back to the
+  live Afriex `GET /transaction/quote` fee for bank countries without a
+  Schedule 1 fee. Fail closed if the call fails; the quote stores
+  `providerFeeSource`. Kill switch `AFRIEX_BANK_QUOTE_FEE_LOOKUP_DISABLED=true`.
+  Detail in `afriex/06_SCHEDULE1_TRANSFER_FEES.md`.
+- **Receive-route listing is scope-filtered.** `getRecipientPayoutMethods`
+  now omits verified routes whose country is outside the production payout
+  scope, so a sender is never offered a route the quote would reject.
+- **Mobile-money receive routes during an Afriex route-check outage.**
+  In corridors without name enquiry (everything except NG/GH), saving a
+  receive route and sending to one accept the member's OTP-proven number while
+  Afriex resolve is down (previously pending / blocked). Routes saved that way
+  carry `providerRouteValidation = AFRIEX_RESOLVE_UNAVAILABLE_CUSTOMER_CONFIRMED`.
+  NG/GH still require a live name lookup at send time.
+- **`syncAfriexPayoutMethods` accepts `PENDING_PROVIDER_VERIFICATION`** when
+  `phoneOwnershipVerified` is true, so it can activate a number that was saved
+  during an outage. Before, it rejected those routes with "Verify phone
+  ownership".
+
+Android now calls `syncAfriexPayoutMethods` like iOS: on `refresh()` when a
+number is OTP-verified but not yet a receive route, and from the per-route
+"Verify now" button.
+
+## 8. Not part of this handoff
 
 Whitespace/line-ending-only edits in several Android files and `.idea/`
 changes carry no behavior change.

@@ -21,6 +21,11 @@ import {resolveAfriexPayoutCustomer} from "./afriexCustomerReuse.js";
 import {formatAfriexMobileMoneyPhone} from "./afriexMobileMoneyPhone.js";
 import {afriexRequestIdFromError} from "./afriexRequestId.js";
 import {
+  AFRIEX_BANK_QUOTE_FEE_SOURCE,
+  buildAfriexBankQuoteParams,
+  parseAfriexQuoteFeeUsd,
+} from "./afriexBankQuoteFee.js";
+import {
   AfriexCustomerIdentityMismatchError,
   createOrMatchAfriexUserCustomer,
   hasMatchingAfriexBvn,
@@ -20319,6 +20324,12 @@ const assertReadyAppUserReceiveRoute = async (params: {
       accountNumber,
       institutionCode,
       allowUpstreamOutageFallback: !afriexMobileMoneySupportsNameEnquiry(country.iso2),
+      // The member's number was OTP-verified when the route was saved. Where
+      // Afriex offers no name enquiry (everything except NG/GH), keep sends
+      // working while its route check is down, matching saved-recipient
+      // sends. Afriex validates the destination again when the payout is made.
+      allowNameLookupCustomerConfirmation: params.methodData.phoneOwnershipVerified === true,
+      allowOutageCustomerConfirmation: params.methodData.phoneOwnershipVerified === true,
     });
     if (!resolved.accountRouteVerified) {
       throw new functions.https.HttpsError(
@@ -29565,6 +29576,12 @@ export const addPaymentMethod = functions.runWith({enforceAppCheck: true})
           // OTP ownership already passed. Afriex resolve outages (HTTP 500 /
           // INTERNAL_SERVER_ERROR) must not block saving the method.
           allowUpstreamOutageFallback: true,
+          // The member proved ownership of this exact number by OTP, which is
+          // stronger than a sender's confirmation. For corridors without name
+          // enquiry (everything except NG/GH) accept it while Afriex's route
+          // check is unavailable; Afriex validates again when a payout is made.
+          allowNameLookupCustomerConfirmation: true,
+          allowOutageCustomerConfirmation: true,
         });
         const enteredName = asNonEmptyString(payload.registeredName);
         if (
@@ -29590,6 +29607,16 @@ export const addPaymentMethod = functions.runWith({enforceAppCheck: true})
         // number+provider. Outage fallback keeps OTP proof but stays pending
         // until syncAfriexPayoutMethods / a later resolve succeeds.
         payload.appUserReceiveRouteVerified = routeConfirmed;
+        if (routeConfirmed) {
+          const routeValidation = mobileMoneyRecipientVerificationFields({
+            accountRouteVerified: true,
+            accountNameVerified: resolvedRoute.accountNameVerified,
+            nameLookupUnavailable: resolvedRoute.nameLookupUnavailable,
+            resolveOutageConfirmed: resolvedRoute.resolveOutageConfirmed,
+            nowMs: now.toMillis(),
+          });
+          payload.providerRouteValidation = routeValidation.providerRouteValidation;
+        }
         payload.appUserReceiveRouteLabel =
           `${resolvedRoute.institutionName} • ${(payload.phoneNumber || "").slice(-4)}`;
         payload.appUserReceiveRouteVerifiedAt = routeConfirmed ? now : null;
@@ -29866,6 +29893,43 @@ export const saveAppUserReceiveRoute = functions.runWith({enforceAppCheck: true}
     };
   });
 
+/**
+ * True when a member's verified receive route is in a corridor this release
+ * may actually pay. Mirrors the quote/send gates so a route is never offered
+ * to a sender only to be rejected at quote time. Never throws: if the Afriex
+ * configuration cannot be loaded the route stays listed and the quote/send
+ * gates remain the authority.
+ * @param {Record<string, unknown>} publicMethod Public receive-route payload.
+ * @return {boolean} Whether the route is inside the production payout scope.
+ */
+const isAppUserReceiveRouteInPayoutScope = (publicMethod: Record<string, unknown>): boolean => {
+  const route = publicMethod.deliveryRoute;
+  if (route !== "BANK" && route !== "MOBILE_MONEY" && route !== "SWIFT") return true;
+  let iso2: string;
+  try {
+    iso2 = assertTransferDestinationCorridor(route, asNonEmptyString(publicMethod.country) || "").iso2;
+  } catch (_error) {
+    // Corridor is not in the approved delivery catalog for this route.
+    return false;
+  }
+  let config: AfriexBusinessApiConfig;
+  try {
+    config = resolveAfriexBusinessApiConfig();
+  } catch (_error) {
+    return true;
+  }
+  try {
+    if (route === "MOBILE_MONEY") {
+      assertAfriexMobileMoneyPayoutProductionScope(config, iso2);
+    } else {
+      assertAfriexBankSwiftProductionScope(config, route, iso2);
+    }
+    return true;
+  } catch (_error) {
+    return false;
+  }
+};
+
 export const getRecipientPayoutMethods = functions.runWith({enforceAppCheck: true})
   .https.onCall(async (data, context) => {
     if (!context.auth?.uid) {
@@ -29902,7 +29966,7 @@ export const getRecipientPayoutMethods = functions.runWith({enforceAppCheck: tru
       // Country resolution matches resolveAppUserPayoutDestination.
       const fallbackCountry = resolveAppUserReceiveRouteCountry(methodData, recipientData);
       const publicMethod = buildRecipientPayoutMethodPublicPayload(doc.id, methodData, fallbackCountry);
-      if (publicMethod) acc.push(publicMethod);
+      if (publicMethod && isAppUserReceiveRouteInPayoutScope(publicMethod)) acc.push(publicMethod);
       return acc;
     }, []);
 
@@ -33245,6 +33309,65 @@ const loadTransferCorridorFeeOverrides = async (): Promise<{
   }
 };
 
+/**
+ * Prices a local-bank corridor that has no Schedule 1 or admin-entered fee by
+ * asking Afriex's documented Quote endpoint. Only reached for corridors that
+ * already passed the production bank allowlist. Fails closed on any problem.
+ * @param {object} args Corridor, ISO2 country and USD amount to price.
+ * @return {Promise<number>} Provider fee in USD.
+ */
+const fetchAfriexBankQuoteProviderFeeUsd = async (args: {
+  corridorKey: string;
+  iso2: string;
+  amountUsd: number;
+}): Promise<number> => {
+  const notConfigured = () => new functions.https.HttpsError(
+    "failed-precondition",
+    `The agreed Afriex bank provider fee for ${args.corridorKey} is not configured. Contact support before quoting this corridor.`
+  );
+  const destinationCurrency = AFRIEX_BANK_PAYOUT_CURRENCY_BY_ISO2[args.iso2];
+  if (!destinationCurrency || args.amountUsd <= 0) throw notConfigured();
+  const config = resolveAfriexBusinessApiConfig();
+  try {
+    const response = await axios.get(`${config.baseUrl}/transaction/quote`, {
+      headers: config.headers,
+      params: buildAfriexBankQuoteParams({
+        amountUsd: args.amountUsd,
+        destinationCurrency,
+        countryIso2: args.iso2,
+      }),
+      timeout: config.timeoutMs,
+    });
+    const fee = parseAfriexQuoteFeeUsd(response.data, args.amountUsd);
+    if (fee === null) {
+      functions.logger.warn("Afriex bank quote returned an unusable fee", {
+        corridorKey: args.corridorKey,
+      });
+      throw notConfigured();
+    }
+    return fee;
+  } catch (error) {
+    if (error instanceof functions.https.HttpsError) throw error;
+    const status = getAfriexBusinessHttpStatus(error);
+    functions.logger.warn("Afriex bank quote fee lookup failed", {
+      corridorKey: args.corridorKey,
+      status,
+      providerRequestId: afriexRequestIdFromError(error),
+    });
+    if (status === 401 || status === 403) {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "Afriex could not authorize live rate access. Operations must confirm the deployed production API key and quote permission."
+      );
+    }
+    if (status === 400 || status === 404 || status === 422) throw notConfigured();
+    throw new functions.https.HttpsError(
+      "unavailable",
+      "Live provider pricing is temporarily unavailable. Try again shortly."
+    );
+  }
+};
+
 const resolveTransferCorridorFees = async (args: {
   destinationRoute: string;
   fundingSourceType?: string | null;
@@ -33256,6 +33379,7 @@ const resolveTransferCorridorFees = async (args: {
   providerFeeUsd: number;
   ownerFeeUsd: number;
   transferFeeUsd: number;
+  providerFeeSource?: string;
 }> => {
   const canonical = canonicalMobileMoneyCountry(args.recipientCountry) ||
     String(args.recipientCountry || "").trim();
@@ -33286,15 +33410,28 @@ const resolveTransferCorridorFees = async (args: {
     (destinationRoute === "MOBILE_MONEY" || destinationRoute === "BANK") &&
     getMobileMoneyProviderName() === "AFRIEX" &&
     resolveAfriexBusinessApiConfig().environment === "production";
+  // Local-bank corridors outside Schedule 1 (and without an admin-entered fee)
+  // are priced from Afriex's Quote endpoint. Mobile money stays fail-closed.
+  // Set AFRIEX_BANK_QUOTE_FEE_LOOKUP_DISABLED=true to turn this off.
+  let afriexQuotedProviderFeeUsd: number | null = null;
   if (requiresConfiguredProviderFee && !schedule && !override?.hasProviderFeeUsd) {
-    throw new functions.https.HttpsError(
-      "failed-precondition",
-      `The agreed Afriex ${destinationRoute.toLowerCase()} provider fee for ${corridorKey} is not configured. Contact support before quoting this corridor.`
-    );
+    if (destinationRoute !== "BANK" ||
+      String(process.env.AFRIEX_BANK_QUOTE_FEE_LOOKUP_DISABLED || "").trim().toLowerCase() === "true") {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        `The agreed Afriex ${destinationRoute.toLowerCase()} provider fee for ${corridorKey} is not configured. Contact support before quoting this corridor.`
+      );
+    }
+    afriexQuotedProviderFeeUsd = await fetchAfriexBankQuoteProviderFeeUsd({
+      corridorKey,
+      iso2,
+      amountUsd: args.amountUsd,
+    });
   }
   const providerFeeUsd = destinationRoute === "SWIFT" ?
     roundMoney(args.amountUsd * AFRIEX_USD_SWIFT_PAYOUT_FEE_RATE) :
-    (schedule?.providerFeeUsd ?? (override?.hasProviderFeeUsd ? override.providerFeeUsd : 0));
+    (schedule?.providerFeeUsd ??
+      (override?.hasProviderFeeUsd ? override.providerFeeUsd : (afriexQuotedProviderFeeUsd ?? 0)));
   const hasConfiguredCorridorOwnerFee = !!(schedule?.ownerFeeUsd && schedule.ownerFeeUsd > 0) ||
     typeof override?.ownerFeeUsd === "number";
   const ownerFeeUsd = args.staffFeeExempt ? 0 :
@@ -33311,6 +33448,8 @@ const resolveTransferCorridorFees = async (args: {
     providerFeeUsd: roundMoney(providerFeeUsd),
     ownerFeeUsd: roundMoney(ownerFeeUsd),
     transferFeeUsd,
+    ...(afriexQuotedProviderFeeUsd !== null ?
+      {providerFeeSource: AFRIEX_BANK_QUOTE_FEE_SOURCE} : {}),
   };
 };
 
@@ -33795,6 +33934,7 @@ export const getWalletTransferQuote = functions.runWith({enforceAppCheck: true})
       fee: corridorFee,
       topUpFeeUsd,
       providerFeeUsd: corridorFees.providerFeeUsd,
+      providerFeeSource: corridorFees.providerFeeSource || null,
       ownerFeeUsd: corridorFees.ownerFeeUsd,
       corridorFeeKey: corridorFees.corridorKey,
       totalDebit,

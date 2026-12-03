@@ -41143,7 +41143,13 @@ const syncAfriexPayoutDestinationForSavedMethod = async (params: {
         "Mobile money country, verified phone, network, and registered name are required before provider activation."
       );
     }
-    if (methodData.phoneOwnershipVerified !== true || verificationStatus !== "VERIFIED") {
+    // A route saved while Afriex resolve was down keeps OTP ownership proof but
+    // is marked PENDING_PROVIDER_VERIFICATION. Activation is exactly the step
+    // that completes it, so that status must not be rejected here.
+    if (
+      methodData.phoneOwnershipVerified !== true ||
+      !["VERIFIED", "PENDING_PROVIDER_VERIFICATION"].includes(verificationStatus)
+    ) {
       throw new functions.https.HttpsError(
         "failed-precondition",
         "Verify phone ownership before activating this mobile money payout destination."

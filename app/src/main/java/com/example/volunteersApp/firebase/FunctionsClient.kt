@@ -44,6 +44,7 @@ object FunctionsClient {
         CallableFunction.CREATE_AFRIEX_SANDBOX_CHECKOUT_SESSION,
         CallableFunction.GET_AFRIEX_RATES,
         CallableFunction.GET_WALLET_TRANSFER_QUOTE,
+        CallableFunction.SYNC_AFRIEX_PAYOUT_METHODS,
         CallableFunction.GET_MOBILE_MONEY_SUPPORTED_COUNTRIES,
         CallableFunction.ENSURE_AFRIEX_CUSTOMER,
         CallableFunction.VERIFY_AFRIEX_CUSTOMER,

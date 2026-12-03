@@ -21,6 +21,23 @@ This document records the Afriex production-account confirmation received on 202
 
 The confirmed local-bank and mobile-money payout limits are USD 2,000 equivalent per transaction and USD 5,000 equivalent per UTC day.
 
+### Local-bank corridors outside Schedule 1 (2026-12-02)
+
+Afriex publishes no per-country local-bank fee table. Its documented way to price a bank payout is the Quote endpoint (`GET /api/v1/transaction/quote`), which returns `fee` in the source currency and omits it when no fee applies.
+
+Server rule in `getWalletTransferQuote` / `resolveTransferCorridorFees` (production, `BANK` route only):
+
+1. Schedule 1 fee (NG, GH, KE, ZA, EG) wins, then an admin-entered `transferCorridorFees.XX_BANK` override.
+2. Otherwise the server asks Afriex for an indicative quote (`sourceCurrency=USD`, `sourceAmount`, `destinationCurrency` = the corridor's local currency, `destinationChannel=BANK_ACCOUNT`, `destinationCountry`) and uses the returned fee as the provider fee. An omitted fee means 0.
+3. The country must already pass `AFRIEX_LOCAL_BANK_PRODUCTION_COUNTRIES`. This rule prices a corridor; it does not enable one.
+4. Any failure fails closed: 401/403 → operations message, 400/404/422 or an unusable response → "fee is not configured", 429/5xx/timeout → "temporarily unavailable". Fees above the transfer amount, or not in USD, are rejected.
+5. The stored quote records `providerFeeSource: "AFRIEX_QUOTE_INDICATIVE"` for these corridors.
+6. Mobile money and SWIFT behavior is unchanged. Set `AFRIEX_BANK_QUOTE_FEE_LOOKUP_DISABLED=true` to turn the lookup off.
+
+The quote is indicative because it is priced from the channel and country, not from a saved Afriex payment method. Afriex states the fee can differ at create time for such quotes.
+
+iOS: no client change. Quote responses are unchanged apart from the extra stored field. Surface the server's quote error text as before; Android now shows a bank-specific message for "bank provider fee … not configured".
+
 ## Mobile Money Payout Fees And Availability
 
 Mobile-money payout availability and mobile-money collection availability are separate account services. A production payout corridor must be enabled in the Afriex agreement and its corresponding server allowlist.

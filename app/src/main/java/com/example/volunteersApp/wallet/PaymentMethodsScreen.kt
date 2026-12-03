@@ -215,7 +215,13 @@ fun PaymentMethodsScreen(
             if (verifyingMethodId != null) return@launch
             verifyingMethodId = method.id
             try {
-                val result = viewModel.requestMobileMoneyVerification(method.id)
+                // OTP-verified numbers saved during an Afriex outage only need their
+                // provider payout destination activated, not another verification.
+                val result = if (method.phoneOwnershipVerified && !method.appUserReceiveRouteVerified) {
+                    viewModel.syncAfriexPayoutMethods(method.id)
+                } else {
+                    viewModel.requestMobileMoneyVerification(method.id)
+                }
                 Toast.makeText(
                     context,
                     result.message,

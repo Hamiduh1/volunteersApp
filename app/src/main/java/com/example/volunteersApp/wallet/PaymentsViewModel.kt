@@ -299,6 +299,58 @@ class PaymentsViewModel : ViewModel() {
     fun refresh() {
         val userId = auth.currentUser?.uid ?: return
         fetchPaymentMethods(userId)
+        // Parity with iOS: a number saved while Afriex was unreachable stays
+        // pending (OTP proof kept) until its payout destination is activated.
+        val hasPendingMobileRoute = _cards.value.any { method ->
+            method is PaymentMethod.MobileMoney &&
+                method.phoneOwnershipVerified &&
+                !method.appUserReceiveRouteVerified
+        }
+        if (hasPendingMobileRoute) {
+            viewModelScope.launch { syncAfriexPayoutMethods() }
+        }
+    }
+
+    /**
+     * Activates pending Afriex payout destinations (mobile money / local bank) for the
+     * signed-in member. The Firestore listener picks up the updated route flags, so
+     * callers only need the outcome message. Never throws.
+     */
+    suspend fun syncAfriexPayoutMethods(paymentMethodId: String? = null): PaymentMethodActionResult {
+        return try {
+            val payload = hashMapOf<String, Any>()
+            paymentMethodId?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["paymentMethodId"] = it }
+            val rawMap = FunctionsClient.callMap(CallableFunction.SYNC_AFRIEX_PAYOUT_METHODS, payload)
+                ?: throw IllegalStateException("No response from server.")
+            val resultMap = unwrapCallableData(rawMap) ?: rawMap
+            val syncedCount = (resultMap["syncedCount"] as? Number)?.toInt() ?: 0
+            val failedCount = (resultMap["failedCount"] as? Number)?.toInt() ?: 0
+            val message = readString(resultMap, listOf("message")).orEmpty()
+            when {
+                syncedCount > 0 -> PaymentMethodActionResult(
+                    success = true,
+                    message = "Verified to receive App User transfers.",
+                    paymentMethodId = paymentMethodId,
+                )
+                failedCount > 0 -> PaymentMethodActionResult(
+                    success = false,
+                    message = message.ifBlank { "Provider activation is still pending for this route." },
+                    paymentMethodId = paymentMethodId,
+                )
+                else -> PaymentMethodActionResult(
+                    success = true,
+                    message = message.ifBlank { "No payout routes needed activation." },
+                    paymentMethodId = paymentMethodId,
+                )
+            }
+        } catch (e: Exception) {
+            Log.w("PaymentsVM", "syncAfriexPayoutMethods failed", e)
+            PaymentMethodActionResult(
+                success = false,
+                message = toUserMessage(e, "Provider activation is temporarily unavailable. Try again shortly."),
+                paymentMethodId = paymentMethodId,
+            )
+        }
     }
 
     private fun resolveMethodType(doc: DocumentSnapshot): String {

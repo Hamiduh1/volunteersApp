@@ -1797,6 +1797,10 @@ class TransactViewModel : ViewModel() {
                 "This payout is limited to $2,000 per transfer."
             raw.contains("$5,000 per utc day") ->
                 "Payouts are limited to $5,000 per UTC day."
+            // The server names the rail ("afriex bank provider fee for XX_BANK ...").
+            // Match bank first so a bank route is never labelled mobile money.
+            raw.contains("afriex bank provider fee") ->
+                "Bank transfers to this country need an agreed fee configured before they can be quoted."
             raw.contains("agreed msa mobile money fee") ||
                 ((raw.contains("provider fee") || raw.contains("mobile-money provider fee")) &&
                     raw.contains("not configured")) ->
