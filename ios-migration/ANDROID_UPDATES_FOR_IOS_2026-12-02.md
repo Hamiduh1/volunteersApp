@@ -99,7 +99,40 @@ Android now calls `syncAfriexPayoutMethods` like iOS: on `refresh()` when a
 number is OTP-verified but not yet a receive route, and from the per-route
 "Verify now" button.
 
-## 8. Not part of this handoff
+## 8. Cloud Functions modules missing from the iOS tree (copy pack)
+
+The iOS functions tree
+(`my-firebase-project/my-firebase-functions/src/`) still has
+`transferRecipientSafety.ts` but is missing these Android-extracted helpers.
+They are **not** required for the pending/outage recipient *client* loop, but
+without them the iOS functions source cannot match Android `index.ts`.
+
+**Copy pack (exact files + tests + import list):**
+[`cloud-functions-parity/`](./cloud-functions-parity/README.md)
+
+| Module | Purpose |
+| --- | --- |
+| `afriexBankQuoteFee` | Live bank quote fee from Afriex Quote endpoint |
+| `afriexUserCustomer` | Create-or-match Afriex customer / BVN |
+| `afriexMobileMoneyPhone` | E.164 + Afriex account phone format |
+| `afriexRequestId` | Opaque Afriex request id from errors |
+| `transferQuoteSafety` | Quoted vs live FX rate match |
+| `transferReceiptSafety` | Transfer collection receipt helpers |
+| `stripeRemittanceScope` | Card remittance destination country gate |
+| `stripeConnectReadiness` | Stripe Connect transfer capability check |
+
+iOS action: copy `cloud-functions-parity/src/*.ts` → iOS
+`my-firebase-project/my-firebase-functions/src/`, and
+`cloud-functions-parity/test/*.test.js` → iOS `test/`. Then wire the imports
+listed in that README (or sync Android `index.ts` at the same tip).
+
+Also absent on iOS (not in the original audit list): `afriexCustomerReuse.ts`.
+Copy from Android `src/` if iOS `index.ts` imports it after a full sync.
+
+Production already runs these modules via Android deploys to
+`volunteersapp-968b2`. This pack is for **iOS source-tree parity**.
+
+## 9. Not part of this handoff
 
 Whitespace/line-ending-only edits in several Android files and `.idea/`
 changes carry no behavior change.

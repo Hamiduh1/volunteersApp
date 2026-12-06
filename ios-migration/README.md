@@ -34,6 +34,13 @@ This folder starts iOS migration without changing your current Android structure
 - `ios-migration/afriex/`:
   Afriex Business API Partner Integration **UAT workbook** (prerequisites, SET/PAY/WH cases, sign-off) + Android wallet workflow map + **supported currencies / deposit & payout rails** ([`05_SUPPORTED_CURRENCIES_AND_RAILS.md`](./afriex/05_SUPPORTED_CURRENCIES_AND_RAILS.md) — local bank + SWIFT 100 countries per [Afriex docs](https://docs.afriex.com/guides/supported-currencies)).
   The shared [runtime configuration and key-hygiene reference](./afriex/10_RUNTIME_CONFIGURATION_AND_KEY_HYGIENE.md) keeps all provider credentials in Cloud Functions, never in Android or iOS source.
+- `ios-migration/cloud-functions-parity/`:
+  Extracted Cloud Functions helper modules present on Android but missing from
+  the iOS functions `src/` tree (`afriexBankQuoteFee`, `afriexUserCustomer`,
+  `afriexMobileMoneyPhone`, `afriexRequestId`, `transferQuoteSafety`,
+  `transferReceiptSafety`, `stripeRemittanceScope`, `stripeConnectReadiness`).
+  Copy into iOS `my-firebase-project/my-firebase-functions/` for source parity;
+  see that folder's README and [`ANDROID_UPDATES_FOR_IOS_2026-12-02.md`](./ANDROID_UPDATES_FOR_IOS_2026-12-02.md) §8.
 - `ios-migration/starter/FirebaseContract.swift`:
   Compile-ready enums/path helpers for collections/functions.
 - `ios-migration/starter/CoreModels.swift`:
