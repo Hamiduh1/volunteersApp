@@ -138,23 +138,33 @@ final class AfriexLiveModeRepository {
         let map = try await FunctionsService.shared.callMap(
             function: .getAfriexRates,
             data: [
-                "fromSymbols": fromSymbols,
-                "toSymbols": toSymbols,
+                "fromCurrency": fromSymbols,
+                "toCurrency": toSymbols,
             ],
             requiresAppCheck: true
         )
-        let rates = (map["rates"] as? [String: [String: String]]) ?? [:]
+        let data = (map["data"] as? [String: Any]) ?? map
+        let fromCurrency = (data["fromCurrency"] as? String) ?? fromSymbols
+        let toCurrency = (data["toCurrency"] as? String) ?? toSymbols
+        guard let rate = (data["rate"] as? NSNumber)?.doubleValue ?? data["rate"] as? Double,
+              rate > 0 else {
+            throw NSError(
+                domain: "AfriexLiveModeRepository",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "Live transfer pricing is unavailable."]
+            )
+        }
         let updatedAtMs: Int64?
-        if let number = map["updatedAtMs"] as? NSNumber {
+        if let number = data["quotedAtMs"] as? NSNumber {
             updatedAtMs = number.int64Value
         } else {
             updatedAtMs = nil
         }
         return AfriexRatesRecord(
-            rates: rates,
+            rates: [fromCurrency: [toCurrency: String(rate)]],
             updatedAtMs: updatedAtMs,
-            fromSymbols: (map["fromSymbols"] as? String) ?? fromSymbols,
-            toSymbols: (map["toSymbols"] as? String) ?? toSymbols,
+            fromSymbols: fromCurrency,
+            toSymbols: toCurrency,
             quoteTtlSeconds: (map["quoteTtlSeconds"] as? Int) ?? 60
         )
     }

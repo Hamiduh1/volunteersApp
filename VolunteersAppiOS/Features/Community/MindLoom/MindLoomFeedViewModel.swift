@@ -208,6 +208,7 @@ final class MindLoomFeedViewModel: ObservableObject {
 
     @discardableResult
     func createPost(user: AppSessionUser, attachment: CommunityAttachmentDraft?) async -> Bool {
+        guard !isPosting else { return false }
         let text = postText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || attachment != nil else { return false }
         guard CommunityTermsAcceptance.isAccepted(uid: user.uid) else {

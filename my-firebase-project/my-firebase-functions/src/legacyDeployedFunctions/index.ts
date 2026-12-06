@@ -16,6 +16,7 @@ import * as functions from "firebase-functions/v1";
 import {database, EventContext} from "firebase-functions/v1";
 import {defineSecret, defineString} from "firebase-functions/params";
 import Stripe from "stripe";
+import {isActiveLiveSessionStatus} from "../liveSessionSafety";
 import {
   defaultMirrorRecord,
   isProviderHostedWalletProvider,
@@ -1475,7 +1476,17 @@ export const resolveAfriexInstitutionCode = functions
       countryCode?: unknown;
       codeType?: unknown;
     };
-    const runtime = resolveAfriexRuntimeConfig();
+    let runtime: ReturnType<typeof resolveAfriexRuntimeConfig>;
+    try {
+      runtime = resolveAfriexRuntimeConfig();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Afriex configuration is incomplete.";
+      functions.logger.error("resolveAfriexInstitutionCode rejected incomplete Afriex runtime config", {
+        message,
+        uid: context.auth.uid,
+      });
+      throw new functions.https.HttpsError("failed-precondition", message);
+    }
     const countryCode = (trimStringValue(payload.countryCode) || "US").toUpperCase();
     const codeTypeRaw = (trimStringValue(payload.codeType) || (countryCode === "US" ? "routing_number" : "swift_code"))
       .toLowerCase();
@@ -1508,6 +1519,34 @@ export const resolveAfriexInstitutionCode = functions
         "SWIFT/BIC code must be 8 or 11 characters."
       );
     }
+    // BIC characters 5-6 are the ISO country; Afriex rejects mismatches with 400.
+    if (codeType === "swift_code" && searchTerm.length >= 6) {
+      const bicCountry = searchTerm.slice(4, 6).toUpperCase();
+      if (/^[A-Z]{2}$/.test(bicCountry) && bicCountry !== countryCode) {
+        throw new functions.https.HttpsError(
+          "invalid-argument",
+          `That SWIFT/BIC belongs to ${bicCountry}, but the recipient country is ${countryCode}. ` +
+          "Change the country to match the BIC, or enter a BIC for the selected country."
+        );
+      }
+    }
+
+    functions.logger.info("resolveAfriexInstitutionCode lookup", {
+      uid: context.auth.uid,
+      countryCode,
+      codeType,
+      searchTermLength: searchTerm.length,
+      afriexEnvironment: runtime.environment,
+      afriexHost: (() => {
+        try {
+          return new URL(runtime.apiBaseUrl).hostname;
+        } catch {
+          return null;
+        }
+      })(),
+      apiKeyConfigured: Boolean(runtime.apiKey),
+      apiKeyPrefix: runtime.apiKey.slice(0, 7),
+    });
 
     const probe = await resolveAfriexInstitutionCodeRequest(runtime, {
       searchTerm,
@@ -1515,15 +1554,51 @@ export const resolveAfriexInstitutionCode = functions
       codeType,
     });
     if (!probe.ok || !probe.resolved) {
+      const rawMessage = String(probe.friendlyMessage || "").trim();
+      const lower = rawMessage.toLowerCase();
+      functions.logger.warn("resolveAfriexInstitutionCode provider reject", {
+        uid: context.auth.uid,
+        countryCode,
+        codeType,
+        statusCode: probe.statusCode,
+        errorCode: probe.errorCode,
+        afriexEnvironment: runtime.environment,
+        message: rawMessage.slice(0, 240),
+      });
+      if (
+        probe.statusCode === 401 ||
+        probe.errorCode === "AUTHENTICATION_ERROR" ||
+        lower.includes("authentication_error") ||
+        lower.includes("invalid authorization header") ||
+        lower.includes("authorization header is missing")
+      ) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          "Bank code lookup could not authenticate with Afriex. " +
+          "Confirm AFRIEX_LIVE_API_KEY=sk_live_… (and AFRIEX_ENV=live) is on the deployed functions, then redeploy."
+        );
+      }
+      if (
+        lower.includes("does not match input") ||
+        lower.includes("country mismatch") ||
+        lower.includes("swift code country")
+      ) {
+        throw new functions.https.HttpsError(
+          "invalid-argument",
+          "That SWIFT/BIC does not match the selected recipient country. " +
+          "Update the country to match the BIC (characters 5–6), or enter a BIC for this country."
+        );
+      }
       throw new functions.https.HttpsError(
         "failed-precondition",
-        probe.friendlyMessage || "Could not resolve bank code."
+        rawMessage || "Could not resolve bank code."
       );
     }
 
     return {
       success: true,
       resolved: probe.resolved,
+      afriexEnvironment: runtime.environment,
     };
   });
 
@@ -2666,8 +2741,7 @@ const buildLiveShareUrl = (params: {
 };
 
 const isLiveSessionCurrentlyActive = (status: unknown): boolean => {
-  const normalized = String(status || "").trim().toLowerCase();
-  return normalized.includes("live") || normalized.includes("active") || normalized.includes("started");
+  return isActiveLiveSessionStatus(status);
 };
 
 const buildLiveAppDeepLink = (
@@ -3608,10 +3682,7 @@ export const getAgoraRtcToken = functions.runWith({enforceAppCheck: true})
       if (!isLiveChannelOwnedByHost(expectedChannel, hostId)) {
         throw new functions.https.HttpsError("permission-denied", "Channel does not match session.");
       }
-      const statusRaw = String(session.status || "").trim().toLowerCase();
-      const isLiveLike =
-        statusRaw.includes("live") || statusRaw.includes("active") || statusRaw.includes("started");
-      if (!isLiveLike) {
+      if (!isActiveLiveSessionStatus(session.status)) {
         throw new functions.https.HttpsError("failed-precondition", "This live session is not active.");
       }
 
@@ -3825,9 +3896,7 @@ export const grantLiveShareViewerAccess = functions.runWith({enforceAppCheck: tr
     }
     const session = (sessionSnap.data() || {}) as Record<string, unknown>;
     const hostId = String(session.hostId || session.hostUid || "").trim();
-    const statusRaw = String(session.status || "").trim().toLowerCase();
-    const isLiveLike = statusRaw.includes("live") || statusRaw.includes("active") || statusRaw.includes("started");
-    if (!isLiveLike) {
+    if (!isActiveLiveSessionStatus(session.status)) {
       return {granted: false, state: "ended"};
     }
     if (!hostId) {

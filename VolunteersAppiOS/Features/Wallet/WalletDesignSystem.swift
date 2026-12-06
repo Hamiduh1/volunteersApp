@@ -146,7 +146,7 @@ struct WalletQuotePreviewCard: View {
                     walletMetricRow(label: "You send", value: youSendLine, emphasized: true)
                 }
                 walletMetricRow(label: "Conversion rate", value: fxLine)
-                walletMetricRow(label: "Recipient gets", value: recipientGetsLine, emphasized: true, accent: accent)
+                walletMetricRow(label: "Estimated recipient amount", value: recipientGetsLine, emphasized: true, accent: accent)
                 if let feeLine {
                     walletMetricRow(label: "Transfer fee", value: feeLine)
                 }
@@ -352,6 +352,9 @@ struct MobileMoneyRecipientCard: View {
     /// Prefer the full server route state when it is available. A status alone
     /// is not enough when the provider has marked the route as no longer valid.
     var isRouteVerified: Bool? = nil
+    /// A saved draft from a temporary route-resolution outage must not be
+    /// labelled as a bad number or as a usable recipient.
+    var isVerificationPending = false
     var isSelected: Bool = false
     var accent: Color = WalletDesign.mobileMoneyAccent
     var onEdit: (() -> Void)? = nil
@@ -371,10 +374,12 @@ struct MobileMoneyRecipientCard: View {
 
     private var verificationLabel: String {
         if isRouteVerified != nil {
-            return isVerified ? "Verified" : "Needs verification"
+            if isVerified { return "Verified" }
+            return isVerificationPending ? "Verification temporarily unavailable" : "Needs verification"
         }
         guard verificationStatus?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else { return "" }
-        return isVerified ? "Verified" : "Needs verification"
+        if isVerified { return "Verified" }
+        return isVerificationPending ? "Verification temporarily unavailable" : "Needs verification"
     }
 
     private func performDeferredAction(_ action: @escaping () -> Void) {
@@ -401,7 +406,11 @@ struct MobileMoneyRecipientCard: View {
                 }
 
                 if !verificationLabel.isEmpty {
-                    Label(verificationLabel, systemImage: isVerified ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
+                    Label(
+                        verificationLabel,
+                        systemImage: isVerified ? "checkmark.shield.fill" :
+                            (isVerificationPending ? "clock.badge.exclamationmark" : "exclamationmark.shield.fill")
+                    )
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(isVerified ? Color.teal : Color.orange)
                 }

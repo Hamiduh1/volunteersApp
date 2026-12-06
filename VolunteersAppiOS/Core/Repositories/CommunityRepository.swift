@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 import FirebaseAuth
 import FirebaseFirestore
 import FirebaseStorage
@@ -626,13 +625,15 @@ final class CommunityRepository {
             .collection(FirestoreSubcollection.following.rawValue)
             .document(targetUid)
 
+        let batch = db.batch()
         if follow {
-            try await targetFollowersRef.setData(["uid": currentUid, "timestamp": FieldValue.serverTimestamp()], merge: true)
-            try await currentFollowingRef.setData(["uid": targetUid, "timestamp": FieldValue.serverTimestamp()], merge: true)
+            batch.setData(["uid": currentUid, "timestamp": FieldValue.serverTimestamp()], forDocument: targetFollowersRef, merge: true)
+            batch.setData(["uid": targetUid, "timestamp": FieldValue.serverTimestamp()], forDocument: currentFollowingRef, merge: true)
         } else {
-            try? await targetFollowersRef.delete()
-            try? await currentFollowingRef.delete()
+            batch.deleteDocument(targetFollowersRef)
+            batch.deleteDocument(currentFollowingRef)
         }
+        try await batch.commit()
     }
 
     func isFollowing(currentUid: String, targetUid: String) async throws -> Bool {
@@ -743,6 +744,7 @@ final class CommunityRepository {
         }
     }
 
+    @discardableResult
     func createMarketplaceItem(
         user: AppSessionUser,
         title: String,
@@ -756,7 +758,7 @@ final class CommunityRepository {
         longitude: Double,
         media: [CommunityAttachmentDraft],
         condition: MarketplaceCondition? = nil
-    ) async throws {
+    ) async throws -> String {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty, !cleanDescription.isEmpty else {
@@ -831,12 +833,33 @@ final class CommunityRepository {
         if let condition {
             payload["condition"] = condition.rawValue
         }
-        // Caps, Connect readiness, location rounding, and phone consent are enforced server-side.
-        _ = try await FunctionsService.shared.callMap(
+        // Caps, location rounding, and phone consent are enforced server-side.
+        let response = try await FunctionsService.shared.callMap(
             function: .createMarketplaceListing,
             data: payload,
             requiresAppCheck: true
         )
+        let itemId = ((response["itemId"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !itemId.isEmpty else {
+            throw NSError(
+                domain: "CommunityRepository",
+                code: 9081,
+                userInfo: [NSLocalizedDescriptionKey: "Listing was created but the server did not return an id. Pull to refresh."]
+            )
+        }
+        return itemId
+    }
+
+    /// One-shot read used after create so the feed can show the listing before the listener catches up.
+    func fetchMarketplaceItem(itemId: String, includeSold: Bool = false) async throws -> MarketplaceItemRecord? {
+        let cleanId = itemId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return nil }
+        let snap = try await db.collection(FirestoreCollection.marketplaceItems.rawValue)
+            .document(cleanId)
+            .getDocument(source: .server)
+        guard let data = snap.data() else { return nil }
+        return MarketplaceItemRecord.make(id: snap.documentID, data: data, includeSold: includeSold)
     }
 
     func updateMarketplaceItem(
@@ -1190,26 +1213,24 @@ final class CommunityRepository {
         let cleanBuyer = buyerUid.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanItemId.isEmpty, !cleanBuyer.isEmpty else { return .waiting }
 
-        let orderId = Self.marketplaceCommerceOrderId(kind: "MARKETPLACE", buyerId: cleanBuyer, itemId: cleanItemId)
-        let orderSnap = try await db.collection(FirestoreCollection.marketplaceOrders.rawValue)
-            .document(orderId)
-            .getDocument(source: .server)
-        if orderSnap.exists, let order = orderSnap.data() {
-            let orderStatus = ((order["status"] as? String) ?? "").uppercased()
-            if orderStatus == "REFUNDED" || orderStatus == "CLOSED" {
-                // Fall through to listing status for a clearer buyer message after refunds.
-            } else if !orderStatus.isEmpty {
-                return .purchased
-            }
+        guard Auth.auth().currentUser?.uid.trimmingCharacters(in: .whitespacesAndNewlines) == cleanBuyer else {
+            throw NSError(
+                domain: "CommunityRepository",
+                code: 9040,
+                userInfo: [NSLocalizedDescriptionKey: "Your session has changed. Please sign in again."]
+            )
         }
-
-        let snap = try await db.collection(FirestoreCollection.marketplaceItems.rawValue)
-            .document(cleanItemId)
-            .getDocument(source: .server)
-        guard let data = snap.data(), (data["isDeleted"] as? Bool) != true else { return .removed }
-        let status = ((data["status"] as? String) ?? "AVAILABLE").uppercased()
-        guard status == "SOLD" else { return .waiting }
-        return .soldToSomeoneElse
+        let response = try await FunctionsService.shared.callMap(
+            function: .getMarketplacePurchaseOutcome,
+            data: ["itemId": cleanItemId],
+            requiresAppCheck: true
+        )
+        switch (response["outcome"] as? String)?.uppercased() {
+        case "PURCHASED": return .purchased
+        case "SOLD_TO_SOMEONE_ELSE": return .soldToSomeoneElse
+        case "REMOVED": return .removed
+        default: return .waiting
+        }
     }
 
     func fetchMarketplaceSales(sellerUid: String) async throws -> [MarketplaceItemRecord] {
@@ -1277,12 +1298,6 @@ final class CommunityRepository {
         return snapshot.documents
             .compactMap { MarketplaceItemRecord.make(id: $0.documentID, data: $0.data(), includeSold: true) }
             .sorted { ($0.soldAt?.dateValue() ?? .distantPast) > ($1.soldAt?.dateValue() ?? .distantPast) }
-    }
-
-    /// Matches Cloud Functions `stripeCommerceOrderId(kind, buyerId, resourceId)`.
-    static func marketplaceCommerceOrderId(kind: String, buyerId: String, itemId: String) -> String {
-        let digest = SHA256.hash(data: Data("\(kind):\(buyerId):\(itemId)".utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     func sendMarketplaceChatInvitation(
@@ -1493,8 +1508,9 @@ final class CommunityRepository {
         ownerPhone: String,
         media: [CommunityAttachmentDraft],
         fundingPreference: String,
+        mobileMoneyPaymentMethodId: String?,
         uploadProgress: ((Double) -> Void)? = nil
-    ) async throws -> String {
+    ) async throws -> BulletinPostResult {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanTargetUrl = targetUrl.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1560,7 +1576,7 @@ final class CommunityRepository {
             }
         }
 
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "title": cleanTitle,
             "description": cleanDescription,
             "targetUrl": cleanTargetUrl,
@@ -1569,9 +1585,15 @@ final class CommunityRepository {
             "media": mediaPayload,
             "sponsor": sponsorName,
             "ownerId": user.uid,
-            "fundingPreference": cleanFundingPreference
+            "paymentRail": cleanFundingPreference
         ]
-
+        if cleanFundingPreference == "AFRIEX_MOBILE_MONEY" {
+            guard let methodId = mobileMoneyPaymentMethodId, !methodId.isEmpty else {
+                throw NSError(domain: "CommunityRepository", code: 9078,
+                              userInfo: [NSLocalizedDescriptionKey: "Choose an eligible mobile money method before paying."])
+            }
+            payload["paymentMethodId"] = methodId
+        }
         return try await postSponsoredAd(payload: payload)
     }
 
@@ -1809,11 +1831,20 @@ final class CommunityRepository {
             data: payload,
             requiresAppCheck: true
         )
+        if (response["success"] as? Bool) == false {
+            let message = (response["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw NSError(domain: "CommunityRepository", code: 9028,
+                          userInfo: [NSLocalizedDescriptionKey: (message?.isEmpty == false ? message : nil) ?? "Could not post this ad."])
+        }
         if let raw = response["checkoutUrl"] as? String, let url = URL(string: raw) {
             return .checkout(url)
         }
         let message = (response["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         if (response["pending"] as? Bool) == true {
+            guard case .mobileMoney = payment else {
+                throw NSError(domain: "CommunityRepository", code: 9028,
+                              userInfo: [NSLocalizedDescriptionKey: "Checkout could not be opened. Check your listings before paying again."])
+            }
             return .awaitingMobileMoney(
                 message?.isEmpty == false ? message! : "Approve the mobile money prompt on your phone. Your ad goes live after confirmation."
             )
@@ -2190,8 +2221,8 @@ final class CommunityRepository {
         return "Chat invitation sent!"
     }
 
-    private func postSponsoredAd(payload: [String: Any]) async throws -> String {
-        let response = try await FunctionsService.shared.callMap(function: .postSponsoredAd, data: payload)
+    private func postSponsoredAd(payload: [String: Any]) async throws -> BulletinPostResult {
+        let response = try await FunctionsService.shared.callMap(function: .postSponsoredAd, data: payload, requiresAppCheck: true)
         if let success = response["success"] as? Bool, !success {
             let message = (response["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let safeMessage: String
@@ -2207,7 +2238,17 @@ final class CommunityRepository {
             )
         }
         let message = (response["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (message?.isEmpty == false ? message : nil) ?? "Advertisement submitted."
+        if let raw = response["checkoutUrl"] as? String, let url = URL(string: raw) {
+            return .checkout(url)
+        }
+        if (response["pending"] as? Bool) == true {
+            guard (payload["paymentRail"] as? String) == "AFRIEX_MOBILE_MONEY" else {
+                throw NSError(domain: "CommunityRepository", code: 9028,
+                              userInfo: [NSLocalizedDescriptionKey: "Checkout could not be opened. Check your listings before paying again."])
+            }
+            return .awaitingMobileMoney((message?.isEmpty == false ? message : nil) ?? "Approve the mobile money payment to publish your ad.")
+        }
+        return .posted((message?.isEmpty == false ? message : nil) ?? "Advertisement submitted.")
     }
 
     private func fetchUserIdentity(user: AppSessionUser) async throws -> (String, String?) {

@@ -26,6 +26,8 @@ struct WalletTransferSubmissionResult {
 struct MobileMoneyRecipientVerification {
     let verificationId: String?
     let canProceed: Bool
+    let accountRouteVerified: Bool?
+    let reasonCode: String?
     let providerAccountName: String?
     let providerInstitutionName: String?
     let providerInstitutionCode: String?
@@ -34,6 +36,22 @@ struct MobileMoneyRecipientVerification {
 
     var hasProviderAccountName: Bool {
         providerAccountName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    }
+
+    /// Registration approved as a pending draft while Afriex resolve was down.
+    var isPendingProviderRoute: Bool {
+        if accountRouteVerified == false { return true }
+        let code = (reasonCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return code.contains("PENDING") || code.contains("RESOLVE_UNAVAILABLE") || code.contains("TEMPORARILY")
+    }
+
+    var isTemporaryRouteCheckUnavailable: Bool {
+        if isPendingProviderRoute { return true }
+        let message = (reasonMessage ?? "").lowercased()
+        return message.contains("temporarily unavailable")
+            || message.contains("try again shortly")
+            || message.contains("could not confirm")
+            || message.contains("pending")
     }
 }
 
@@ -116,6 +134,7 @@ final class GlobalWalletRepository {
     private struct BeneficiaryVerificationResult {
         let verificationId: String?
         let canProceed: Bool
+        let accountRouteVerified: Bool?
         let status: String?
         let matchLevel: String?
         let reasonCode: String?
@@ -442,18 +461,80 @@ final class GlobalWalletRepository {
             throw lastError
         }
 
-        let transactions = docsByPath.values.map(parseTransaction)
-
-        let ordered = transactions.sorted {
+        let storedTransactions = docsByPath.values.map(parseTransaction)
+        // Android PendingTransferCollectionsListener: recover MM collections that
+        // exist on payout_requests before (or without) a users/.../transactions row,
+        // so iOS and Android recent activity stay shared for the same send.
+        let pendingCollections = (try? await fetchPendingTransferCollections(uid: uid, limit: 100)) ?? []
+        let ordered = (storedTransactions + pendingCollections).sorted {
             let l = $0.createdAt ?? .distantPast
             let r = $1.createdAt ?? .distantPast
             return l > r
         }
 
-        let coalesced = coalesceLinkedTransferActivities(ordered)
-        return coalesced
-        .prefix(limit)
-        .map { $0 }
+        let coalesced = consolidateTransferActivity(ordered)
+        return Array(coalesced.prefix(limit))
+    }
+
+    /// Matches Android `PendingTransferCollectionsListener`: read-only recovery for
+    /// direct mobile-money collections created before their activity row exists.
+    private func fetchPendingTransferCollections(uid: String, limit: Int) async throws -> [WalletTransactionRecord] {
+        let pendingStatuses = [
+            "PENDING",
+            "PENDING_PROVIDER",
+            "PROCESSING",
+            "PROCESSING_PROVIDER",
+            "FUNDING_RECONCILIATION_REQUIRED",
+            "COLLECTION_SUBMISSION_RECONCILIATION_REQUIRED",
+        ]
+        let snapshot = try await db.collection(FirestoreCollection.payoutRequests.rawValue)
+            .whereField("senderId", isEqualTo: uid)
+            .whereField("status", in: pendingStatuses)
+            .limit(to: max(limit, 1))
+            .getDocuments()
+
+        return snapshot.documents.compactMap { doc -> WalletTransactionRecord? in
+            let data = doc.data()
+            let type = (data.string(keys: ["type"]) ?? "").uppercased()
+            let funding = (data.string(keys: ["fundingSource", "fundingSourceType"]) ?? "").uppercased()
+            let intent = data.dictionary(keys: ["transferIntent"]) ?? [:]
+            let mode = (intent.string(keys: ["mode"]) ?? "").uppercased()
+            guard type == "CASH_IN",
+                  funding == "EXTERNAL_MOBILE_MONEY",
+                  mode == "MM_TO_MM" || mode == "APP_USER_MOBILE_MONEY" else {
+                return nil
+            }
+            let recipient = intent.dictionary(keys: ["recipientInfo"]) ?? [:]
+            let name = intent.string(keys: ["recipientName"])
+                ?? recipient.string(keys: ["name"])
+            let amount = abs(
+                intent.double(keys: ["requestedAmount"])
+                    ?? data.double(keys: ["requestedAmount", "amount"])
+                    ?? 0
+            )
+            let isAppUser = mode == "APP_USER_MOBILE_MONEY"
+            return WalletTransactionRecord(
+                id: "pending_collection_\(doc.documentID)",
+                title: isAppUser ? "App User Transfer" : "Mobile Money Transfer",
+                type: "DEBIT",
+                amount: -amount,
+                status: data.string(keys: ["status"]) ?? "PENDING_PROVIDER",
+                source: "EXTERNAL_MOBILE_MONEY",
+                createdAt: data.date(keys: ["createdAt", "createdAtMs", "timestamp"]),
+                note: nil,
+                recipientUserId: intent.string(keys: ["recipientUserId"]),
+                recipientName: name,
+                recipientCountry: CountryDirectory.countryDisplayLabel(
+                    forCountryName: intent.string(keys: ["recipientCountry"])
+                        ?? recipient.string(keys: ["country"])
+                ),
+                beneficiaryId: nil,
+                beneficiaryPhone: intent.string(keys: ["recipientPhone"]),
+                destinationRoute: isAppUser ? "APP_USER" : "MOBILE_MONEY",
+                payoutRequestId: doc.documentID,
+                collectionRequestId: doc.documentID
+            )
+        }
     }
 
     func fetchBeneficiaries(uid: String, limit: Int = 300) async throws -> [BeneficiaryRecord] {
@@ -579,7 +660,10 @@ final class GlobalWalletRepository {
             currency: currency,
             accountLast4: String(cleanPhone.suffix(4)),
             type: "MOBILE_MONEY",
-            verificationStatus: applied.status
+            verificationStatus: applied.status,
+            accountRouteVerified: applied.accountRouteVerified,
+            providerRouteValidation: applied.providerRouteValidation,
+            isVerified: applied.isVerified
         )
     }
 
@@ -609,10 +693,40 @@ final class GlobalWalletRepository {
             throw WalletTransferError.invalidBeneficiary(reason: requirementMessage)
         }
 
+        // Match Android: resolve the live Afriex institution code for the selected
+        // network label before createBeneficiaryVerification.
+        let countryIso2 = CountryDirectory.regionCode(forCountryName: cleanCountry)?.uppercased()
+            ?? String(cleanCountry.prefix(2)).uppercased()
+        let institutions = (try? await afriexLiveModeRepository.getInstitutions(
+            channel: "MOBILE_MONEY",
+            countryCode: countryIso2,
+            forceRefresh: false
+        )) ?? []
+        let matchedInstitution = institutions.first {
+            ($0.institutionName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                .caseInsensitiveCompare(cleanNetwork) == .orderedSame
+        } ?? institutions.first {
+            let name = ($0.institutionName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return !name.isEmpty && (
+                name.localizedCaseInsensitiveContains(cleanNetwork)
+                    || cleanNetwork.localizedCaseInsensitiveContains(name)
+            )
+        }
+        let institutionCode = matchedInstitution?.institutionCode?.trimmedNonEmpty
+            ?? cleanNetwork
+
         let map = try await FunctionsService.shared.callMap(
             function: .createBeneficiaryVerification,
             data: [
                 "verificationPurpose": "RECIPIENT_REGISTRATION",
+                "type": "MOBILE_MONEY",
+                "name": cleanName,
+                "country": cleanCountry,
+                "network": cleanNetwork,
+                "institutionCode": institutionCode,
+                "phone": cleanPhone,
+                "mobileNumber": cleanPhone,
+                "accountNumber": cleanPhone,
                 "recipientBeneficiary": [
                     "name": cleanName,
                     "country": cleanCountry,
@@ -620,6 +734,8 @@ final class GlobalWalletRepository {
                     "phone": cleanPhone,
                     "mobileNumber": cleanPhone,
                     "accountNumber": cleanPhone,
+                    "institutionCode": institutionCode,
+                    "bankCode": institutionCode,
                     "type": "MOBILE_MONEY",
                     "currency": resolvedBeneficiaryCurrencyCode(forCountry: cleanCountry)
                 ]
@@ -639,9 +755,13 @@ final class GlobalWalletRepository {
         return MobileMoneyRecipientVerification(
             verificationId: verification.verificationId,
             canProceed: verification.canProceed,
+            accountRouteVerified: verification.accountRouteVerified,
+            reasonCode: verification.reasonCode,
             providerAccountName: verification.providerAccountName,
-            providerInstitutionName: verification.providerInstitutionName,
-            providerInstitutionCode: verification.providerInstitutionCode,
+            providerInstitutionName: verification.providerInstitutionName
+                ?? matchedInstitution?.institutionName,
+            providerInstitutionCode: verification.providerInstitutionCode
+                ?? matchedInstitution?.institutionCode,
             matchLevel: verification.matchLevel,
             reasonMessage: verification.reasonMessage
         )
@@ -815,7 +935,10 @@ final class GlobalWalletRepository {
             currency: currency,
             accountLast4: String(cleanPhone.suffix(4)),
             type: "MOBILE_MONEY",
-            verificationStatus: applied.status
+            verificationStatus: applied.status,
+            accountRouteVerified: applied.accountRouteVerified,
+            providerRouteValidation: applied.providerRouteValidation,
+            isVerified: applied.isVerified
         )
     }
 
@@ -824,6 +947,9 @@ final class GlobalWalletRepository {
     private struct AppliedRecipientVerification {
         let status: String
         let beneficiaryId: String
+        let accountRouteVerified: Bool?
+        let providerRouteValidation: String?
+        let isVerified: Bool?
     }
 
     /// The device may clear verification while recipient details change, but only
@@ -858,14 +984,27 @@ final class GlobalWalletRepository {
         let status = (data["verificationStatus"] as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .uppercased()
-        guard BeneficiaryRecord.isServerVerifiedStatus(status) else {
+        let routeVerified = data["accountRouteVerified"] as? Bool
+        let routeValidation = (data["providerRouteValidation"] as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        let isPendingDraft = status == "PENDING_AFRIEX_ROUTE_RESOLUTION"
+            || status == "PENDING_PROVIDER_VERIFICATION"
+            || routeValidation == "PENDING_AFRIEX_PAYOUT_VALIDATION"
+            || routeVerified == false
+        // Android parity: registration may persist a pending draft when Afriex
+        // resolve is down. Do not invent VERIFIED; Quote/Send stay gated.
+        guard BeneficiaryRecord.isServerVerifiedStatus(status) || isPendingDraft else {
             throw WalletTransferError.invalidBeneficiary(
                 reason: "The mobile money number could not be verified. Check the number and network, then try again."
             )
         }
         return AppliedRecipientVerification(
-            status: status,
-            beneficiaryId: (data["beneficiaryId"] as? String)?.trimmedNonEmpty ?? beneficiaryId
+            status: status.isEmpty ? (isPendingDraft ? "PENDING_AFRIEX_ROUTE_RESOLUTION" : status) : status,
+            beneficiaryId: (data["beneficiaryId"] as? String)?.trimmedNonEmpty ?? beneficiaryId,
+            accountRouteVerified: routeVerified,
+            providerRouteValidation: routeValidation.isEmpty ? nil : routeValidation,
+            isVerified: data["isVerified"] as? Bool
         )
     }
 
@@ -907,10 +1046,104 @@ final class GlobalWalletRepository {
                 reason: "The bank account could not be verified. Check the account details and try again."
             )
         }
+        let routeValidation = (data["providerRouteValidation"] as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         return AppliedRecipientVerification(
             status: status,
-            beneficiaryId: (data["beneficiaryId"] as? String)?.trimmedNonEmpty ?? beneficiaryId
+            beneficiaryId: (data["beneficiaryId"] as? String)?.trimmedNonEmpty ?? beneficiaryId,
+            accountRouteVerified: data["accountRouteVerified"] as? Bool,
+            providerRouteValidation: routeValidation.isEmpty ? nil : routeValidation,
+            isVerified: data["isVerified"] as? Bool
         )
+    }
+
+    /// Re-verifies a saved recipient through Afriex. Outside NG/GH, sender
+    /// confirmation is accepted when resolve is down; NG/GH stay pending.
+    /// Returns the refreshed record, or throws with a retry message when still pending.
+    func refreshSavedBeneficiaryVerification(
+        uid: String,
+        beneficiary: BeneficiaryRecord
+    ) async throws -> BeneficiaryRecord {
+        try assertCurrentUser(uid: uid)
+        let beneficiaryId = (beneficiary.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !beneficiaryId.isEmpty else {
+            throw WalletTransferError.invalidBeneficiary(reason: "Select the saved recipient again.")
+        }
+        let result = try await FunctionsService.shared.callMap(
+            function: .refreshSavedBeneficiaryVerification,
+            data: [
+                "beneficiaryId": beneficiaryId,
+                "recipientDetailsConfirmed": true
+            ],
+            requiresAppCheck: true
+        )
+        let data = (result["data"] as? [String: Any]) ?? result
+        var refreshed = beneficiary
+        if let name = (data["recipientName"] as? String)?.trimmedNonEmpty {
+            refreshed.name = name
+        }
+        if let phone = (data["phone"] as? String)?.trimmedNonEmpty {
+            refreshed.phone = phone
+        }
+        if let network = (data["institutionName"] as? String)?.trimmedNonEmpty {
+            refreshed.network = network
+        }
+        if let country = (data["country"] as? String)?.trimmedNonEmpty {
+            refreshed.country = country
+        }
+        if let type = (data["type"] as? String)?.trimmedNonEmpty {
+            refreshed.type = type
+        }
+        if let accountNumber = (data["accountNumber"] as? String)?.trimmedNonEmpty {
+            refreshed.accountNumber = accountNumber
+        }
+        if let institutionCode = (data["institutionCode"] as? String)?.trimmedNonEmpty {
+            refreshed.institutionCode = institutionCode
+        }
+        if let bankName = (data["bankName"] as? String)?.trimmedNonEmpty {
+            refreshed.bankName = bankName
+        }
+        if let swift = (data["swiftCode"] as? String)?.trimmedNonEmpty {
+            refreshed.swiftBic = swift
+        }
+        if let status = (data["verificationStatus"] as? String)?.trimmedNonEmpty {
+            refreshed.verificationStatus = status
+        }
+        if let routeVerified = data["accountRouteVerified"] as? Bool {
+            refreshed.accountRouteVerified = routeVerified
+        }
+        if let verified = data["isVerified"] as? Bool {
+            refreshed.isVerified = verified
+        }
+        // Always apply server route validation when present (including clearing a
+        // prior PENDING_* marker). If the callable omits it but the route is now
+        // verified, drop stale pending validation from the local merge copy.
+        if data.keys.contains("providerRouteValidation") {
+            let routeValidation = (data["providerRouteValidation"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            refreshed.providerRouteValidation = (routeValidation?.isEmpty == false) ? routeValidation : nil
+        } else if refreshed.accountRouteVerified == true {
+            let pending = (refreshed.providerRouteValidation ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .uppercased()
+            if pending.contains("PENDING") {
+                refreshed.providerRouteValidation = nil
+            }
+        }
+        refreshed.id = (data["beneficiaryId"] as? String)?.trimmedNonEmpty ?? beneficiaryId
+
+        let kind = (refreshed.type ?? "").uppercased()
+        if !kind.contains("BANK"), !kind.contains("SWIFT"), !refreshed.isMobileMoneyRecipientReadyToSend {
+            throw WalletTransferError.invalidBeneficiary(
+                reason: "The payment partner could not check this mobile money number right now. The recipient stays saved as pending and was not changed. Try Confirm again later."
+            )
+        }
+        if !refreshed.hasServerVerifiedStatus {
+            throw WalletTransferError.invalidBeneficiary(
+                reason: "This saved recipient could not be verified. Add it again with the current details."
+            )
+        }
+        return refreshed
     }
 
     func addBankBeneficiary(
@@ -1016,7 +1249,10 @@ final class GlobalWalletRepository {
             recipientEmail: isSwift ? cleanRecipientEmail : nil,
             recipientAddress: (isSwift || storesOptionalUSRecipientAddress) ? cleanRecipientAddress : nil,
             institutionAddress: isSwift ? cleanInstitutionAddress : nil,
-            swiftBic: isSwift ? cleanInstitutionCode : nil
+            swiftBic: isSwift ? cleanInstitutionCode : nil,
+            accountRouteVerified: applied.accountRouteVerified ?? true,
+            providerRouteValidation: applied.providerRouteValidation,
+            isVerified: applied.isVerified ?? true
         )
     }
 
@@ -1131,7 +1367,10 @@ final class GlobalWalletRepository {
             recipientEmail: isSwift ? cleanRecipientEmail : nil,
             recipientAddress: (isSwift || storesOptionalUSRecipientAddress) ? cleanRecipientAddress : nil,
             institutionAddress: isSwift ? cleanInstitutionAddress : nil,
-            swiftBic: isSwift ? cleanInstitutionCode : nil
+            swiftBic: isSwift ? cleanInstitutionCode : nil,
+            accountRouteVerified: applied.accountRouteVerified ?? true,
+            providerRouteValidation: applied.providerRouteValidation,
+            isVerified: applied.isVerified ?? true
         )
     }
 
@@ -1934,7 +2173,7 @@ final class GlobalWalletRepository {
             function: .getSecureExchangeRate,
             data: payload
         )
-        return parseQuoteRecord(
+        return try parseQuoteRecord(
             from: map,
             fallbackAmount: amount,
             fallbackFromCurrency: fromCurrency,
@@ -1942,25 +2181,23 @@ final class GlobalWalletRepository {
         )
     }
 
-    /// Mid-market units of `toCurrency` per 1 `fromCurrency` for display estimates; never used for pricing.
+    /// Live provider-backed units of `toCurrency` per 1 `fromCurrency` for display estimates.
+    /// The locked transfer quote remains the only authority for a send.
     func getReferenceFxRate(fromCurrency: String, toCurrency: String) async throws -> Double {
         let from = fromCurrency.uppercased()
         let to = toCurrency.uppercased()
         if from == to { return 1 }
-        let sampleAmount = 100.0
         let map = try await FunctionsService.shared.callMap(
-            function: .getSecureExchangeRate,
-            data: buildQuotePayload(amount: sampleAmount, fromCurrency: from, toCurrency: to)
+            function: .getAfriexRates,
+            data: [
+                "fromCurrency": from,
+                "toCurrency": to,
+            ],
+            requiresAppCheck: true
         )
         let data = (map["data"] as? [String: Any]) ?? map
-        if let realRate = data.double(keys: ["realRate"]), realRate > 0 {
-            return realRate
-        }
         if let rate = data.double(keys: ["rate", "exchangeRate"]), rate > 0 {
             return rate
-        }
-        if let recipientAmount = data.double(keys: ["recipientAmount"]), recipientAmount > 0 {
-            return recipientAmount / sampleAmount
         }
         throw WalletTransferError.transferFailed(reason: "Live exchange rate for \(from) → \(to) is unavailable.")
     }
@@ -2002,7 +2239,7 @@ final class GlobalWalletRepository {
             function: .getWalletTransferQuote,
             data: payload
         )
-        return parseQuoteRecord(
+        return try parseQuoteRecord(
             from: map,
             fallbackAmount: amount,
             fallbackFromCurrency: fromCurrency,
@@ -2055,14 +2292,21 @@ final class GlobalWalletRepository {
         fallbackAmount: Double,
         fallbackFromCurrency: String,
         fallbackToCurrency: String
-    ) -> WalletQuoteRecord {
+    ) throws -> WalletQuoteRecord {
         let data = (rawMap["data"] as? [String: Any]) ?? rawMap
         // getWalletTransferQuote returns fxRate, totalFee/corridorFee, totalDebit and quotedAtMs.
-        let rate = data.double(keys: ["rate", "exchangeRate", "fxRate"]) ?? 1.0
-        let recipientAmount = data.double(keys: ["recipientAmount", "convertedAmount", "targetAmount"]) ?? (fallbackAmount * rate)
         let sourceAmount = data.double(keys: ["sourceAmount", "amount"]) ?? fallbackAmount
         let sourceCurrency = data.string(keys: ["sourceCurrency", "fromCurrency"]) ?? fallbackFromCurrency
         let targetCurrency = data.string(keys: ["targetCurrency", "toCurrency"]) ?? fallbackToCurrency
+        let sameCurrency = sourceCurrency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ==
+            targetCurrency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard let rate = data.double(keys: ["rate", "exchangeRate", "fxRate"]) ?? (sameCurrency ? 1 : nil),
+              rate > 0 else {
+            throw WalletTransferError.transferFailed(
+                reason: "Live transfer pricing is unavailable. Refresh the quote before sending money."
+            )
+        }
+        let recipientAmount = data.double(keys: ["recipientAmount", "convertedAmount", "targetAmount"]) ?? (fallbackAmount * rate)
         let pricing = data.dictionary(keys: ["pricing"]) ?? data.dictionary(keys: ["quotePricing"])
         let capturedAtMs: Int64? = {
             for key in ["fetchedAtMs", "capturedAtMs", "quotedAtMs"] {
@@ -2187,6 +2431,10 @@ final class GlobalWalletRepository {
             "recipientId": recipientId,
             "amount": amount,
             "fundingSourceType": fundingSourceType,
+            // Customer lane is App User; the server re-resolves the member's
+            // verified MM/bank/SWIFT receive route for provider delivery.
+            "destinationRoute": "APP_USER",
+            "sendLane": "APP_USER",
             "destinationType": receiveRoute.destinationType,
             "recipientPaymentMethodId": cleanRecipientMethodId
         ]
@@ -2213,9 +2461,10 @@ final class GlobalWalletRepository {
         let provider: TransferSubmissionProvider = .afriexMobileMoney
         return try await submitTransfer(
             payload: payload,
-            defaultMessage: "Transfer completed.",
+            defaultMessage: "Transfer submitted and awaiting provider confirmation.",
             requiresPayoutRequestId: true,
-            provider: provider
+            provider: provider,
+            callable: .sendToAppUser
         )
     }
 
@@ -2580,7 +2829,8 @@ final class GlobalWalletRepository {
         payload: [String: Any],
         defaultMessage: String,
         requiresPayoutRequestId: Bool = false,
-        provider: TransferSubmissionProvider = .generic
+        provider: TransferSubmissionProvider = .generic,
+        callable: CallableFunction = .initiateTransfer
     ) async throws -> WalletTransferSubmissionResult {
         do {
             let normalizedPayload = try await normalizeTransferFundingPayload(payload)
@@ -2590,7 +2840,7 @@ final class GlobalWalletRepository {
                 throw WalletTransferError.transferFailed(reason: "This quote has expired. Refresh the quote before sending.")
             }
             let map = try await FunctionsService.shared.callMap(
-                function: .initiateTransfer,
+                function: callable,
                 data: normalizedPayload
             )
             let data = (map["data"] as? [String: Any]) ?? map
@@ -2600,10 +2850,11 @@ final class GlobalWalletRepository {
                 throw WalletTransferError.transferFailed(reason: message)
             }
 
-            let payoutRequestId = data.string(keys: ["payoutRequestId"]) ?? map.string(keys: ["payoutRequestId"])
+            let payoutRequestId = data.string(keys: ["payoutRequestId"])?.trimmedNonEmpty
+                ?? map.string(keys: ["payoutRequestId"])?.trimmedNonEmpty
             if requiresPayoutRequestId, payoutRequestId == nil {
                 throw WalletTransferError.transferFailed(
-                    reason: "Transfer could not be queued with the payout provider. Please try again or contact support."
+                    reason: "We couldn't confirm whether this transfer went through. Check Activity or contact support before sending again."
                 )
             }
 
@@ -3136,6 +3387,7 @@ final class GlobalWalletRepository {
         return BeneficiaryVerificationResult(
             verificationId: data.string(keys: ["verificationId"]),
             canProceed: canProceed ?? false,
+            accountRouteVerified: data.optionalBool(keys: ["accountRouteVerified", "routeVerified"]),
             status: status,
             matchLevel: data.string(keys: ["matchLevel"]),
             reasonCode: data.string(keys: ["reasonCode"]),
@@ -3298,6 +3550,10 @@ final class GlobalWalletRepository {
                let parsed = WalletTransferReceiptProgressState(
                    rawValue: rawProgress.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
                ) {
+                // Older servers could label a completed funding step as delivered.
+                if parsed == .delivered && Self.receiptProgressState(forStatus: status) != .delivered {
+                    return Self.receiptProgressState(forStatus: status)
+                }
                 return parsed
             }
             return Self.receiptProgressState(forStatus: status)
@@ -3336,7 +3592,7 @@ final class GlobalWalletRepository {
             localAmount: recipientAmount ?? draft?.localAmount,
             localCurrency: recipientCurrency ?? draft?.localCurrency,
             recipientName: recipientName,
-            recipientDetail: sanitizePartnerFacingText(data.string(keys: ["recipientDetail", "recipientPhone"])) ?? draft?.recipientDetail,
+            recipientDetail: draft?.recipientDetail ?? sanitizePartnerFacingText(data.string(keys: ["recipientDetail", "recipientPhone"])),
             recipientCountry: CountryDirectory.countryDisplayLabel(
                 forCountryName: sanitizePartnerFacingText(
                     data.string(keys: ["recipientCountry", "country", "beneficiaryCountry", "destinationCountry"])
@@ -3362,15 +3618,15 @@ final class GlobalWalletRepository {
     /// Mirrors the backend's receipt statusLabel mapping (buildTransferReceiptPayload).
     static func receiptProgressState(forStatus rawStatus: String) -> WalletTransferReceiptProgressState {
         let status = rawStatus.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        if status.contains("COMPLETE") || status.contains("SUCCESS") || status == "DELIVERED" {
-            return .delivered
-        }
         if status == "RETURNED" || status == "REFUNDED" || status == "REVERSED"
             || status.contains("RECONCILIATION_REQUIRED")
             || status.contains("FAIL") || status.contains("CANCEL") || status.contains("DECLINE") {
             return .failed
         }
-        if status.contains("PROCESSING") || status == "IN_PROGRESS" {
+        if ["COMPLETED", "SUCCESS", "SUCCEEDED", "DELIVERED"].contains(status) {
+            return .delivered
+        }
+        if status.contains("PROCESSING") || status.contains("IN_PROGRESS") || status.contains("FUNDING_COMPLETED") {
             return .inProgress
         }
         return .pending
@@ -3451,81 +3707,100 @@ final class GlobalWalletRepository {
         )
     }
 
-    private func coalesceLinkedTransferActivities(_ transactions: [WalletTransactionRecord]) -> [WalletTransactionRecord] {
-        let fundingByCollectionRequestId = Dictionary(
-            grouping: transactions.filter { tx in
-                tx.isTransferFundingActivity && tx.payoutRequestId?.trimmedNonEmpty != nil
-            },
-            by: { tx in
-                tx.payoutRequestId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    /// Matches Android `consolidateTransferActivity`: one lifecycle row per payout /
+    /// collection id so funding + delivery legs (and pending recovery rows) do not
+    /// duplicate across iOS and Android recent activity.
+    private func consolidateTransferActivity(
+        _ transactions: [WalletTransactionRecord]
+    ) -> [WalletTransactionRecord] {
+        let normalized = transactions.map { tx -> WalletTransactionRecord in
+            guard let collectionId = tx.collectionRequestId?.trimmedNonEmpty else { return tx }
+            // Prefer the collection id as the shared lifecycle key (Android parity).
+            if tx.payoutRequestId?.trimmedNonEmpty == nil || tx.payoutRequestId != collectionId {
+                return WalletTransactionRecord(
+                    id: tx.id,
+                    title: tx.title,
+                    type: tx.type,
+                    amount: tx.amount,
+                    status: tx.status,
+                    source: tx.source,
+                    createdAt: tx.createdAt,
+                    note: tx.note,
+                    recipientUserId: tx.recipientUserId,
+                    recipientName: tx.recipientName,
+                    recipientCountry: tx.recipientCountry,
+                    beneficiaryId: tx.beneficiaryId,
+                    beneficiaryPhone: tx.beneficiaryPhone,
+                    destinationRoute: tx.destinationRoute,
+                    payoutRequestId: collectionId,
+                    collectionRequestId: collectionId
+                )
             }
-        )
-
-        var mergedTransfers: [String: WalletTransactionRecord] = [:]
-        var consumedFundingIds = Set<String>()
-
-        for transaction in transactions {
-            guard !transaction.isTransferFundingActivity,
-                  let collectionRequestId = transaction.collectionRequestId?.trimmedNonEmpty,
-                  let fundingActivities = fundingByCollectionRequestId[collectionRequestId],
-                  !fundingActivities.isEmpty else {
-                continue
-            }
-
-            mergedTransfers[transaction.id] = mergeTransferActivity(
-                transaction,
-                withFundingActivities: fundingActivities
-            )
-            consumedFundingIds.formUnion(fundingActivities.map(\.id))
+            return tx
         }
 
-        return transactions.compactMap { transaction in
-            if consumedFundingIds.contains(transaction.id) {
-                return nil
+        var groups: [String: [WalletTransactionRecord]] = [:]
+        var standalone: [WalletTransactionRecord] = []
+        for tx in normalized {
+            if let payoutId = tx.payoutRequestId?.trimmedNonEmpty {
+                groups[payoutId, default: []].append(tx)
+            } else {
+                standalone.append(tx)
             }
-            return mergedTransfers[transaction.id] ?? transaction
+        }
+
+        let representatives = groups.values.compactMap { group -> WalletTransactionRecord? in
+            group.max { lhs, rhs in
+                let leftScore = transferLifecycleScore(lhs)
+                let rightScore = transferLifecycleScore(rhs)
+                if leftScore != rightScore { return leftScore < rightScore }
+                let leftDate = lhs.createdAt ?? .distantPast
+                let rightDate = rhs.createdAt ?? .distantPast
+                return leftDate < rightDate
+            }
+        }
+
+        var seenIds = Set<String>()
+        var consolidated: [WalletTransactionRecord] = []
+        for tx in representatives + standalone {
+            if seenIds.insert(tx.id).inserted {
+                consolidated.append(tx)
+            }
+        }
+        return consolidated.sorted {
+            ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast)
         }
     }
 
-    private func mergeTransferActivity(
-        _ transfer: WalletTransactionRecord,
-        withFundingActivities fundingActivities: [WalletTransactionRecord]
-    ) -> WalletTransactionRecord {
-        let fundingSummaries = fundingActivities.compactMap { activity -> String? in
-            if let note = activity.note?.trimmedNonEmpty {
-                return note
-            }
-
-            let cleanTitle = activity.title
-                .replacingOccurrences(of: "(Pending)", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cleanTitle.isEmpty else { return nil }
-            return "\(cleanTitle) \(activity.normalizedPayoutStatusLabel.lowercased())."
-        }
-
-        let mergedNote = ([fundingSummaries.isEmpty ? nil : "Funding: \(fundingSummaries.joined(separator: " "))", transfer.note]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty })
-            .joined(separator: " ")
-
-        return WalletTransactionRecord(
-            id: transfer.id,
-            title: transfer.title,
-            type: transfer.type,
-            amount: transfer.amount,
-            status: transfer.status,
-            source: transfer.source,
-            createdAt: transfer.createdAt,
-            note: mergedNote.isEmpty ? nil : mergedNote,
-            recipientUserId: transfer.recipientUserId,
-            recipientName: transfer.recipientName,
-            recipientCountry: transfer.recipientCountry,
-            beneficiaryId: transfer.beneficiaryId,
-            beneficiaryPhone: transfer.beneficiaryPhone,
-            destinationRoute: transfer.destinationRoute,
-            payoutRequestId: transfer.payoutRequestId,
-            collectionRequestId: transfer.collectionRequestId
-        )
+    private func transferLifecycleScore(_ transaction: WalletTransactionRecord) -> Int {
+        var score = 0
+        let source = (transaction.source ?? "").uppercased()
+        let title = transaction.title.lowercased()
+        let note = (transaction.note ?? "").lowercased()
+        let hasPayoutId = transaction.payoutRequestId?.trimmedNonEmpty != nil
+        let isLifecycle = hasPayoutId
+            || source.contains("WALLET_TRANSFER")
+            || source.contains("MOBILE_MONEY")
+            || title.contains("sent money")
+            || title.contains("transfer")
+            || title.contains("send money")
+        if isLifecycle { score += 4 }
+        if hasPayoutId { score += 3 }
+        if title.contains("transfer") { score += 2 }
+        if title.contains("sent money") { score += 2 }
+        let isFundingLeg = transaction.isTransferFundingActivity
+            || source.contains("EXTERNAL_")
+            || source.contains("STRIPE")
+            || source.contains("CARD")
+            || source.contains("DEPOSIT")
+            || source.contains("FUNDING")
+            || title.contains("deposit")
+            || title.contains("top-up")
+            || title.contains("cash in")
+            || title.contains("funding")
+            || note.contains("funding")
+        if !isFundingLeg { score += 1 }
+        return score
     }
 
     private func parseBeneficiary(_ doc: QueryDocumentSnapshot) -> BeneficiaryRecord? {
@@ -3546,6 +3821,21 @@ final class GlobalWalletRepository {
             }
             if decoded.transactionInvoice?.trimmedNonEmpty == nil {
                 decoded.transactionInvoice = raw.string(keys: ["invoiceReference"])
+            }
+            // Keep Android/iOS shared route-readiness fields even when Codable
+            // skipped a numeric/string boolean from an older client write.
+            if decoded.accountRouteVerified == nil {
+                decoded.accountRouteVerified = raw.optionalBool(keys: [
+                    "accountRouteVerified", "routeVerified", "providerRouteVerified"
+                ])
+            }
+            if decoded.providerRouteValidation == nil {
+                decoded.providerRouteValidation = raw.string(keys: ["providerRouteValidation"])
+            }
+            if decoded.isVerified == nil {
+                decoded.isVerified = raw.optionalBool(keys: [
+                    "isVerified", "verified", "providerVerified", "isProviderVerified"
+                ])
             }
             return decoded
         }
@@ -3587,7 +3877,14 @@ final class GlobalWalletRepository {
             recipientAddress: data.string(keys: ["recipientAddress", "address"]),
             institutionAddress: data.string(keys: ["institutionAddress", "bankAddress"]),
             transactionInvoice: data.string(keys: ["transactionInvoice", "invoice", "invoiceReference", "transferPurpose"]),
-            swiftBic: data.string(keys: ["swiftBic", "swiftCode", "bic"])
+            swiftBic: data.string(keys: ["swiftBic", "swiftCode", "bic"]),
+            accountRouteVerified: data.optionalBool(keys: [
+                "accountRouteVerified", "routeVerified", "providerRouteVerified"
+            ]),
+            providerRouteValidation: data.string(keys: ["providerRouteValidation"]),
+            isVerified: data.optionalBool(keys: [
+                "isVerified", "verified", "providerVerified", "isProviderVerified"
+            ])
         )
     }
 

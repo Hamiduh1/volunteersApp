@@ -2,6 +2,15 @@ import Foundation
 
 enum CountryDirectory {
     static let globalCountries: [String] = buildGlobalCountries()
+    private static let globalCountrySet: Set<String> = Set(globalCountries)
+    private static let globalCountryByLowercased: [String: String] = {
+        var map: [String: String] = [:]
+        map.reserveCapacity(globalCountries.count)
+        for country in globalCountries {
+            map[country.lowercased()] = country
+        }
+        return map
+    }()
     static let countryCurrencyMap: [String: String] = buildCountryCurrencyMap()
     private static let uniqueCountryByCurrencyCode: [String: String] = buildUniqueCountryByCurrencyCode()
     static let supportedBankCountries: [String] = buildSupportedBankCountries()
@@ -55,12 +64,11 @@ enum CountryDirectory {
             return nil
         }
 
-        if globalCountries.contains(trimmed) {
+        if globalCountrySet.contains(trimmed) {
             return trimmed
         }
 
-        let lowered = trimmed.lowercased()
-        if let exactCaseInsensitive = globalCountries.first(where: { $0.lowercased() == lowered }) {
+        if let exactCaseInsensitive = globalCountryByLowercased[trimmed.lowercased()] {
             return exactCaseInsensitive
         }
 
@@ -70,12 +78,29 @@ enum CountryDirectory {
         }
 
         if let localized = localizedCountryName(forRegionCode: trimmed),
-           globalCountries.contains(localized) {
+           globalCountrySet.contains(localized) {
             return localized
         }
 
         return nil
     }
+
+    private static let isoRegionCodeSet: Set<String> = Set(Locale.isoRegionCodes)
+
+    /// Current-locale display name → ISO2. Built once — never scan
+    /// `Locale.isoRegionCodes` per Send Money / flag render.
+    private static let currentLocaleRegionCodeByName: [String: String] = {
+        let locale = Locale.current
+        var map: [String: String] = [:]
+        map.reserveCapacity(Locale.isoRegionCodes.count)
+        for regionCode in Locale.isoRegionCodes {
+            if let name = locale.localizedString(forRegionCode: regionCode) {
+                map[normalizedCountryKey(name)] = regionCode
+                map[name] = regionCode
+            }
+        }
+        return map
+    }()
 
     static func regionCode(forCountryName rawCountry: String?) -> String? {
         guard let trimmed = rawCountry?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -84,27 +109,37 @@ enum CountryDirectory {
         }
 
         let normalized = trimmed.uppercased()
-        if Locale.isoRegionCodes.contains(normalized) {
+        if isoRegionCodeSet.contains(normalized) {
             return normalized
         }
 
+        let key = normalizedCountryKey(trimmed)
+        if let english = englishRegionCodeByName[key] {
+            return english
+        }
+        if let current = currentLocaleRegionCodeByName[key]
+            ?? currentLocaleRegionCodeByName[trimmed] {
+            return current
+        }
+
         if let canonical = canonicalGlobalCountry(from: trimmed) {
-            let locale = Locale.current
-            if let match = Locale.isoRegionCodes.first(where: { regionCode in
-                locale.localizedString(forRegionCode: regionCode) == canonical
-            }) {
-                return match
+            let canonicalKey = normalizedCountryKey(canonical)
+            if let english = englishRegionCodeByName[canonicalKey] {
+                return english
+            }
+            if let current = currentLocaleRegionCodeByName[canonicalKey]
+                ?? currentLocaleRegionCodeByName[canonical] {
+                return current
             }
         }
 
-        // Saved recipients and provider country lists use English names (e.g.
-        // "Cote d'Ivoire", "UAE") that differ from the device's display names.
-        return englishRegionCodeByName[normalizedCountryKey(trimmed)]
+        return nil
     }
 
     private static let englishRegionCodeByName: [String: String] = {
         let english = Locale(identifier: "en_US")
         var map: [String: String] = [:]
+        map.reserveCapacity(Locale.isoRegionCodes.count + 40)
         for regionCode in Locale.isoRegionCodes {
             if let name = english.localizedString(forRegionCode: regionCode) {
                 map[normalizedCountryKey(name)] = regionCode

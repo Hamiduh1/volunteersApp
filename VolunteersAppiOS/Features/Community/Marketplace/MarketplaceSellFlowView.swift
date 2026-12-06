@@ -118,7 +118,7 @@ struct MarketplaceSellFlowView: View {
 
     private var missingRequirements: [String] {
         var missing: [String] = []
-        if media.isEmpty { missing.append("a photo") }
+        if !media.contains(where: { !$0.isVideo }) { missing.append("a photo") }
         if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { missing.append("a title") }
         if category == nil { missing.append("a category") }
         if condition == nil { missing.append("the condition") }
@@ -669,7 +669,7 @@ struct MarketplaceSellFlowView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else if !isEditing {
-                Text("Your listing stays up for \(MarketplaceItemRecord.maxListingAgeDays) days. Finish Seller earnings in Payment Methods before a buyer can pay.")
+                Text("You can post without a payment method. To accept in-app card payments, finish Seller earnings before a buyer pays. Listings stay up for \(MarketplaceItemRecord.maxListingAgeDays) days.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

@@ -264,14 +264,14 @@ struct MarketplaceListingDetailView: View {
         } else if purchaseOutcome == .soldToSomeoneElse {
             banner(
                 title: "Someone else bought this first",
-                detail: "If you were charged, your payment is refunded to your card automatically.",
+                detail: "If you were charged, check your payment status or contact support about your refund.",
                 icon: "arrow.uturn.backward.circle.fill",
                 tint: .orange
             )
         } else if purchaseOutcome == .removed {
             banner(
                 title: "The seller removed this listing",
-                detail: "If you were charged, your payment is refunded to your card automatically.",
+                detail: "If you were charged, check your payment status or contact support about your refund.",
                 icon: "arrow.uturn.backward.circle.fill",
                 tint: .orange
             )

@@ -108,6 +108,10 @@ final class WalletTransactionHistoryViewModel: ObservableObject {
         if transaction.recipientUserId?.trimmedNonEmpty != nil || transaction.isTransferFundingActivity {
             return false
         }
+        // Delivery destination wins over funding copy ("Transfer (bank funding)").
+        if isExplicitMobileMoneyDelivery(transaction) {
+            return true
+        }
         if transactionLinksToBankBeneficiary(transaction) {
             return false
         }
@@ -136,6 +140,9 @@ final class WalletTransactionHistoryViewModel: ObservableObject {
         if transaction.recipientUserId?.trimmedNonEmpty != nil {
             return false
         }
+        if isExplicitMobileMoneyDelivery(transaction) {
+            return false
+        }
         if transaction.isBankTransferFundingActivity {
             return true
         }
@@ -150,6 +157,17 @@ final class WalletTransactionHistoryViewModel: ObservableObject {
             return true
         }
         return hasBankAccountTextSignal(transaction)
+    }
+
+    private func isExplicitMobileMoneyDelivery(_ transaction: WalletTransactionRecord) -> Bool {
+        let route = normalizedDestinationRoute(transaction)
+        if isMobileMoneyRoute(route) {
+            return true
+        }
+        let source = (transaction.source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return source == "MOBILE_MONEY"
+            || source == "EXTERNAL_MOBILE_MONEY"
+            || source.contains("MOBILE_MONEY")
     }
 
     func isAppUserTransfer(_ transaction: WalletTransactionRecord) -> Bool {

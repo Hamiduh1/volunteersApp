@@ -290,7 +290,7 @@ final class SponsoredContentViewModel: ObservableObject {
         ownerPhone: String,
         media: [CommunityAttachmentDraft],
         fundingPreference: SponsoredAdFundingPreference
-    ) async -> Bool {
+    ) async -> BulletinPostResult? {
         isSubmittingAd = true
         errorMessage = nil
         statusMessage = nil
@@ -301,7 +301,7 @@ final class SponsoredContentViewModel: ObservableObject {
         }
 
         do {
-            let message = try await repository.createAdvertisement(
+            let result = try await repository.createAdvertisement(
                 user: user,
                 title: title,
                 description: description,
@@ -309,16 +309,19 @@ final class SponsoredContentViewModel: ObservableObject {
                 ownerPhone: ownerPhone,
                 media: media,
                 fundingPreference: fundingPreference.rawValue,
+                mobileMoneyPaymentMethodId: adFeeMobileMoneyOption?.methodId,
                 uploadProgress: { [weak self] value in
                     Task { @MainActor in self?.uploadProgressFraction = value }
                 }
             )
-            await refresh(for: user)
-            statusMessage = message
-            return true
+            switch result {
+            case .posted(let message), .awaitingMobileMoney(let message): statusMessage = message
+            case .checkout: break
+            }
+            return result
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
-            return false
+            return nil
         }
     }
 

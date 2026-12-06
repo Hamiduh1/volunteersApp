@@ -1,5 +1,13 @@
 # Android handoff — Dating Loop / Blind Date second-eye
 
+## Latest local review
+
+The latest Functions and Firestore rules changes in this workspace are local and must be carried to the Android deployment workspace. They block changing payment rails while Stripe is processing or under reconciliation, enforce the previous-match hold when an invitation is accepted, and recheck compatibility before opening a Dating Loop match chat. Deploy matching Functions and rules together. Do not retry a payment under reconciliation; direct the member to support.
+
+Android should only show an incoming invitation as actionable while its status is pending. Do not report a mobile-money pass as active until the server confirms activation. When deleting a Dating Loop profile, handle a failed `leaveBlindDate` call before deleting; this can occur for a matched member or an unresolved join payment.
+
+Known unresolved case: a previously paid Stripe join order uses the same order identity after leaving. The local server now stops the repeat join for support review instead of claiming the pass was activated. A safe repeat-join payment cycle still needs implementation and tests before this case can be considered resolved.
+
 Backend + iOS shipped Nov 2026. Deploy **functions + firestore rules** together from the Android `.env` machine.
 
 ## What changed

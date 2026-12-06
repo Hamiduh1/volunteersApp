@@ -681,6 +681,7 @@ service cloud.firestore {
         && blindDateProfileIsActive(senderUid)
         && blindDateProfileIsActive(recipientUid)
         && blindDateSenderCanInvite(senderUid)
+        && hasCompatibleBlindDateProfiles(senderUid, recipientUid)
         && !hasAnyUserBlock(recipientUid, senderUid)
         && !hasAnyUserBlock(senderUid, recipientUid);
     }
@@ -1724,6 +1725,7 @@ service cloud.firestore {
 
       match /blindDateInvitations/{invitationId} {
         allow create: if request.auth.uid == invitationId
+          && request.auth.uid != userId
           && userCanAccessDating(request.auth.uid)
           && request.resource.data.senderId == request.auth.uid
           && request.resource.data.recipientId == userId
@@ -1746,6 +1748,7 @@ service cloud.firestore {
       match /blindDateSentInvitations/{recipientId} {
         allow read: if isOwner(userId);
         allow create: if isOwner(userId)
+          && userId != recipientId
           && request.auth.uid == userId
           && userCanAccessDating(request.auth.uid)
           && request.resource.data.senderId == request.auth.uid
@@ -1904,20 +1907,15 @@ service cloud.firestore {
         function isOwnLikeToggle() {
           let beforeList = resource.data.get('likes', []);
           let afterList = request.resource.data.likes;
-          let before = beforeList.toSet();
-          let after = afterList.toSet();
           let uid = request.auth.uid;
           return afterList is list && afterList.size() <= 500 && (
             afterList == beforeList || (
               !(uid in beforeList) &&
-              after.difference(before).hasOnly([uid]) &&
-              before.difference(after).size() == 0 &&
-              afterList.size() == beforeList.size() + 1
+              afterList == beforeList.concat([uid])
             ) || (
               uid in beforeList &&
               !(uid in afterList) &&
-              before.difference(after).hasOnly([uid]) &&
-              after.difference(before).size() == 0
+              afterList == beforeList.removeAll([uid])
             )
           );
         }
@@ -1930,6 +1928,13 @@ service cloud.firestore {
             !affected.hasAny(['status']) ||
             (!('status' in resource.data) && request.resource.data.status == 'ACTIVE')
           );
+        }
+
+        function isVisibleJoke(data) {
+          let status = data.get('status', 'ACTIVE');
+          return data.get('isDeleted', false) != true &&
+            status is string &&
+            !(status.trim().upper() in ['DELETED', 'REMOVED', 'INACTIVE', 'REJECTED', 'HIDDEN', 'ARCHIVED', 'CLOSED', 'DISABLED']);
         }
 
         allow read: if isSignedIn();
@@ -1967,6 +1972,9 @@ service cloud.firestore {
           (
             isSignedIn() &&
             !isOwner(userId) &&
+            isVisibleJoke(resource.data) &&
+            !hasAnyUserBlock(userId, request.auth.uid) &&
+            !hasAnyUserBlock(request.auth.uid, userId) &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes']) &&
             request.resource.data.authorId == resource.data.authorId &&
             isOwnLikeToggle()
@@ -1997,7 +2005,9 @@ service cloud.firestore {
             (request.resource.data.get('isOwnerResponse', false) == false || request.auth.uid == userId) &&
             request.resource.data.get('timestamp', null) == request.time &&
             exists(/databases/$(database)/documents/users/$(userId)/jokes/$(jokeId)) &&
-            !hasAnyUserBlock(userId, request.auth.uid);
+            isVisibleJoke(get(/databases/$(database)/documents/users/$(userId)/jokes/$(jokeId)).data) &&
+            !hasAnyUserBlock(userId, request.auth.uid) &&
+            !hasAnyUserBlock(request.auth.uid, userId);
           allow update: if false;
           allow delete: if isSignedIn() && (
             resource.data.get('authorId', resource.data.get('authorUid', '')) == request.auth.uid ||
@@ -2011,17 +2021,34 @@ service cloud.firestore {
         allow read: if isSignedIn();
         // Following unlocks followers-only lives and replays, so a blocked user can't re-follow.
         allow create: if isSignedIn() && request.auth.uid == followerId
-          && !hasUserBlocked(userId, followerId);
+          && userId != followerId
+          && !hasAnyUserBlock(userId, followerId)
+          && !hasAnyUserBlock(followerId, userId);
+        allow update: if isSignedIn() && request.auth.uid == followerId
+          && userId != followerId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid', 'timestamp'])
+          && request.resource.data.get('uid', followerId) == followerId
+          && request.resource.data.get('timestamp', request.time) == request.time
+          && !hasAnyUserBlock(userId, followerId)
+          && !hasAnyUserBlock(followerId, userId);
         // The followed user may remove a follower (e.g. when blocking them).
         allow delete: if isSignedIn() && (request.auth.uid == followerId || request.auth.uid == userId);
-        allow update: if false;
       }
 
       match /following/{followingId} {
         allow read: if isSignedIn();
-        allow create: if isSignedIn() && request.auth.uid == userId;
+        allow create: if isSignedIn() && request.auth.uid == userId
+          && userId != followingId
+          && !hasAnyUserBlock(userId, followingId)
+          && !hasAnyUserBlock(followingId, userId);
+        allow update: if isSignedIn() && request.auth.uid == userId
+          && userId != followingId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid', 'timestamp'])
+          && request.resource.data.get('uid', followingId) == followingId
+          && request.resource.data.get('timestamp', request.time) == request.time
+          && !hasAnyUserBlock(userId, followingId)
+          && !hasAnyUserBlock(followingId, userId);
         allow delete: if isSignedIn() && (request.auth.uid == userId || request.auth.uid == followingId);
-        allow update: if false;
       }
 
       match /notifications/{notificationId} {
@@ -3362,6 +3389,18 @@ service cloud.firestore {
           'happenedAt',
           'contactMethods'
         ])
+        && request.resource.data.get('title', '') is string
+        && request.resource.data.title.size() > 0 && request.resource.data.title.size() <= 120
+        && request.resource.data.get('description', '') is string
+        && request.resource.data.description.size() <= 2000
+        && request.resource.data.get('targetUrl', '') is string
+        && request.resource.data.get('targetUrl', '').size() <= 2048
+        && (request.resource.data.get('targetUrl', '') == ''
+          || request.resource.data.targetUrl.matches('^https://[^/@ ]+(/.*)?$'))
+        && request.resource.data.get('media', []) is list
+        && request.resource.data.get('media', []).size() <= 8
+        && request.resource.data.get('mediaUrls', []) is list
+        && request.resource.data.get('mediaUrls', []).size() <= 8
         && bulletinAdPatchValid(request.resource.data);
     }
 
@@ -3383,6 +3422,7 @@ service cloud.firestore {
             resource.data.get('documentState', '') != 'FOUND'
             || (
               data.contactMethods == ['CHAT']
+              && data.get('ownerPhone', '') == ''
               && data.get('media', []).size() == 0
               && data.get('mediaUrls', []).size() == 0
             )

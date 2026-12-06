@@ -532,13 +532,13 @@ struct GarageCheckoutSheet: View {
             }
 
             if let amount {
-                Section("Breakdown") {
+                Section("Estimated breakdown") {
                     LabeledContent("You pay", value: amount.formatted(.currency(code: "USD")))
                     LabeledContent(
                         "Platform share (\(SponsoredHubFeeFormatting.percentLabel(feeRate)))",
                         value: (amount * feeRate).formatted(.currency(code: "USD"))
                     )
-                    LabeledContent("Seller receives", value: max(0, amount - amount * feeRate).formatted(.currency(code: "USD")))
+                    LabeledContent("Seller amount before Stripe fees", value: max(0, amount - amount * feeRate).formatted(.currency(code: "USD")))
                 }
             }
 
@@ -578,7 +578,7 @@ struct GarageCheckoutSheet: View {
         }
         .onAppear { amountFocused = true }
         .sheet(item: $checkoutLink, onDismiss: {
-            viewModel.statusMessage = "If you finished paying, your receipt will appear in Wallet once Stripe confirms. If you cancelled, you weren't charged."
+            viewModel.statusMessage = "Check Wallet for your receipt after Stripe confirms the payment. If the outcome is unclear, contact support before paying again."
             onClose()
         }) { link in
             MarketplaceCheckoutSafariView(url: link.url)

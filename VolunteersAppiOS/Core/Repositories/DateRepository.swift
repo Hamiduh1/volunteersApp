@@ -329,7 +329,7 @@ final class DateRepository {
     func deleteDatingProfile(uid: String) async throws {
         try assertSessionUid(uid)
         // Hide Blind Date discovery before removing Dating Loop eligibility.
-        try? await leaveBlindDate()
+        try await leaveBlindDate()
         try await db.collection(FirestoreCollection.datingProfiles.rawValue)
             .document(uid)
             .delete()

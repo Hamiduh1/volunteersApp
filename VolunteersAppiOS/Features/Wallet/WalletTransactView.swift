@@ -65,6 +65,23 @@ struct WalletAddressLookupSuggestion: Identifiable {
     var subtitle: String { completion.subtitle }
 }
 
+/// Keeps the quote countdown self-contained so its one-second tick does not
+/// invalidate the full Send Money form and all recipient/quote getters.
+private struct WalletQuoteExpiryCountdownText: View {
+    let expiresAtMs: Int64
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let remaining = max(0, Int((Double(expiresAtMs) - context.date.timeIntervalSince1970 * 1000) / 1000))
+            Text(
+                remaining > 0
+                    ? String(format: "Quote expires in %d:%02d", remaining / 60, remaining % 60)
+                    : "Quote expired"
+            )
+        }
+    }
+}
+
 @MainActor
 final class WalletAddressLookupModel: NSObject, ObservableObject, MKLocalSearchCompleterDelegate {
     let objectWillChange = ObservableObjectPublisher()
@@ -262,6 +279,8 @@ struct WalletTransactView: View {
     @State private var recipientLane: WalletRecipientLane = .appUser
     @State private var showAddRecipientSheet = false
     @State private var editingBeneficiary: BeneficiaryRecord?
+    @State private var showPendingRefreshConfirm = false
+    @State private var pendingRefreshBeneficiary: BeneficiaryRecord?
     @State private var showMobileRecipientSheet = false
     @State private var showAppUserRecipientSheet = false
     @State private var showFundingPicker = false
@@ -280,6 +299,9 @@ struct WalletTransactView: View {
     @State private var selectedMobileMoneyBeneficiaryId = ""
     @State private var selectedBankBeneficiaryId = ""
     @State private var didOpenInitialEdit = false
+    @State private var highlightTransferSetupPrompt = false
+    @State private var isOpeningRoute = false
+    @State private var routeOpeningTask: Task<Void, Never>?
     private var isAppUserActiveFlow: Bool {
         selectedRoute == .appUser
     }
@@ -297,10 +319,19 @@ struct WalletTransactView: View {
         ScrollView {
             VStack(spacing: 14) {
                 balanceCard
+                if !viewModel.isDirectTransferReady {
+                    appUserWalletActivationPrompt
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(Color.orange.opacity(highlightTransferSetupPrompt ? 0.9 : 0), lineWidth: 2)
+                        )
+                }
                 destinationRouterCard
                 activeTransferStatusCard
 
-                if selectedRoute == nil {
+                if isOpeningRoute {
+                    routeOpeningCard
+                } else if selectedRoute == nil {
                     routeStartHintCard
                 } else if isAppUserActiveFlow {
                     appUserTransferFlowContent
@@ -313,19 +344,28 @@ struct WalletTransactView: View {
         }
         .background(Color(.systemGroupedBackground))
         .navigationTitle(
-            isAppUserActiveFlow ? "Send money" :
-                (isMobileMoneyActiveFlow ? "Send to mobile money" : (isBankAccountActiveFlow ? "Send to bank account" : "Transfers"))
+            isOpeningRoute ? "Preparing transfer" :
+                (isAppUserActiveFlow ? "Send money" :
+                    (isMobileMoneyActiveFlow ? "Send to mobile money" : (isBankAccountActiveFlow ? "Send to bank account" : "Transfers")))
         )
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if isAppUserActiveFlow {
-                appUserReviewBottomBar
-            } else if isBeneficiaryActiveFlow {
-                mobileMoneyReviewBottomBar
+            // Keep Close / back tappable while a lane is opening: only mount the
+            // sticky review bar after setup is ready (locked taps never reach here).
+            if viewModel.isDirectTransferReady {
+                if isAppUserActiveFlow {
+                    appUserReviewBottomBar
+                } else if isBeneficiaryActiveFlow {
+                    mobileMoneyReviewBottomBar
+                }
             }
         }
         .task(id: user.uid) {
             await Task.yield()
             await viewModel.refresh(uid: user.uid)
+            openInitialEditIfNeeded()
+        }
+        .onChange(of: viewModel.hasLoadedTransferData) { _, isReady in
+            guard isReady else { return }
             openInitialEditIfNeeded()
         }
         .task(id: viewModel.activeTransferPayoutRequestId) {
@@ -344,6 +384,8 @@ struct WalletTransactView: View {
             Task { await viewModel.refresh(uid: user.uid) }
         }
         .onDisappear {
+            routeOpeningTask?.cancel()
+            routeOpeningTask = nil
             submitTask?.cancel()
             submitTask = nil
             confirmationTask?.cancel()
@@ -361,7 +403,9 @@ struct WalletTransactView: View {
             )
             .onDisappear { editingBeneficiary = nil }
         }
-        .sheet(isPresented: $showMobileRecipientSheet) {
+        .sheet(isPresented: $showMobileRecipientSheet, onDismiss: {
+            viewModel.setBeneficiaryPickerPresented(false)
+        }) {
             MobileRecipientSheet(
                 recipients: activeBeneficiaryRecipients,
                 selectedRecipientId: $viewModel.selectedBeneficiaryId,
@@ -389,7 +433,7 @@ struct WalletTransactView: View {
         }
         .sheet(isPresented: $showFundingPicker) {
             FundingOptionSearchSheet(
-                options: viewModel.fundingPickerOptions,
+                options: viewModel.displayedFundingOptions,
                 selectedOptionId: $viewModel.selectedFundingMethodId
             )
         }
@@ -449,6 +493,22 @@ struct WalletTransactView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(viewModel.errorMessage ?? "Unknown error")
+        }
+        .confirmationDialog(
+            "Check recipient again?",
+            isPresented: $showPendingRefreshConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Check again") {
+                guard let beneficiary = pendingRefreshBeneficiary else { return }
+                pendingRefreshBeneficiary = nil
+                Task { await viewModel.refreshSavedBeneficiaryVerification(beneficiary) }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingRefreshBeneficiary = nil
+            }
+        } message: {
+            Text("We'll re-check this recipient with the payout provider. Continue only if you want to refresh verification now.")
         }
     }
 
@@ -898,6 +958,9 @@ struct WalletTransactView: View {
     @ViewBuilder
     private func routeOptionCard(_ lane: WalletRecipientLane) -> some View {
         let isSelected = selectedRoute == lane
+        // Never gray out the three routes while the snapshot loads — only lock
+        // when transfer setup itself is incomplete.
+        let isLocked = !viewModel.isDirectTransferReady
         Button {
             activateRoute(lane)
         } label: {
@@ -905,11 +968,15 @@ struct WalletTransactView: View {
                 HStack {
                     Image(systemName: lane.iconName)
                         .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(lane.accentColor)
+                        .foregroundStyle(isLocked ? Color.secondary : lane.accentColor)
                         .frame(width: 34, height: 34)
-                        .background(Circle().fill(lane.accentColor.opacity(0.14)))
+                        .background(Circle().fill((isLocked ? Color.secondary : lane.accentColor).opacity(0.14)))
                     Spacer()
-                    if isSelected {
+                    if isLocked {
+                        Label("Setup", systemImage: "lock.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.orange)
+                    } else if isSelected {
                         Label("Selected", systemImage: "checkmark.circle.fill")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.primary)
@@ -920,7 +987,11 @@ struct WalletTransactView: View {
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.primary)
 
-                Text(routeSubtitle(for: lane))
+                Text(
+                    isLocked
+                        ? "Finish transfer setup in Payment Methods before choosing this route."
+                        : routeSubtitle(for: lane)
+                )
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.leading)
@@ -935,10 +1006,22 @@ struct WalletTransactView: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke((isSelected ? lane.accentColor : lane.accentColor.opacity(0.2)), lineWidth: isSelected ? 2 : 1)
+                    .stroke(
+                        isLocked
+                            ? Color.orange.opacity(0.35)
+                            : (isSelected ? lane.accentColor : lane.accentColor.opacity(0.2)),
+                        lineWidth: isSelected && !isLocked ? 2 : 1
+                    )
             )
+            .opacity(isLocked ? 0.72 : 1)
         }
         .buttonStyle(.plain)
+        .disabled(isLocked || isOpeningRoute)
+        .accessibilityHint(
+            isLocked
+                ? "Transfer setup is still pending. Open Payment Methods to finish approval first."
+                : "Starts the \(lane.title) transfer flow."
+        )
     }
 
     @ViewBuilder
@@ -1300,7 +1383,7 @@ struct WalletTransactView: View {
             }
 
             if item.isReturnedStatus {
-                Label("This send did not complete. The collection from your funding method was released or refunded.", systemImage: "arrow.uturn.backward.circle.fill")
+                Label("This send did not complete. Check its payment status or contact support for help.", systemImage: "arrow.uturn.backward.circle.fill")
                     .font(.caption2)
                     .foregroundStyle(.orange)
             }
@@ -1373,7 +1456,7 @@ struct WalletTransactView: View {
 
     private var transferReturnDisclosureText: String {
         WalletProductReleasePolicy.presentsAsPassThroughTransfers ?
-            "If a send is not approved, the pending collection is released or refunded automatically." :
+            "If a send is not completed, check its payment status or contact support for help." :
             "If a send is not approved, the held amount is returned to the balance automatically."
     }
 
@@ -1386,18 +1469,44 @@ struct WalletTransactView: View {
     }
 
     private func openInitialEditIfNeeded() {
-        guard !didOpenInitialEdit, let beneficiary = initialEditBeneficiary else { return }
+        guard !didOpenInitialEdit,
+              let beneficiary = initialEditBeneficiary,
+              viewModel.hasTransferSnapshotReady else { return }
+        guard viewModel.isDirectTransferReady else {
+            highlightTransferSetupPrompt = true
+            return
+        }
         didOpenInitialEdit = true
-        activateRoute(beneficiary.walletBeneficiaryPayoutKind == .bankAccount ? .bankAccount : .mobileMoney)
         if let id = beneficiary.id?.trimmedNonEmpty,
            viewModel.beneficiaries.contains(where: { $0.id == id }) {
             viewModel.selectedBeneficiaryId = id
         }
+        activateRoute(beneficiary.walletBeneficiaryPayoutKind == .bankAccount ? .bankAccount : .mobileMoney)
         editingBeneficiary = beneficiary
         showAddRecipientSheet = true
     }
 
     private func activateRoute(_ lane: WalletRecipientLane) {
+        // Never enter a send lane while direct-transfer setup is pending. The old
+        // path rebuilt funding pickers immediately and could hard-freeze the
+        // full-screen Send Money cover (Close / back became untappable).
+        // Snapshot loading no longer blocks the three route tiles — wait below
+        // only if the customer taps before the first refresh finishes.
+        guard viewModel.isDirectTransferReady, !isOpeningRoute else {
+            transferHaptic(.warning)
+            withAnimation(.easeInOut(duration: 0.2)) {
+                selectedRoute = nil
+                highlightTransferSetupPrompt = true
+            }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                withAnimation(.easeOut(duration: 0.25)) {
+                    highlightTransferSetupPrompt = false
+                }
+            }
+            return
+        }
+
         rememberBeneficiarySelection(viewModel.selectedBeneficiaryId)
         recipientLane = lane
         if lane == .mobileMoney || lane == .bankAccount {
@@ -1405,22 +1514,77 @@ struct WalletTransactView: View {
         }
         expandedAppUserSteps = lane == .appUser ? [.recipient] : []
         expandedMobileMoneySteps = lane == .mobileMoney || lane == .bankAccount ? [.recipient] : []
-        if lane == .mobileMoney || lane == .bankAccount {
+        let rememberedBeneficiaryId: String = {
+            guard lane == .mobileMoney || lane == .bankAccount else { return "" }
             let candidates = lane == .bankAccount
                 ? viewModel.sortedBankBeneficiariesByRecency
                 : viewModel.sortedMobileMoneyBeneficiariesByRecency
             let rememberedId = lane == .bankAccount
                 ? selectedBankBeneficiaryId
                 : selectedMobileMoneyBeneficiaryId
-            viewModel.selectedBeneficiaryId = candidates.contains(where: { $0.id == rememberedId }) ? rememberedId : ""
+            return candidates.contains(where: { $0.id == rememberedId }) ? rememberedId : ""
+        }()
+
+        // Configure the lane before mounting its large SwiftUI form. This
+        // prevents a partial recipient/funding rebuild from blocking Close or
+        // back while the Send Money cover transitions in.
+        routeOpeningTask?.cancel()
+        let needsSnapshotWait = !viewModel.hasTransferSnapshotReady
+        if needsSnapshotWait {
+            isOpeningRoute = true
         }
-        withAnimation(.easeInOut(duration: 0.2)) {
-            selectedRoute = lane
+        let mobileMoney = lane != .appUser
+        let bankAccount = lane == .bankAccount
+        routeOpeningTask = Task { @MainActor in
+            if needsSnapshotWait {
+                let ready = await viewModel.waitForTransferSnapshotIfNeeded()
+                guard !Task.isCancelled, ready else {
+                    isOpeningRoute = false
+                    if !ready, viewModel.errorMessage == nil {
+                        viewModel.errorMessage = "Could not load transfer routes. Pull to refresh and try again."
+                    }
+                    return
+                }
+            } else {
+                await Task.yield()
+            }
+            guard !Task.isCancelled, viewModel.isDirectTransferReady else {
+                isOpeningRoute = false
+                return
+            }
+            viewModel.configureForTransferLane(
+                mobileMoney: mobileMoney,
+                bankAccount: bankAccount
+            )
+            if lane == .mobileMoney || lane == .bankAccount {
+                viewModel.selectedBeneficiaryId = rememberedBeneficiaryId
+            }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                selectedRoute = lane
+                isOpeningRoute = false
+            }
         }
-        viewModel.configureForTransferLane(
-            mobileMoney: lane != .appUser,
-            bankAccount: lane == .bankAccount
-        )
+    }
+
+    @ViewBuilder
+    private var routeOpeningCard: some View {
+        CardContainer(background: Color(.secondarySystemGroupedBackground)) {
+            HStack(spacing: 12) {
+                ProgressView()
+                    .tint(WalletDesign.appUserAccent)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Preparing your transfer")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Loading the selected recipient, delivery route, and funding options.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 4)
+        }
     }
 
     private func rememberBeneficiarySelection(_ rawId: String) {
@@ -1433,6 +1597,11 @@ struct WalletTransactView: View {
         } else {
             selectedMobileMoneyBeneficiaryId = cleanId
         }
+    }
+
+    private func presentBeneficiaryBrowser() {
+        viewModel.setBeneficiaryPickerPresented(true)
+        showMobileRecipientSheet = true
     }
 
     private var selectedRecipientLabel: String {
@@ -1773,7 +1942,11 @@ struct WalletTransactView: View {
         guard let beneficiary = selectedMobileMoneyBeneficiary else {
             return "Not selected"
         }
-        guard beneficiary.hasServerVerifiedStatus else { return "Needs verification" }
+        guard beneficiary.hasServerVerifiedStatus else {
+            return beneficiary.isProviderRouteVerificationPending
+                ? "Verification temporarily unavailable"
+                : "Needs verification"
+        }
         return beneficiary.name ?? "Recipient"
     }
 
@@ -1811,6 +1984,7 @@ struct WalletTransactView: View {
                     phone: viewModel.isBankBeneficiary(beneficiary) ? viewModel.beneficiaryAccountDisplay(beneficiary) : beneficiary.phone,
                     verificationStatus: beneficiary.verificationStatus,
                     isRouteVerified: beneficiary.hasServerVerifiedStatus,
+                    isVerificationPending: beneficiary.isProviderRouteVerificationPending,
                     isSelected: true,
                     accent: beneficiaryAccentColor,
                     onEdit: {
@@ -1818,28 +1992,61 @@ struct WalletTransactView: View {
                         showAddRecipientSheet = true
                     },
                     onChange: {
-                        showMobileRecipientSheet = true
+                        presentBeneficiaryBrowser()
                     }
                 )
 
-                if !beneficiary.hasServerVerifiedStatus {
+                if beneficiary.isResolveOutageCustomerConfirmed {
                     HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "exclamationmark.shield.fill")
-                            .foregroundStyle(.orange)
+                        Image(systemName: "checkmark.shield.fill")
+                            .foregroundStyle(.teal)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(viewModel.isBankBeneficiary(beneficiary) ? "This bank recipient needs verification." : "This mobile money recipient needs verification.")
+                            Text("Recipient details confirmed. The number will be checked when you send.")
                                 .font(.footnote.weight(.semibold))
-                            Text("Review the saved details and verify before requesting a quote or sending money.")
+                            Text("Provider name lookup was unavailable; your confirmation is enough to quote and send.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 0)
-                        Button("Verify") {
-                            editingBeneficiary = beneficiary
-                            showAddRecipientSheet = true
+                    }
+                    .padding(10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.teal.opacity(0.10))
+                    )
+                } else if !beneficiary.hasServerVerifiedStatus {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "exclamationmark.shield.fill")
+                            .foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(
+                                beneficiary.isProviderRouteVerificationPending
+                                    ? "Recipient verification is temporarily unavailable."
+                                    : (viewModel.isBankBeneficiary(beneficiary) ? "This bank recipient needs verification." : "This mobile money recipient needs verification.")
+                            )
+                                .font(.footnote.weight(.semibold))
+                            Text(
+                                beneficiary.isProviderRouteVerificationPending
+                                    ? "This mobile money recipient is pending provider confirmation. Try again when verification is available."
+                                    : "Review the saved details and verify before requesting a quote or sending money."
+                            )
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                        Button(beneficiary.isProviderRouteVerificationPending ? "Check again" : "Verify") {
+                            if beneficiary.isProviderRouteVerificationPending,
+                               !viewModel.isBankBeneficiary(beneficiary) {
+                                pendingRefreshBeneficiary = beneficiary
+                                showPendingRefreshConfirm = true
+                            } else {
+                                editingBeneficiary = beneficiary
+                                showAddRecipientSheet = true
+                            }
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .disabled(viewModel.isCreatingBeneficiary)
                     }
                     .padding(10)
                     .background(
@@ -1865,7 +2072,7 @@ struct WalletTransactView: View {
 
             HStack(spacing: 8) {
                 Button {
-                    showMobileRecipientSheet = true
+                    presentBeneficiaryBrowser()
                 } label: {
                     Label(isBankAccountActiveFlow ? "Browse banks" : "Browse recipients", systemImage: "person.2.fill")
                         .font(.subheadline.weight(.semibold))
@@ -1895,8 +2102,13 @@ struct WalletTransactView: View {
                     ForEach(Array(filteredMobileMoneySearchResults.prefix(5).enumerated()), id: \.offset) { _, candidate in
                         Button {
                             if let id = candidate.id {
-                                viewModel.selectedBeneficiaryId = id
+                                // Yield so the tap/haptic can commit before the
+                                // funding rebuild that follows beneficiary selection.
                                 transferHaptic(.light)
+                                Task { @MainActor in
+                                    await Task.yield()
+                                    viewModel.selectedBeneficiaryId = id
+                                }
                             }
                         } label: {
                             mobileMoneySearchResultRow(candidate)
@@ -1925,8 +2137,11 @@ struct WalletTransactView: View {
                             ForEach(Array(activeBeneficiaryRecipients.prefix(12).enumerated()), id: \.offset) { _, recent in
                                 Button {
                                     if let id = recent.id {
-                                        viewModel.selectedBeneficiaryId = id
                                         transferHaptic(.light)
+                                        Task { @MainActor in
+                                            await Task.yield()
+                                            viewModel.selectedBeneficiaryId = id
+                                        }
                                     }
                                 } label: {
                                     let country = recent.country ?? ""
@@ -1954,8 +2169,11 @@ struct WalletTransactView: View {
                             ForEach(Array(activeBeneficiaryRecipients.prefix(8).enumerated()), id: \.offset) { _, recent in
                                 Button {
                                     if let id = recent.id {
-                                        viewModel.selectedBeneficiaryId = id
                                         transferHaptic(.light)
+                                        Task { @MainActor in
+                                            await Task.yield()
+                                            viewModel.selectedBeneficiaryId = id
+                                        }
                                     }
                                 } label: {
                                     recentShortcutCard(
@@ -1983,19 +2201,22 @@ struct WalletTransactView: View {
     }
 
     private func mobileMoneyRecipientSubtitle(_ beneficiary: BeneficiaryRecord) -> String {
+        let verificationNote = beneficiary.hasServerVerifiedStatus
+            ? nil
+            : (beneficiary.isProviderRouteVerificationPending ? "Verification temporarily unavailable" : "Needs verification")
         if viewModel.isBankBeneficiary(beneficiary) {
             let country = beneficiary.country?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let account = viewModel.beneficiaryAccountDisplay(beneficiary)
             let parts = [account, country].filter { !$0.isEmpty }
             let details = parts.isEmpty ? "Bank account recipient" : parts.joined(separator: " • ")
-            return beneficiary.hasServerVerifiedStatus ? details : "\(details) • Needs verification"
+            return verificationNote.map { "\(details) • \($0)" } ?? details
         }
         let network = beneficiary.network?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let phone = beneficiary.phone?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let country = beneficiary.country?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let parts = [network, phone, country].filter { !$0.isEmpty }
         let details = parts.isEmpty ? "Mobile money recipient" : AppErrorMapper.neutralizingPartnerNames(parts.joined(separator: " • "))
-        return beneficiary.hasServerVerifiedStatus ? details : "\(details) • Needs verification"
+        return verificationNote.map { "\(details) • \($0)" } ?? details
     }
 
     @ViewBuilder
@@ -2036,7 +2257,11 @@ struct WalletTransactView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
 
             if isMobileMoneyRecipientStepComplete {
-                transferRouteProgressView(accent: beneficiaryAccentColor)
+                // Resolve the live quote once for this body pass. Re-entering
+                // `activeConversionQuote` from the corridor rail + pricing card
+                // previously stack-overflowed around transferRouteRecipientAmountLabel.
+                let activeQuote = viewModel.activeConversionQuote
+                transferRouteProgressView(accent: beneficiaryAccentColor, quote: activeQuote)
 
                 if let routingPreview = viewModel.recipientRoutingPreview, !routingPreview.isEmpty {
                     HStack(spacing: 10) {
@@ -2059,10 +2284,10 @@ struct WalletTransactView: View {
                     )
                 }
 
-                if viewModel.isFetchingQuote && viewModel.activeConversionQuote == nil {
+                if viewModel.isFetchingQuote && activeQuote == nil {
                     ProgressView("Calculating recipient amount...")
                         .font(.footnote)
-                } else if let quote = viewModel.activeConversionQuote {
+                } else if let quote = activeQuote {
                     transferQuotePricingPreview(quote: quote, accent: beneficiaryAccentColor)
                 } else if parsedTransferAmount > 0 {
                     Text("Enter an amount to preview what your recipient receives.")
@@ -2087,7 +2312,8 @@ struct WalletTransactView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            let options = Array(viewModel.fundingPickerOptions.prefix(6))
+            let fundingOptions = viewModel.displayedFundingOptions
+            let options = Array(fundingOptions.prefix(6))
             if options.isEmpty {
                 appUserSetupPromptCard(
                     message: isBankAccountActiveFlow ? "Add or verify a supported card, bank, or mobile money method in Payment Methods before sending to a bank recipient." : "Add or verify a supported card, bank, or mobile money method in Payment Methods before sending to mobile money.",
@@ -2111,7 +2337,7 @@ struct WalletTransactView: View {
                 }
             }
 
-            if viewModel.fundingPickerOptions.count > 6 {
+            if fundingOptions.count > 6 {
                 Button {
                     showFundingPicker = true
                 } label: {
@@ -2298,12 +2524,13 @@ struct WalletTransactView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
 
             if isAppUserRecipientStepComplete, isAppUserDestinationStepComplete {
-                transferRouteProgressView(accent: .blue)
+                let activeQuote = viewModel.activeConversionQuote
+                transferRouteProgressView(accent: .blue, quote: activeQuote)
 
-                if viewModel.isFetchingQuote && viewModel.activeConversionQuote == nil {
+                if viewModel.isFetchingQuote && activeQuote == nil {
                     ProgressView("Calculating recipient amount...")
                         .font(.footnote)
-                } else if let quote = viewModel.activeConversionQuote {
+                } else if let quote = activeQuote {
                     transferQuotePricingPreview(quote: quote, accent: .blue)
                 } else if parsedTransferAmount > 0 {
                     Text("Enter an amount to preview what your recipient receives.")
@@ -2323,28 +2550,43 @@ struct WalletTransactView: View {
 
     @ViewBuilder
     private func transferQuotePricingPreview(quote: WalletQuoteRecord, accent: Color) -> some View {
+        // All lines come from the passed quote. Do not call activeConversionQuote
+        // getters again — that re-entered corridor validation and crashed.
+        let recipientGets = viewModel.recipientGetsLabel(forDisplayQuote: quote)
+        let fxLine = viewModel.transferFxRateBreakdownLabel(forDisplayQuote: quote)
+            ?? "1 \(quote.sourceCurrency) = \(String(format: "%.4f", quote.rate)) \(quote.targetCurrency)"
+        let feeLine = viewModel.transferCorridorFeeBreakdown(forDisplayQuote: quote)?.value
+        let totalDebit = viewModel.transferTotalDebitBreakdownLabel(forDisplayQuote: quote)
+        let estimate = viewModel.fundingEstimateLabel(forDisplayQuote: quote)
         VStack(alignment: .leading, spacing: 6) {
             WalletQuotePreviewCard(
                 youSendLine: viewModel.transferYouSendBreakdownLabel,
-                fxLine: viewModel.transferFxRateBreakdownLabel
-                    ?? "1 \(quote.sourceCurrency) = \(String(format: "%.4f", quote.rate)) \(quote.targetCurrency)",
-                recipientGetsLine: viewModel.transferRecipientGetsBreakdownLabel
-                    ?? "\(quote.targetCurrency) \(String(format: "%.2f", quote.recipientAmount))",
-                feeLine: viewModel.transferCorridorFeeBreakdown?.value,
-                totalDebitLine: viewModel.transferTotalDebitBreakdownLabel,
+                fxLine: fxLine,
+                recipientGetsLine: recipientGets,
+                feeLine: feeLine,
+                totalDebitLine: totalDebit,
                 accent: accent
             )
-            if let estimate = viewModel.fundingEstimateLabel {
+            if let estimate {
                 Text(estimate)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let countdown = viewModel.quoteExpiryCountdownLabel {
-                Text(countdown)
+            if let expiresAtMs = quote.effectiveExpiresAtMs {
+                WalletQuoteExpiryCountdownText(expiresAtMs: expiresAtMs)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func quoteExpiryCountdownText(font: Font) -> some View {
+        if let expiresAtMs = viewModel.activeConversionQuote?.effectiveExpiresAtMs {
+            WalletQuoteExpiryCountdownText(expiresAtMs: expiresAtMs)
+                .font(font)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -2471,44 +2713,72 @@ struct WalletTransactView: View {
 
     /// Sender country (local) → USD principal → recipient country; two steps when the sender is already in USD.
     @ViewBuilder
-    private func transferRouteProgressView(accent: Color) -> some View {
+    private func transferRouteProgressView(accent: Color, quote: WalletQuoteRecord? = nil) -> some View {
+        // Prefer the already-fetched quote for recipient amount/currency so this
+        // rail never re-enters activeConversionQuote during the same body pass.
+        let showsThreeStep = viewModel.showsThreeStepTransferRoute
+        let senderCountry = viewModel.senderCountryDisplay
+        let senderLocal = viewModel.senderLocalCurrency
+        let chargedCurrency = viewModel.amountEntryCurrency
+        let targetCountry = viewModel.targetCountryDisplay
+        let targetCurrency = quote?.targetCurrency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased().trimmedNonEmpty
+            ?? viewModel.targetCurrencyDisplay
+        let localAmount = viewModel.transferRouteLocalAmountLabel
+        let usdAmount = viewModel.transferRouteUsdAmountLabel
+        // Format only from the quote passed into this view. Never touch
+        // `transferRouteRecipientAmountLabel` / stored `quote` here — that path
+        // was the AttributeGraph crash point after recipient selection.
+        let recipientAmount: String? = {
+            guard let quote else { return nil }
+            guard !quote.isExpired() else { return nil }
+            let currency = quote.targetCurrency
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .uppercased()
+            let amount = quote.recipientAmount
+            guard !currency.isEmpty, amount.isFinite, amount >= 0 else { return nil }
+            return "\(currency) \(String(format: "%.2f", amount))"
+        }()
+        let corridorSummary = showsThreeStep
+            ? "\(senderCountry) (\(senderLocal)) → \(chargedCurrency) → \(targetCountry) (\(targetCurrency))"
+            : "\(senderCountry) (\(chargedCurrency)) → \(targetCountry) (\(targetCurrency))"
+
         HStack(alignment: .center, spacing: 6) {
-            if viewModel.showsThreeStepTransferRoute {
+            if showsThreeStep {
                 transferRouteNode(
                     title: "You pay",
-                    country: viewModel.senderCountryDisplay,
-                    currency: viewModel.senderLocalCurrency,
-                    amount: viewModel.transferRouteLocalAmountLabel,
+                    country: senderCountry,
+                    currency: senderLocal,
+                    amount: localAmount,
                     accent: accent
                 )
                 transferRouteArrow
                 transferRouteNode(
                     title: "Charged in",
                     country: nil,
-                    currency: viewModel.amountEntryCurrency,
-                    amount: viewModel.transferRouteUsdAmountLabel,
+                    currency: chargedCurrency,
+                    amount: usdAmount,
                     accent: accent
                 )
             } else {
                 transferRouteNode(
                     title: "You send",
-                    country: viewModel.senderCountryDisplay,
-                    currency: viewModel.amountEntryCurrency,
-                    amount: viewModel.transferRouteUsdAmountLabel,
+                    country: senderCountry,
+                    currency: chargedCurrency,
+                    amount: usdAmount,
                     accent: accent
                 )
             }
             transferRouteArrow
             transferRouteNode(
                 title: "They get",
-                country: viewModel.targetCountryDisplay,
-                currency: viewModel.targetCurrencyDisplay,
-                amount: viewModel.transferRouteRecipientAmountLabel,
+                country: targetCountry,
+                currency: targetCurrency,
+                amount: recipientAmount,
                 accent: accent
             )
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(viewModel.transferCorridorRouteSummary)
+        .accessibilityLabel(corridorSummary)
     }
 
     private var transferRouteArrow: some View {
@@ -2595,7 +2865,8 @@ struct WalletTransactView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            let options = Array(viewModel.fundingPickerOptions.prefix(6))
+            let fundingOptions = viewModel.displayedFundingOptions
+            let options = Array(fundingOptions.prefix(6))
             if options.isEmpty {
                 appUserSetupPromptCard(
                     message: "Add or verify a supported funding method in Payment Methods before starting this transfer.",
@@ -2609,7 +2880,7 @@ struct WalletTransactView: View {
                 }
             }
 
-            if viewModel.fundingPickerOptions.count > 6 {
+            if fundingOptions.count > 6 {
                 Button {
                     showFundingPicker = true
                 } label: {
@@ -3073,17 +3344,20 @@ private struct AppUserTransferReviewSheet: View {
                             TransferReviewRow(label: "Conversion rate", value: fxRate)
                         }
                         if let recipientGets = viewModel.transferRecipientGetsBreakdownLabel {
-                            TransferReviewRow(label: "Recipient gets", value: recipientGets)
+                            TransferReviewRow(label: "Estimated recipient amount", value: recipientGets)
                         }
                         if let quoteUpdated = viewModel.transferQuoteUpdatedLabel {
                             TransferReviewRow(label: "Quote updated", value: quoteUpdated)
                         }
-                        if let countdown = viewModel.quoteExpiryCountdownLabel {
-                            Text(countdown)
+                        if let expiresAtMs = viewModel.activeConversionQuote?.effectiveExpiresAtMs {
+                            WalletQuoteExpiryCountdownText(expiresAtMs: expiresAtMs)
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
                         Text(viewModel.transferPricingDisclosure)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Text("The provider rate is not reserved and may change before payout.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -3124,10 +3398,12 @@ private struct AppUserTransferReviewSheet: View {
                         guard submitTask == nil else { return }
                         submitTask = Task {
                             defer { submitTask = nil }
+                            let reviewedDraft = viewModel.prepareTransferReceiptDraft(lane: .appUser, user: user)
                             await viewModel.submit()
                             guard let receipt = await viewModel.finalizeSubmittedTransferReceipt(
                                 lane: .appUser,
-                                user: user
+                                user: user,
+                                reviewedDraft: reviewedDraft
                             ) else { return }
                             submittedReceipt = receipt
                         }
@@ -3328,7 +3604,7 @@ private struct WalletTransferReceiptSheet: View {
                             TransferReviewRow(label: "Detail", value: detail)
                         }
                         if let recipientGets = workingReceipt.recipientGets?.trimmedNonEmpty {
-                            TransferReviewRow(label: "Recipient gets", value: recipientGets)
+                            TransferReviewRow(label: "Estimated recipient amount", value: recipientGets)
                         }
                     }
 
@@ -3853,17 +4129,20 @@ private struct MobileMoneyTransferReviewSheet: View {
                             TransferReviewRow(label: "Conversion rate", value: fxRate)
                         }
                         if let recipientGets = viewModel.transferRecipientGetsBreakdownLabel {
-                            TransferReviewRow(label: "Recipient gets", value: recipientGets)
+                            TransferReviewRow(label: "Estimated recipient amount", value: recipientGets)
                         }
                         if let quoteUpdated = viewModel.transferQuoteUpdatedLabel {
                             TransferReviewRow(label: "Quote updated", value: quoteUpdated)
                         }
-                        if let countdown = viewModel.quoteExpiryCountdownLabel {
-                            Text(countdown)
+                        if let expiresAtMs = viewModel.activeConversionQuote?.effectiveExpiresAtMs {
+                            WalletQuoteExpiryCountdownText(expiresAtMs: expiresAtMs)
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
                         Text(viewModel.transferPricingDisclosure)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Text("The provider rate is not reserved and may change before payout.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -3904,10 +4183,12 @@ private struct MobileMoneyTransferReviewSheet: View {
                         guard submitTask == nil else { return }
                         submitTask = Task {
                             defer { submitTask = nil }
+                            let reviewedDraft = viewModel.prepareTransferReceiptDraft(lane: lane, user: user)
                             await viewModel.submit()
                             guard let receipt = await viewModel.finalizeSubmittedTransferReceipt(
                                 lane: lane,
-                                user: user
+                                user: user,
+                                reviewedDraft: reviewedDraft
                             ) else { return }
                             if !receipt.isFailure {
                                 UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -4320,7 +4601,7 @@ private struct MobileRecipientSheet: View {
                     Text("No recipients found.")
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(Array(filteredRecipients.enumerated()), id: \.offset) { _, recipient in
+                    ForEach(filteredRecipients, id: \.id) { recipient in
                         Button {
                             selectedRecipientId = recipient.id ?? selectedRecipientId
                             dismiss()
@@ -4683,6 +4964,7 @@ private struct AddBeneficiarySheet: View {
     @State private var mobileRecipientVerificationGeneration = 0
     @State private var bankRecipientVerification: BankRecipientVerification?
     @State private var didConfirmBankRecipient = false
+    @State private var bankRecipientVerificationGeneration = 0
     @State private var bankName = ""
     @State private var institutionCode = ""
     @State private var accountNumber = ""
@@ -4731,33 +5013,28 @@ private struct AddBeneficiarySheet: View {
 
     private static var localBankPayoutCountries: [String] {
         let localProviderCountries = Set(MobileMoneyCountryProfile.bankInstitutionListCountries)
-        let configured = bankPayoutCountries
-            .filter { localProviderCountries.contains($0) }
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        let providerListedCountries = configured.isEmpty ?
-            MobileMoneyCountryProfile.bankInstitutionListCountries :
-            configured
-
-        // The U.S. route is a local BANK_ACCOUNT payout with an ABA routing
-        // number, even though Afriex does not return a U.S. institution list.
-        // Keep it in the Local Bank picker rather than presenting it as SWIFT.
-        return Array(Set(providerListedCountries).union(["United States"]))
+        // Trust the server bank allowlist as-is (including empty). Never expand an
+        // empty server list into the full institution catalog, and never inject US
+        // unless the server explicitly included it. China local-bank is incomplete
+        // in-app (phone + government ID), so keep it out of the local picker.
+        return bankPayoutCountries
+            .filter { country in
+                let code = CountryDirectory.regionCode(forCountryName: country)?.uppercased()
+                if code == "CN" { return false }
+                if code == "US" { return true }
+                if localProviderCountries.isEmpty { return true }
+                return localProviderCountries.contains(country)
+            }
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
     private var swiftBankPayoutCountries: [String] {
-        let localCountryCodes = Set(Self.localBankPayoutCountries.compactMap {
-            CountryDirectory.regionCode(forCountryName: $0)?.uppercased()
-        })
-        var countries = MobileMoneyCountryProfile.swiftPayoutCountries.filter { country in
-            guard let countryCode = CountryDirectory.regionCode(forCountryName: country)?.uppercased() else {
-                return true
-            }
-            return !localCountryCodes.contains(countryCode)
-        }
+        // Local-bank and SWIFT pickers are independent. A country with a local
+        // bank route may still need SWIFT for USD international delivery.
+        var countries = MobileMoneyCountryProfile.swiftPayoutCountries
 
         // Keep an explicit legacy SWIFT recipient editable on its saved rail,
-        // even if that country now has a preferred local-bank route.
+        // even if that country is not in the current server SWIFT allowlist.
         if let editingBeneficiary,
            Self.shouldUseSwiftBankRail(for: editingBeneficiary),
            let legacyCountry = editingBeneficiary.country?.trimmedNonEmpty,
@@ -4876,10 +5153,25 @@ private struct AddBeneficiarySheet: View {
         }
         if selectedListedBankInstitution != nil { return nil }
         if bankCountryCode == "US" {
-            return (8...9).contains(code.count) ? nil : "US routing number must be 8 to 9 digits."
+            let digits = code.compactMap(\.wholeNumberValue)
+            guard digits.count == 9, code.count == 9 else { return "US routing number must be 9 digits." }
+            let checksum = 3 * (digits[0] + digits[3] + digits[6]) + 7 * (digits[1] + digits[4] + digits[7]) + digits[2] + digits[5] + digits[8]
+            return checksum % 10 == 0 && digits.contains(where: { $0 != 0 }) ? nil : "Check the US routing number."
         }
         if bankRail == .internationalSwift {
-            return [8, 11].contains(code.count) ? nil : "SWIFT/BIC code must be 8 or 11 characters."
+            guard [8, 11].contains(code.count) else {
+                return "SWIFT/BIC code must be 8 or 11 characters."
+            }
+            // BIC characters 5–6 are the ISO country; Afriex rejects mismatches.
+            if code.count >= 6 {
+                let bicCountry = String(code.dropFirst(4).prefix(2))
+                if bicCountry.count == 2,
+                   bicCountry.unicodeScalars.allSatisfy({ CharacterSet.uppercaseLetters.contains($0) }),
+                   bicCountry != bankCountryCode {
+                    return "That SWIFT/BIC belongs to \(bicCountry), but the recipient country is \(bankCountryCode). Change the country or the BIC so they match."
+                }
+            }
+            return nil
         }
         return code.count >= 2 ? nil : "Bank code is too short."
     }
@@ -5919,17 +6211,29 @@ private struct AddBeneficiarySheet: View {
             )
 
             if let verification = mobileRecipientVerification {
+                let isPendingRoute = verification.isPendingProviderRoute
                 if let providerName = verification.providerAccountName?.trimmedNonEmpty {
                     HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: verification.canProceed ? "checkmark.seal.fill" : "xmark.seal.fill")
-                            .foregroundStyle(verification.canProceed ? .green : .red)
+                        Image(systemName: isPendingRoute
+                              ? "clock.badge.exclamationmark.fill"
+                              : (verification.canProceed ? "checkmark.seal.fill" : "xmark.seal.fill"))
+                            .foregroundStyle(isPendingRoute ? .orange : (verification.canProceed ? .green : .red))
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(verification.canProceed ? "Recipient details confirmed" : "Recipient details need review")
+                            Text(
+                                isPendingRoute
+                                    ? "Pending provider confirmation"
+                                    : (verification.canProceed ? "Recipient details confirmed" : "Recipient details need review")
+                            )
                                 .font(.footnote.weight(.semibold))
                             Text(providerName)
                                 .font(.subheadline.weight(.bold))
                             if let institution = verification.providerInstitutionName?.trimmedNonEmpty {
                                 Text(institution)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if isPendingRoute {
+                                Text("You can save this recipient now. Send Money stays locked until the payout provider confirms the route.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -5956,12 +6260,17 @@ private struct AddBeneficiarySheet: View {
                     }
                 } else if verification.canProceed {
                     HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "checkmark.seal.fill")
-                            .foregroundStyle(.green)
+                        Image(systemName: isPendingRoute ? "clock.badge.exclamationmark.fill" : "checkmark.seal.fill")
+                            .foregroundStyle(isPendingRoute ? .orange : .green)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Number and network verified")
+                            Text(isPendingRoute ? "Pending provider confirmation" : "Number and network verified")
                                 .font(.footnote.weight(.semibold))
-                            Text("Confirm the recipient's name directly before saving.")
+                            Text(
+                                isPendingRoute
+                                    ? "You can save this recipient now. Send Money stays locked until the payout provider confirms the route."
+                                    : (verification.reasonMessage?.trimmedNonEmpty
+                                        ?? "Confirm the recipient's name with them before saving. Provider name lookup is only available for Nigeria and Ghana.")
+                            )
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
@@ -5975,10 +6284,10 @@ private struct AddBeneficiarySheet: View {
                     .font(.footnote)
                 } else {
                     HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "xmark.seal.fill")
-                            .foregroundStyle(.red)
+                        Image(systemName: verification.isTemporaryRouteCheckUnavailable ? "clock.badge.exclamationmark" : "xmark.seal.fill")
+                            .foregroundStyle(verification.isTemporaryRouteCheckUnavailable ? .orange : .red)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Number not verified")
+                            Text(verification.isTemporaryRouteCheckUnavailable ? "Verification temporarily unavailable" : "Number not verified")
                                 .font(.footnote.weight(.semibold))
                             Text(verification.reasonMessage?.trimmedNonEmpty ?? "Check the number and mobile-money network, then try again.")
                                 .font(.footnote)
@@ -6009,6 +6318,7 @@ private struct AddBeneficiarySheet: View {
     }
 
     private func invalidateBankRecipientVerification() {
+        bankRecipientVerificationGeneration += 1
         bankRecipientVerification = nil
         didConfirmBankRecipient = false
     }
@@ -6054,22 +6364,41 @@ private struct AddBeneficiarySheet: View {
 
             Button {
                 localErrorMessage = nil
+                let requestedCountry = country
+                let requestedInstitutionCode = sanitizedBankInstitutionCode
+                let requestedAccountNumber = normalizedAccountNumber
+                let requestedChannel = effectiveBankProviderChannel
+                let requestedPhone = bankRecipientPhoneE164
+                let requestedEmail = requiresSwiftRecipientDetails ? normalizedRecipientEmail : nil
+                let requestedAddress = (requiresSwiftRecipientDetails || isUSRoutingBankRoute) ? normalizedRecipientAddress : nil
+                let requestedInstitutionAddress = requiresSwiftRecipientDetails ? normalizedInstitutionAddress : nil
+                let requestGeneration = bankRecipientVerificationGeneration
                 Task {
                     guard let verifyName = await bankHolderNameForVerification() else { return }
                     let verification = await viewModel.verifyBankRecipient(
                         name: verifyName,
-                        country: country,
-                        institutionCode: sanitizedBankInstitutionCode,
-                        accountNumber: normalizedAccountNumber,
-                        providerChannel: effectiveBankProviderChannel,
-                        recipientPhone: bankRecipientPhoneE164,
-                        recipientEmail: requiresSwiftRecipientDetails ? normalizedRecipientEmail : nil,
-                        recipientAddress: (requiresSwiftRecipientDetails || isUSRoutingBankRoute) ? normalizedRecipientAddress : nil,
-                        institutionAddress: requiresSwiftRecipientDetails ? normalizedInstitutionAddress : nil,
+                        country: requestedCountry,
+                        institutionCode: requestedInstitutionCode,
+                        accountNumber: requestedAccountNumber,
+                        providerChannel: requestedChannel,
+                        recipientPhone: requestedPhone,
+                        recipientEmail: requestedEmail,
+                        recipientAddress: requestedAddress,
+                        institutionAddress: requestedInstitutionAddress,
                         correspondentBankName: requiresSwiftRecipientDetails ? normalizedCorrespondentBankName : nil,
                         correspondentBankAccountNumber: requiresSwiftRecipientDetails ?
                             normalizedCorrespondentBankAccountNumber : nil
                     )
+                    // A late response must not validate bank fields the sender
+                    // changed while the provider was checking them.
+                    guard !Task.isCancelled,
+                          requestGeneration == bankRecipientVerificationGeneration,
+                          requestedCountry == country,
+                          requestedInstitutionCode == sanitizedBankInstitutionCode,
+                          requestedAccountNumber == normalizedAccountNumber,
+                          requestedChannel == effectiveBankProviderChannel else {
+                        return
+                    }
                     bankRecipientVerification = verification
                     didConfirmBankRecipient = false
                     if let message = verification?.reasonMessage?.trimmedNonEmpty,
@@ -6146,11 +6475,11 @@ private struct AddBeneficiarySheet: View {
                             .foregroundStyle(.green)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(
-                                hasRoutingDetailsOnly ? "Routing details confirmed" :
-                                (hasSwiftInstitutionValidation ? "SWIFT/BIC and bank route verified" : "Bank account and route verified")
+                                hasRoutingDetailsOnly ? "Bank institution confirmed" :
+                                (hasSwiftInstitutionValidation ? "SWIFT institution confirmed" : "Bank details received")
                             )
                                 .font(.footnote.weight(.semibold))
-                            Text("Confirm the account holder directly before saving.")
+                            Text("The account and account holder were not verified. Confirm the details directly with the recipient before saving.")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }

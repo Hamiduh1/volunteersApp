@@ -141,7 +141,7 @@ struct PostBulletinAdView: View {
             Task { await addPhotos(picked) }
         }
         .sheet(item: $checkoutLink, onDismiss: {
-            viewModel.statusMessage = "If you paid, your ad goes live as soon as Stripe confirms it. If you cancelled, you weren't charged and nothing was posted."
+            viewModel.statusMessage = "Your ad goes live after Stripe confirms payment. If the outcome is unclear, check your listings or contact support before paying again."
             onClose()
         }) { link in
             MarketplaceCheckoutSafariView(url: link.url)

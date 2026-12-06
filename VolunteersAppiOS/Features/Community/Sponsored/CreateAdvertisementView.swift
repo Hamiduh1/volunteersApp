@@ -46,6 +46,7 @@ struct CreateAdvertisementView: View {
     @State private var showDocImporter = false
     @State private var showAIAssistant = false
     @State private var showPublishConfirm = false
+    @State private var checkoutLink: BulletinCheckoutLink?
     @State private var draftSaveTask: Task<Void, Never>?
 
     @Environment(\.openURL) private var openURL
@@ -103,6 +104,7 @@ struct CreateAdvertisementView: View {
         && parsedTargetURL != nil
         && (ownerPhoneTrimmed.isEmpty || isPhoneDigitsValid(ownerPhone))
         && (!attachments.isEmpty || !retainedSavedAdMedia.isEmpty)
+        && attachments.count + retainedSavedAdMedia.count <= 8
     }
 
     private var publishConfirmationMessage: String {
@@ -304,6 +306,12 @@ struct CreateAdvertisementView: View {
         .sheet(isPresented: $showAIAssistant) {
             createAdvertisementAISheet
         }
+        .sheet(item: $checkoutLink, onDismiss: {
+            viewModel.statusMessage = "If you paid, your ad goes live after Stripe confirms payment. Check your listings before paying again."
+            onClose()
+        }) { link in
+            MarketplaceCheckoutSafariView(url: link.url).ignoresSafeArea()
+        }
         .confirmationDialog(
             existingAd == nil ? "Publish ad?" : "Save changes?",
             isPresented: $showPublishConfirm,
@@ -317,7 +325,7 @@ struct CreateAdvertisementView: View {
                 Button(SponsoredAdFundingPreference.stripeCard.buttonTitle, role: .none) {
                     Task { await submitAdvertisement(fundingPreference: .stripeCard) }
                 }
-                if viewModel.hasVerifiedMobileMoneyAdFundingMethod {
+                if viewModel.adFeeMobileMoneyOption?.isAvailable == true {
                     Button(SponsoredAdFundingPreference.afriexMobileMoney.buttonTitle, role: .none) {
                         Task { await submitAdvertisement(fundingPreference: .afriexMobileMoney) }
                     }
@@ -333,6 +341,9 @@ struct CreateAdvertisementView: View {
         .task {
             if viewModel.publicFees == nil {
                 await viewModel.refresh(for: user)
+            }
+            if existingAd == nil {
+                await viewModel.loadAdFeeMobileMoneyOption()
             }
         }
         .onAppear {
@@ -388,7 +399,7 @@ struct CreateAdvertisementView: View {
     @ViewBuilder
     private var mediaSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Add up to 20 photos or videos. Multi-media ads are presented as collections in Sponsored.")
+            Text("Add up to 8 photos, videos or documents. Multi-media ads are presented as collections in Sponsored.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -523,7 +534,7 @@ struct CreateAdvertisementView: View {
         HStack(spacing: 10) {
             PhotosPicker(
                 selection: $imageItems,
-                maxSelectionCount: 20,
+                maxSelectionCount: 8,
                 matching: .images
             ) {
                 mediaAddCard(icon: "photo.fill", title: "Images")
@@ -532,7 +543,7 @@ struct CreateAdvertisementView: View {
 
             PhotosPicker(
                 selection: $videoItems,
-                maxSelectionCount: 20,
+                maxSelectionCount: 8,
                 matching: .videos
             ) {
                 mediaAddCard(icon: "video.fill", title: "Videos")
@@ -733,9 +744,8 @@ struct CreateAdvertisementView: View {
     private func submitAdvertisement(fundingPreference: SponsoredAdFundingPreference) async {
         let urlString = normalizedTargetURLString
         let phone = ownerPhone.trimmingCharacters(in: .whitespacesAndNewlines)
-        let success: Bool
         if let adId = existingAd?.id, !adId.isEmpty {
-            success = await viewModel.updateAdvertisement(
+            let success = await viewModel.updateAdvertisement(
                 user: user,
                 adId: adId,
                 title: title,
@@ -745,8 +755,9 @@ struct CreateAdvertisementView: View {
                 media: attachments,
                 retainedExistingMedia: retainedSavedAdMedia.map(\.record)
             )
+            if success { onClose() }
         } else {
-            success = await viewModel.createAdvertisement(
+            guard let result = await viewModel.createAdvertisement(
                 user: user,
                 title: title,
                 description: description,
@@ -754,11 +765,13 @@ struct CreateAdvertisementView: View {
                 ownerPhone: phone,
                 media: attachments,
                 fundingPreference: fundingPreference
-            )
-        }
-        if success {
-            clearTextDraftIfNeeded()
-            onClose()
+            ) else { return }
+            switch result {
+            case .checkout(let url): checkoutLink = BulletinCheckoutLink(url: url)
+            case .posted, .awaitingMobileMoney:
+                clearTextDraftIfNeeded()
+                onClose()
+            }
         }
     }
 

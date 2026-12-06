@@ -101,6 +101,7 @@ enum CallableFunction: String, CaseIterable {
     case rejoinBlindDate
     case sendDatingLike
     case requestMarketplacePurchase
+    case getMarketplacePurchaseOutcome
     case createMarketplaceListing
     case markMarketplaceOrderDelivered
     case requestMarketplaceOrderHelp
@@ -112,9 +113,11 @@ enum CallableFunction: String, CaseIterable {
     case getWalletTransferQuote
     case createBeneficiaryVerification
     case applyApprovedBeneficiaryVerification
+    case refreshSavedBeneficiaryVerification
     case createBankRecipientVerification
     case applyApprovedBankRecipientVerification
     case initiateTransfer
+    case sendToAppUser
     case payForAgentRole
     case processAgentCashIn
     case createAgentPayoutCode

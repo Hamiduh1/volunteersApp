@@ -65,8 +65,7 @@
         "node_modules"
       ],
       "predeploy": [
-        "node ../scripts/run-functions-predeploy.cjs my-firebase-functions lint",
-        "node ../scripts/run-functions-predeploy.cjs my-firebase-functions build"
+        "npm --prefix \"$RESOURCE_DIR\" run build"
       ]
     }
   ],

@@ -5,7 +5,10 @@ import {defineString} from "firebase-functions/params";
 
 // Declare the production routing values so Firebase deploys the intended
 // Afriex environment rather than relying on an inherited function revision.
-const afriexEnvironmentParam = defineString("AFRIEX_ENV", {default: "sandbox"});
+// Default MUST be live — a sandbox default previously kept production quotes
+// on sandbox.api.afriex.com after deploys that omitted
+// an explicit AFRIEX_ENV override.
+const afriexEnvironmentParam = defineString("AFRIEX_ENV", {default: "live"});
 const afriexLiveApiBaseUrlParam = defineString("AFRIEX_LIVE_API_BASE_URL", {default: ""});
 const afriexLiveApiKeyParam = defineString("AFRIEX_LIVE_API_KEY", {default: ""});
 const afriexLiveWebhookPublicKeyParam = defineString("AFRIEX_LIVE_WEBHOOK_PUBLIC_KEY", {default: ""});
@@ -142,6 +145,25 @@ export const resolveAfriexLiveMode = (): AfriexLiveMode => {
 };
 
 export const resolveAfriexEnvironment = (): AfriexEnvironment => {
+  // Live credentials / product mode win over retained sandbox URL aliases in
+  // .env (AFRIEX_API_BASE_URL / AFRIEX_API_KEY often still point at sandbox).
+  const liveMode = firstNonEmpty(
+    process.env.AFRIEX_LIVE_MODE,
+    process.env.AFRIEX_PRODUCT_MODE
+  ).toLowerCase();
+  const liveKey = firstNonEmpty(
+    process.env.AFRIEX_LIVE_API_KEY,
+    afriexLiveApiKeyParam.value(),
+    process.env.MOBILE_MONEY_PROVIDER_LIVE_API_KEY
+  );
+  if (
+    ["1", "true", "enabled", "live", "prod", "production", "transaction_only", "transaction-only"]
+      .includes(liveMode) ||
+    liveKey.startsWith("sk_live_")
+  ) {
+    return "live";
+  }
+
   const explicit = firstNonEmpty(
     process.env.AFRIEX_ENV,
     afriexEnvironmentParam.value()
@@ -150,13 +172,17 @@ export const resolveAfriexEnvironment = (): AfriexEnvironment => {
   if (["sandbox", "test", "testing"].includes(explicit)) return "sandbox";
 
   // Preserve the legacy URL-only configuration when no explicit environment exists.
+  // Prefer live when ambiguous — sandbox must be opted into explicitly.
   const configuredUrl = firstNonEmpty(
+    process.env.AFRIEX_LIVE_API_BASE_URL,
+    afriexLiveApiBaseUrlParam.value(),
     process.env.AFRIEX_API_BASE_URL,
     process.env.AFRIEX_PROVIDER_URL,
     process.env.MOBILE_MONEY_PROVIDER_API_BASE_URL,
     process.env.MOBILE_MONEY_PROVIDER_URL
   ).toLowerCase();
-  return configuredUrl.includes("sandbox.") ? "sandbox" : "live";
+  if (configuredUrl.includes("sandbox.")) return "sandbox";
+  return "live";
 };
 
 export const resolveAfriexApiBaseUrl = (): string => {
@@ -165,7 +191,10 @@ export const resolveAfriexApiBaseUrl = (): string => {
     firstNonEmpty(
       process.env.AFRIEX_LIVE_API_BASE_URL,
       afriexLiveApiBaseUrlParam.value(),
-      process.env.MOBILE_MONEY_PROVIDER_LIVE_API_BASE_URL
+      process.env.MOBILE_MONEY_PROVIDER_LIVE_API_BASE_URL,
+      // Hard default so live institution/BIC resolve never calls with an empty host
+      // when AFRIEX_ENV/LIVE_MODE is live but LIVE_API_BASE_URL was omitted from deploy.
+      "https://api.afriex.com"
     ) :
     firstNonEmpty(
       process.env.AFRIEX_SANDBOX_API_BASE_URL,
@@ -173,9 +202,9 @@ export const resolveAfriexApiBaseUrl = (): string => {
       process.env.AFRIEX_API_BASE_URL,
       process.env.AFRIEX_PROVIDER_URL,
       process.env.MOBILE_MONEY_PROVIDER_API_BASE_URL,
-      process.env.MOBILE_MONEY_PROVIDER_URL
+      process.env.MOBILE_MONEY_PROVIDER_URL,
+      "https://sandbox.api.afriex.com"
     );
-  if (!configured) return "";
   try {
     const url = new URL(configured);
     if (/\/api\/v1(?:\/.*)?$/i.test(url.pathname)) {
@@ -266,6 +295,30 @@ export const resolveAfriexRuntimeConfig = (): AfriexRuntimeConfig => {
 
   if (environment === "live" && lowerBase.includes("sandbox.")) {
     throw new Error("Afriex live mode cannot use a sandbox API URL.");
+  }
+  if (!apiBaseUrl) {
+    throw new Error(
+      environment === "live" ?
+        "Afriex live API base URL is not configured. Set AFRIEX_LIVE_API_BASE_URL=https://api.afriex.com." :
+        "Afriex sandbox API base URL is not configured. Set AFRIEX_SANDBOX_API_BASE_URL."
+    );
+  }
+  if (!apiKey) {
+    throw new Error(
+      environment === "live" ?
+        "Afriex live API key is not configured. Set AFRIEX_LIVE_API_KEY=sk_live_… on the deploy machine and redeploy." :
+        "Afriex sandbox API key is not configured. Set AFRIEX_SANDBOX_API_KEY."
+    );
+  }
+  if (environment === "live" && apiKey.startsWith("sk_test_")) {
+    throw new Error(
+      "Afriex live mode cannot use a sandbox/test API key. Set AFRIEX_LIVE_API_KEY=sk_live_… and redeploy."
+    );
+  }
+  if (environment === "sandbox" && apiKey.startsWith("sk_live_")) {
+    throw new Error(
+      "Afriex sandbox mode cannot use a live API key. Set AFRIEX_SANDBOX_API_KEY=sk_test_…."
+    );
   }
 
   return {

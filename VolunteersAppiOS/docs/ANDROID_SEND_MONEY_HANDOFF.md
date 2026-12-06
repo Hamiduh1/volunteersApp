@@ -1,21 +1,38 @@
 # Android handoff — Send Money second-eye (MM pending + rails)
 
+## Transfer ID and receipt follow-up
+
+The Android copy in this workspace discards the `payoutRequestId` returned by `initiateTransfer` and reports a success message instead. Check the active Android repository: retain the non-empty app payout request ID from both `initiateTransfer` and `sendToAppUser`, associate it with the reviewed transfer, and use it for `getWalletTransferReceipt` and `pollAfriexTransactionStatus`. A mobile-money-funded send initially returns the collection request ID; keep it as the customer reference while the server follows its linked delivery request. Do not substitute a provider transaction ID or a client-generated ID.
+
+If a submission returns no ID or its response is lost, treat the outcome as uncertain and direct the customer to Activity or support before sending again. Show pending or in-progress until delivery is confirmed. Test app restart and delayed collection/delivery as well as a missing response; confirm the transfer can actually be recovered from Activity in the deployed version.
+
+The Functions receipt mapping correction in this workspace is local and requires inclusion in the separately managed Functions deployment.
+
 Backend shipped Nov 2026. Deploy functions from the Android `.env` machine (not the Mac). Full notes: `SEND_MONEY_SECOND_EYE.md`.
 
 ## What changed server-side
 
-1. **MM resolve outage → pending, not verified**  
-   When Afriex resolve is unavailable, recipients are saved with:
+1. **MM name-lookup unavailable (non-NG/GH) → route verified**  
+   Afriex name enquiry is **NG/GH only**. For other MM countries, resolve returns 400 “account name lookup is not available”. That is **not** an outage: save as verified route with customer-confirmed name (`VERIFIED_AFRIEX_ROUTE_CUSTOMER_CONFIRMED`, `accountRouteVerified: true`), matching local-bank parity. Do not treat those recipients as pending.
+
+1b. **MM resolve outage + sender confirmation (non-NG/GH) → sendable**  
+   When Afriex resolve is down outside NG/GH and the sender confirms details, save with  
+   `providerRouteValidation: AFRIEX_RESOLVE_UNAVAILABLE_CUSTOMER_CONFIRMED` and  
+   `accountRouteVerified: true`. Quote/Send stay allowed; payout still validates.  
+   **Do not** treat this marker as pending. NG/GH stay pending until name enquiry succeeds.
+
+2. **True MM resolve outage (NG/GH, or no confirmation) → pending, not verified**  
+   When Afriex resolve is actually unavailable and customer confirmation is not accepted, recipients may be saved with:
    - `isVerified: false`
    - `accountRouteVerified: false`
    - `verificationStatus: PENDING_AFRIEX_ROUTE_RESOLUTION`
    - `providerRouteValidation: PENDING_AFRIEX_PAYOUT_VALIDATION`  
 
-   Quote/send **reject** these until a successful resolve. Registration may still save a draft.
+   Quote/send **reject** these until a successful resolve / Check again.
 
-2. **Transfer verification** rejects resolve outages for **all** MM countries (not only NG/GH).
+3. **Transfer verification** rejects true resolve outages for **all** MM countries (not only NG/GH).
 
-3. **Production rail flags** are documented in `.env.example`. Live quotes fail closed without them.
+4. **Production rail flags** are documented in `.env.example`. Live quotes fail closed without them.
 
 ## Android must implement
 
@@ -63,11 +80,31 @@ npm run build
 firebase deploy --only functions
 ```
 
+### P1 — Bank / SWIFT / App User client parity (Nov 2026 crosscheck)
+
+11. **Local bank country picker** must trust the server bank allowlist as-is (including empty). Do **not** expand an empty server list into a full institution catalog, and do **not** inject United States unless the server list includes it. Hide **China** from local-bank add (incomplete phone + government ID fields); SWIFT may still apply when allowed.
+12. **SWIFT picker is independent** of local-bank countries — do not filter SWIFT options down to “countries without local bank.”
+13. **App User sends** must call the `sendToAppUser` callable with `destinationRoute=APP_USER` / `sendLane=APP_USER` (not `initiateTransfer`). Server rejects App User on `initiateTransfer`.
+14. **App User receive-route country** comes only from the verified method’s `country` / `countryCode` — never the recipient profile fallback.
+
 ### P2 — Do not regress
 
-8. Never unlock send from a soft “catalog confirmed” client flag while `accountRouteVerified` is false.  
-9. Keep rails independent (MM / bank / SWIFT / App User).  
-10. Card consent (`offSessionConsentAccepted` + version `2026-11-17.v1`) still required — see `PAYMENT_RELEASE_BLOCKERS.md`.
+15. Never unlock send from a soft “catalog confirmed” client flag while `accountRouteVerified` is false.  
+16. Keep rails independent (MM / bank / SWIFT / App User).  
+17. Card consent (`offSessionConsentAccepted` + version `2026-11-17.v1`) still required — see `PAYMENT_RELEASE_BLOCKERS.md`.
+18. Live bank/SWIFT execution no longer requires `AFRIEX_BANK_SWIFT_PAYOUTS_ENABLED`; production uses `AFRIEX_LOCAL_BANK_*` / `AFRIEX_SWIFT_*` rails (master flag remains sandbox/UAT only).
+19. **Bank Add Recipient → Resolve SWIFT/BIC** calls `resolveAfriexInstitutionCode`. If Afriex returns `AUTHENTICATION_ERROR` / “Invalid authorization header”, iOS used to show “Direct transfer setup is temporarily unavailable…”. That means the **deployed live API key/host is wrong or missing**, not a bad BIC. Redeploy with `AFRIEX_ENV=live` + `AFRIEX_LIVE_API_KEY=sk_live_…` + `AFRIEX_LIVE_API_BASE_URL=https://api.afriex.com`. Also ensure BIC country (chars 5–6) matches the selected recipient country.
+19b. **Mobile money payout create** must send `accountNumber` as MSISDN **digits only** (e.g. `256774150970`), never `+256…`. Afriex returns `INVALID_BUSINESS_PAYMENT_METHOD_REQUEST` / “Account number must not start with +” otherwise (seen on Namusisi Fatumah / payout `GjM39LN77rYHXDnEHAHp`). Card funding was refunded after that decline.
+20. **Afriex must be live production for customer Send Money.** On the deploy machine `.env` require:
+    - `AFRIEX_ENV=live`
+    - `AFRIEX_LIVE_MODE=transaction_only`
+    - `AFRIEX_LIVE_API_KEY=sk_live_…`
+    - `AFRIEX_LIVE_API_BASE_URL=https://api.afriex.com`
+    - Do **not** set `AFRIEX_ALLOW_SANDBOX_TRANSFERS=1` in production.
+    - Retained `AFRIEX_API_BASE_URL` / `AFRIEX_API_KEY` sandbox aliases must not win; live key/mode are authoritative.
+    - After deploy: Owner → Afriex diagnostics `isSandbox=false`, host `api.afriex.com`. Verify the rate against Afriex's production response; a value near 3496 alone does not identify sandbox (production returned 3496.5 on 2026-11-25).
+    - Quotes now stamp `afriexEnvironment` / `afriexApiHost` / `fxRateSource` (`AFRIEX_PRODUCTION_RATE` vs `AFRIEX_SANDBOX_RATE`).
+    - Funding lock: prior sandbox attempts must not hard-block new sends (`CLEAR_SANDBOX_OR_STALE_FUNDING_LOCK`). Redeploy this revision if customers still see “previous external funding… reconciled”.
 
 ## Quick tests (Android)
 

@@ -2,13 +2,137 @@
 
 const {describe, it} = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const {
   mobileMoneyRecipientVerificationFields,
   hasPendingMobileMoneyRoute,
   shouldRejectMobileMoneyTransferOnResolveOutage,
+  mobileMoneyResolutionFallback,
+  isAfriexNameLookupUnavailable,
+  isAfriexUpstreamOutageError,
+  MM_NAME_LOOKUP_UNAVAILABLE,
   MM_PENDING_ROUTE_VALIDATION,
   MM_PENDING_VERIFICATION_STATUS,
 } = require("../lib/transferRecipientSafety.js");
+
+describe("Outage customer confirmation for no-name-enquiry corridors", () => {
+  const outage = "AFRIEX_RESOLUTION_UPSTREAM_UNAVAILABLE";
+  const base = {
+    failureCode: outage,
+    allowOutageFallback: true,
+    allowCustomerConfirmation: true,
+    allowOutageCustomerConfirmation: true,
+  };
+
+  it("accepts sender confirmation during an outage outside NG and GH", () => {
+    for (const countryCode of ["UG", "KE", "TZ"]) {
+      assert.equal(
+        mobileMoneyResolutionFallback({...base, countryCode}),
+        "OUTAGE_CUSTOMER_CONFIRMATION"
+      );
+    }
+  });
+
+  it("never applies to NG or GH, or when not requested", () => {
+    for (const countryCode of ["NG", "GH"]) {
+      assert.equal(
+        mobileMoneyResolutionFallback({...base, countryCode}),
+        "PENDING"
+      );
+    }
+    assert.equal(
+      mobileMoneyResolutionFallback({
+        ...base, countryCode: "UG", allowOutageCustomerConfirmation: false,
+      }),
+      "PENDING"
+    );
+  });
+
+  it("does not hide key or permission problems", () => {
+    for (const failureCode of [
+      "AFRIEX_API_KEY_REJECTED",
+      "AFRIEX_PAYMENT_METHOD_PERMISSION_DENIED",
+    ]) {
+      assert.equal(
+        mobileMoneyResolutionFallback({...base, countryCode: "UG", failureCode}),
+        "PENDING"
+      );
+    }
+  });
+
+  it("stores a distinct marker and stays sendable", () => {
+    const fields = mobileMoneyRecipientVerificationFields({
+      accountRouteVerified: true,
+      accountNameVerified: false,
+      nameLookupUnavailable: true,
+      resolveOutageConfirmed: true,
+      nowMs: 1,
+    });
+    assert.equal(fields.providerRouteValidation,
+      "AFRIEX_RESOLVE_UNAVAILABLE_CUSTOMER_CONFIRMED");
+    assert.equal(fields.verificationStatus,
+      "VERIFIED_AFRIEX_ROUTE_CUSTOMER_CONFIRMED");
+    assert.equal(fields.isVerified, true);
+    assert.equal(hasPendingMobileMoneyRoute({
+      type: "MOBILE_MONEY",
+      isVerified: fields.isVerified,
+      accountRouteVerified: fields.accountRouteVerified,
+      providerRouteValidation: fields.providerRouteValidation,
+      verificationStatus: fields.verificationStatus,
+    }), false);
+  });
+});
+
+describe("Afriex upstream outage classification", () => {
+  it("treats 5xx, 429, and network or timeout failures as outages", () => {
+    assert.equal(isAfriexUpstreamOutageError({isAxiosError: true, response: {status: 503}}), true);
+    assert.equal(isAfriexUpstreamOutageError({isAxiosError: true, response: {status: 500}}), true);
+    assert.equal(isAfriexUpstreamOutageError({isAxiosError: true, response: {status: 429}}), true);
+    assert.equal(isAfriexUpstreamOutageError({isAxiosError: true, code: "ECONNABORTED"}), true);
+  });
+
+  it("does not treat client errors or non-HTTP errors as outages", () => {
+    assert.equal(isAfriexUpstreamOutageError({isAxiosError: true, response: {status: 400}}), false);
+    assert.equal(isAfriexUpstreamOutageError({isAxiosError: true, response: {status: 409}}), false);
+    assert.equal(isAfriexUpstreamOutageError(new Error("boom")), false);
+    assert.equal(isAfriexUpstreamOutageError(null), false);
+  });
+});
+
+describe("Afriex name lookup response classification", () => {
+  it("accepts explicit unavailable wording only for HTTP 400", () => {
+    for (const text of [
+      "Account name lookup is not available in this country",
+      "Account name lookup isn't available in this country",
+      "Account name lookup is unavailable in this country",
+      "Account name lookup is not available for mobile money in this country",
+      "Afriex returned 400: Account name lookup is not available for mobile money in this country",
+      "Recipient name enquiry is not supported for this corridor",
+    ]) {
+      assert.equal(isAfriexNameLookupUnavailable(400, text), true);
+      assert.equal(isAfriexNameLookupUnavailable(500, text), false);
+      assert.equal(isAfriexNameLookupUnavailable(401, text), false);
+    }
+    assert.equal(isAfriexNameLookupUnavailable(400, "invalid account"), false);
+    assert.equal(
+      isAfriexNameLookupUnavailable(400, "We are unable to validate the beneficiary, please try again"),
+      false
+    );
+  });
+});
+
+describe("recipient save outage safeguards", () => {
+  it("does not overwrite saved recipients with a pending result", () => {
+    const source = fs.readFileSync(path.join(__dirname, "../src/index.ts"), "utf8");
+    const start = source.indexOf("export const applyApprovedBeneficiaryVerification");
+    const end = source.indexOf("interface RequestMobileMoneyCashOutPayload", start);
+    assert.ok(start >= 0 && end > start);
+    const handler = source.slice(start, end);
+    assert.match(handler, /providerRouteResolvePending && \(beneficiarySnap\.exists \|\| samePhone\)/);
+    assert.doesNotMatch(handler, /verificationStatus:\s*"VERIFIED"/);
+  });
+});
 
 describe("mobileMoneyRecipientVerificationFields", () => {
   it("marks outage saves as pending, not verified", () => {
@@ -36,6 +160,19 @@ describe("mobileMoneyRecipientVerificationFields", () => {
     assert.equal(fields.providerRouteValidation, "AFRIEX_RESOLVED");
     assert.equal(fields.providerVerifiedAtMs, 42);
   });
+
+  it("records a customer-confirmed no-name route without claiming name enquiry", () => {
+    const fields = mobileMoneyRecipientVerificationFields({
+      accountRouteVerified: true,
+      accountNameVerified: false,
+      nameLookupUnavailable: true,
+      nowMs: 42,
+    });
+    assert.equal(fields.isVerified, true);
+    assert.equal(fields.accountRouteVerified, true);
+    assert.equal(fields.verificationStatus, "VERIFIED_AFRIEX_ROUTE_CUSTOMER_CONFIRMED");
+    assert.equal(fields.providerRouteValidation, MM_NAME_LOOKUP_UNAVAILABLE);
+  });
 });
 
 describe("hasPendingMobileMoneyRoute", () => {
@@ -54,12 +191,22 @@ describe("hasPendingMobileMoneyRoute", () => {
     assert.equal(
       hasPendingMobileMoneyRoute({
         type: "MOBILE_MONEY",
+        isVerified: true,
         accountRouteVerified: true,
         providerRouteValidation: "AFRIEX_RESOLVED",
         verificationStatus: "VERIFIED_AFRIEX_ROUTE_CUSTOMER_CONFIRMED",
       }),
       false
     );
+  });
+
+  it("blocks missing or false server verification flags", () => {
+    for (const stored of [
+      {isVerified: false, accountRouteVerified: true},
+      {isVerified: true, accountRouteVerified: false},
+      {isVerified: true},
+      {accountRouteVerified: true},
+    ]) assert.equal(hasPendingMobileMoneyRoute({type: "MOBILE_MONEY", ...stored}), true);
   });
 
   it("ignores non-MM types", () => {
@@ -70,6 +217,48 @@ describe("hasPendingMobileMoneyRoute", () => {
       }),
       false
     );
+  });
+});
+
+describe("mobileMoneyResolutionFallback", () => {
+  it("permits explicit no-name-enquiry responses outside NG/GH", () => {
+    for (const country of ["UG", "KE", "RW"]) {
+      assert.equal(mobileMoneyResolutionFallback({
+        countryCode: country, failureCode: "AFRIEX_NAME_LOOKUP_UNAVAILABLE",
+        allowOutageFallback: false, allowCustomerConfirmation: true,
+      }), "CUSTOMER_CONFIRMATION");
+    }
+  });
+
+  it("rejects name-enquiry failures in NG/GH and invalid countries", () => {
+    for (const country of ["NG", "GH", "", "UGA"]) {
+      assert.equal(mobileMoneyResolutionFallback({
+        countryCode: country, failureCode: "AFRIEX_NAME_LOOKUP_UNAVAILABLE",
+        allowOutageFallback: true, allowCustomerConfirmation: true,
+      }), "REJECT");
+    }
+  });
+
+  it("keeps outages pending only when fallback is allowed", () => {
+    for (const failureCode of [
+      "AFRIEX_RESOLUTION_UPSTREAM_UNAVAILABLE",
+      "AFRIEX_RESOLUTION_TEMPORARILY_UNAVAILABLE",
+      "AFRIEX_API_KEY_REJECTED",
+      "AFRIEX_PAYMENT_METHOD_PERMISSION_DENIED",
+    ]) {
+      assert.equal(mobileMoneyResolutionFallback({countryCode: "UG", failureCode, allowOutageFallback: true, allowCustomerConfirmation: true}), "PENDING");
+      assert.equal(mobileMoneyResolutionFallback({countryCode: "UG", failureCode, allowOutageFallback: false, allowCustomerConfirmation: true}), "REJECT");
+    }
+    assert.equal(mobileMoneyResolutionFallback({
+      countryCode: "UG", failureCode: "AFRIEX_RESOLUTION_ROUTE_REJECTED", allowOutageFallback: true, allowCustomerConfirmation: true,
+    }), "REJECT");
+  });
+
+  it("does not expand the fallback to other mobile money flows", () => {
+    assert.equal(mobileMoneyResolutionFallback({
+      countryCode: "UG", failureCode: "AFRIEX_NAME_LOOKUP_UNAVAILABLE",
+      allowOutageFallback: true, allowCustomerConfirmation: false,
+    }), "PENDING");
   });
 });
 

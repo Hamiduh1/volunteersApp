@@ -756,7 +756,11 @@ extension WalletTransactionRecord {
     var isPendingStatus: Bool {
         switch normalizedStatusCode {
         case "PENDING_PROVIDER", "PROCESSING_PROVIDER", "PENDING_BANK_SETTLEMENT",
-             "PROCESSING_BANK_SETTLEMENT", "PENDING", "PROCESSING", "IN_PROGRESS":
+             "PROCESSING_BANK_SETTLEMENT", "PENDING", "PROCESSING", "IN_PROGRESS",
+             // Android pending-collection recovery includes these reconciliation states.
+             "FUNDING_RECONCILIATION_REQUIRED",
+             "COLLECTION_SUBMISSION_RECONCILIATION_REQUIRED",
+             "PAYOUT_SUBMISSION_RECONCILIATION_REQUIRED":
             return true
         default:
             return false
@@ -1406,6 +1410,9 @@ struct PaymentMethodRecord: Codable, Identifiable {
     var accountRouteVerified: Bool? = nil
     var appUserReceiveRouteVerified: Bool? = nil
     var appUserReceiveRouteLabel: String? = nil
+    /// Afriex resolve marker (e.g. PENDING_AFRIEX_PAYOUT_VALIDATION or
+    /// AFRIEX_RESOLVE_UNAVAILABLE_CUSTOMER_CONFIRMED).
+    var providerRouteValidation: String? = nil
     /// Confirmed only after Afriex creates the destination payment method used for payouts.
     var providerDestinationVerified: Bool? = nil
     var providerDestinationSyncStatus: String? = nil
@@ -2788,26 +2795,65 @@ struct BeneficiaryRecord: Codable, Identifiable {
     /// or number; an unavailable resolver must not look verified in the UI.
     var accountRouteVerified: Bool? = nil
     var providerRouteValidation: String? = nil
-
-    /// Afriex returns mobile money account names only in these countries. Elsewhere the
-    /// number is validated when the payout is created, so a pending route is still usable.
-    private static let mobileMoneyNameEnquiryRegions: Set<String> = ["NG", "GH"]
+    /// Server `isVerified` flag written by Functions after a successful resolve.
+    var isVerified: Bool? = nil
 
     /// Server-saved recipients carry provider-specific statuses such as
     /// `VERIFIED_AFRIEX_NAME_CONFIRMED`; only `UNVERIFIED` or empty means unconfirmed.
-    /// Mirrors the backend's `hasServerIssuedBeneficiaryProof`.
+    /// Mirrors Android `MobileMoneyRouteReadiness` / backend `hasPendingMobileMoneyRoute`.
+    /// Pending Afriex resolve must never look send-ready. Outage customer
+    /// confirmation (`AFRIEX_RESOLVE_UNAVAILABLE_CUSTOMER_CONFIRMED`) stays sendable.
     var hasServerVerifiedStatus: Bool {
-        guard Self.isServerVerifiedStatus(verificationStatus) else { return false }
         let kind = (type ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        let routeValidation = (providerRouteValidation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        if routeValidation == "PENDING_AFRIEX_PAYOUT_VALIDATION" {
-            guard let region = CountryDirectory.regionCode(forCountryName: country) else { return true }
-            return !Self.mobileMoneyNameEnquiryRegions.contains(region)
+        if kind.contains("BANK") || kind.contains("SWIFT") {
+            guard Self.isServerVerifiedStatus(verificationStatus) else { return false }
+            // Android TransactScreen: bank/SWIFT quote/send need accountRouteVerified == true.
+            // Missing (nil) must not look ready — same as mobile money.
+            if accountRouteVerified != true { return false }
+            return true
         }
-        if accountRouteVerified == false && kind != "SWIFT_BANK" {
+        // Mobile money: align with Android isMobileMoneyRecipientReadyToSend.
+        return isMobileMoneyRecipientReadyToSend
+    }
+
+    /// Ready for Quote / Send — same rules as Android `isMobileMoneyRecipientReadyToSend`
+    /// and server `hasPendingMobileMoneyRoute` (both require route verified true).
+    var isMobileMoneyRecipientReadyToSend: Bool {
+        let kind = (type ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if kind.contains("BANK") || kind.contains("SWIFT") { return true }
+        let statusVerified = Self.isServerVerifiedStatus(verificationStatus) || isVerified == true
+        if !statusVerified { return false }
+        // Android/server: missing or false accountRouteVerified is not sendable.
+        if accountRouteVerified != true { return false }
+        if isProviderRouteVerificationPending { return false }
+        return true
+    }
+
+    /// True when the sender confirmed details while Afriex resolve was down
+    /// (non-NG/GH). Still sendable; the number is checked again at payout.
+    var isResolveOutageCustomerConfirmed: Bool {
+        let routeValidation = (providerRouteValidation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return routeValidation == "AFRIEX_RESOLVE_UNAVAILABLE_CUSTOMER_CONFIRMED"
+    }
+
+    /// A saved draft left pending while Afriex resolve was unavailable.
+    /// Not safe to quote or send until Check again / refresh succeeds.
+    var isProviderRouteVerificationPending: Bool {
+        let kind = (type ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !kind.contains("BANK"), !kind.contains("SWIFT") else { return false }
+        let status = (verificationStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let routeValidation = (providerRouteValidation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        // Outage customer confirmation is verified+sendable, not pending.
+        if routeValidation == "AFRIEX_RESOLVE_UNAVAILABLE_CUSTOMER_CONFIRMED" ||
+            routeValidation == "AFRIEX_NAME_LOOKUP_UNAVAILABLE" ||
+            routeValidation == "AFRIEX_RESOLVED" {
             return false
         }
-        return true
+        // Match server hasPendingMobileMoneyRoute / Android pending draft markers.
+        if accountRouteVerified == false { return true }
+        return status == "PENDING_AFRIEX_ROUTE_RESOLUTION"
+            || status == "PENDING_PROVIDER_VERIFICATION"
+            || routeValidation == "PENDING_AFRIEX_PAYOUT_VALIDATION"
     }
 
     static func isServerVerifiedStatus(_ rawStatus: String?) -> Bool {

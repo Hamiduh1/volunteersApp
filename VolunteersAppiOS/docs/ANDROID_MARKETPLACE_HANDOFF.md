@@ -1,5 +1,13 @@
 # Android Marketplace handoff (backend second-eye fixes)
 
+## Latest local review
+
+These additional changes exist only in this iOS workspace; merge them into the active Android Functions deployment before relying on them. Posting a listing requires no saved payment method or Stripe account. Stripe Connect readiness remains a requirement when a buyer initiates in-app checkout. The server now serializes each seller's listing creations to enforce the three-active-listing limit under concurrent requests.
+
+For purchase confirmation, use the new App Check callable `getMarketplacePurchaseOutcome` with `{itemId}`. It returns `PURCHASED`, `WAITING`, `REMOVED`, or `SOLD_TO_SOMEONE_ELSE` in `outcome` for the authenticated buyer. Looking up a deterministic `marketplace_orders` document directly fails when that order does not exist because order documents are private. Do not expose other buyers' orders. Show any refund as pending until it is confirmed.
+
+Known limitations to test: a lost listing-create response can be retried as a second post because creation has no durable client request ID; an already-issued Stripe link may race listing changes or another buyer. The existing refund process is unchanged and must be tested with a controlled provider test environment before release.
+
 Backend and `firestore.rules` are already updated in both mirrors (`VolunteersAppiOS/my-firebase-project` and
 `volunteersApp-merge/my-firebase-project`). Android client work is **not** done; this doc is the checklist.
 All callables below use App Check (`enforceAppCheck: true`) and require a signed-in user.
@@ -44,6 +52,15 @@ Seller earnings later. Checkout (`requestMarketplacePurchase`) still calls
 `resolveVerifiedStripeConnectDestination(sellerId, ..., "MARKETPLACE")`. If the seller has not finished setup, the buyer
 gets `failed-precondition`: "This seller hasn't finished payout setup yet…". Soft-remind sellers in the post-success UI;
 do not hard-block create.
+
+### Feed after create
+
+`createMarketplaceListing` returns `{ itemId, success: true }`. After a successful create, **merge that listing into the
+local feed** (read `marketplace_items/{itemId}` from server, or refetch the open feed). Do not rely only on the realtime
+listener — it can lag, and a missing composite index / soft-delete race previously made new posts look “missing.”
+
+Also accept Storage download hosts `*.firebasestorage.app` as well as `firebasestorage.googleapis.com` when validating
+owned `marketplace_images/{uid}/…` URLs (server `ownedStorageObjectPath` already does).
 
 `update` (edit copy/media while open) and soft-delete on `marketplace_items` are unchanged and still go through Firestore.
 

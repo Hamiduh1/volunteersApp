@@ -1,4 +1,4 @@
-﻿import Foundation
+import Foundation
 import FirebaseFirestore
 
 struct MobileMoneyOtpResult {
@@ -790,6 +790,7 @@ final class PaymentsRepository {
             accountRouteVerified: data.optionalBool(keys: ["accountRouteVerified"]),
             appUserReceiveRouteVerified: data.optionalBool(keys: ["appUserReceiveRouteVerified"]),
             appUserReceiveRouteLabel: data.string(keys: ["appUserReceiveRouteLabel"]),
+            providerRouteValidation: data.string(keys: ["providerRouteValidation"]),
             providerDestinationVerified: data.optionalBool(keys: ["providerDestinationVerified"]),
             providerDestinationSyncStatus: data.string(keys: ["providerDestinationSyncStatus"]),
             lastProviderDestinationSyncError: data.string(keys: ["lastProviderDestinationSyncError"]),

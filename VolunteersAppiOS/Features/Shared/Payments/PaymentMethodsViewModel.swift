@@ -1,4 +1,4 @@
-﻿import Foundation
+import Foundation
 import Combine
 import UIKit
 import StripePayments
@@ -1298,8 +1298,7 @@ final class PaymentMethodsViewModel: ObservableObject {
         case "BANK":
             return isVerifiedAppUserBankReceiveRoute(method)
         case "MOBILE_MONEY":
-            return isVerifiedProviderMobileMoneyMethod(method)
-                && method.appUserReceiveRouteVerified == true
+            return isMobileMoneyMethodReadyToReceive(method)
         default:
             return false
         }
@@ -1327,7 +1326,7 @@ final class PaymentMethodsViewModel: ObservableObject {
                     ?? "This bank is saved but not yet confirmed with the payment provider. Remove it, then add it again with Add bank or SWIFT to receive from app members."
             )
         case "MOBILE_MONEY":
-            if isVerifiedProviderMobileMoneyMethod(method), method.appUserReceiveRouteVerified == true {
+            if isMobileMoneyMethodReadyToReceive(method) {
                 return ReceiveRouteDisplayState(
                     kind: .ready,
                     label: "Verified to Receive",
@@ -1416,21 +1415,43 @@ final class PaymentMethodsViewModel: ObservableObject {
     }
 
     private func isVerifiedProviderMobileMoneyMethod(_ method: PaymentMethodRecord) -> Bool {
-        normalizedType(method) == "MOBILE_MONEY"
-            && method.phoneOwnershipVerified == true
-            && normalizedVerificationStatus(method) == "VERIFIED"
+        guard normalizedType(method) == "MOBILE_MONEY" else { return false }
+        // Android MobileMoneyRouteReadiness: pending resolve must not fund/receive.
+        let routeValidation = (method.providerRouteValidation ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        let status = normalizedVerificationStatus(method)
+        if status == "PENDING_AFRIEX_ROUTE_RESOLUTION"
+            || status == "PENDING_PROVIDER_VERIFICATION"
+            || routeValidation == "PENDING_AFRIEX_PAYOUT_VALIDATION" {
+            return false
+        }
+        // Android `hasPendingMobileMoneyRoute`: missing route flag is not ready.
+        if method.accountRouteVerified != true { return false }
+        return method.phoneOwnershipVerified == true
+            && status == "VERIFIED"
             && method.providerDestinationVerified != false
             && (method.providerDestinationPaymentMethodId?.trimmedNonEmpty != nil
                 || method.afriexDestinationPaymentMethodId?.trimmedNonEmpty != nil
                 || method.destinationId?.trimmedNonEmpty != nil)
     }
 
+    /// Android `isMobileMoneyMethodReadyToReceive`: both receive + route flags, not pending.
+    private func isMobileMoneyMethodReadyToReceive(_ method: PaymentMethodRecord) -> Bool {
+        guard isVerifiedProviderMobileMoneyMethod(method) else { return false }
+        if method.appUserReceiveRouteVerified != true { return false }
+        if method.accountRouteVerified != true { return false }
+        return true
+    }
+
     /// The server sets `appUserReceiveRouteVerified` after Afriex confirms the bank or SWIFT route.
     /// Afriex returns a holder name only for NG/GH banks; elsewhere the member confirms it.
+    /// Match MM receive + server public listing: both receive and route flags required.
     private func isVerifiedAppUserBankReceiveRoute(_ method: PaymentMethodRecord) -> Bool {
         let status = (method.status ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         return normalizedType(method) == "BANK"
             && method.appUserReceiveRouteVerified == true
+            && method.accountRouteVerified == true
             && status != "DISABLED"
             && status != "REVOKED"
     }

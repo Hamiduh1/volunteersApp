@@ -50,10 +50,26 @@ enum AppErrorMapper {
         if lower.contains("configured api credentials")
             || lower.contains("auth-header setup")
             || lower.contains("invalid authorization header")
-            || lower.contains("authentication_error") {
+            || lower.contains("authorization header is missing")
+            || lower.contains("authentication_error")
+            || lower.contains("bank code lookup could not authenticate") {
+            // Prefer a bank/SWIFT-specific message when this is clearly a code lookup.
+            if lower.contains("bank code")
+                || lower.contains("swift")
+                || lower.contains("bic")
+                || lower.contains("routing number")
+                || lower.contains("institution") {
+                return "Bank code lookup could not authenticate with the payment partner. This is a server API-key configuration issue — not a problem with the SWIFT/BIC you entered. Ask support to confirm the live Afriex key is deployed."
+            }
             return WalletProductReleasePolicy.isTransactionOnlyRelease ?
                 "Direct transfer setup is temporarily unavailable. Please try again later or contact support." :
                 "Wallet activation is temporarily unavailable. Please try again later or contact support."
+        }
+
+        if lower.contains("swift/bic belongs to")
+            || lower.contains("does not match the selected recipient country")
+            || lower.contains("swift code country") {
+            return trimmed
         }
 
         if lower.contains("could not activate your hosted wallet")

@@ -134,11 +134,11 @@ final class WalletTransactViewModel: ObservableObject {
         didSet {
             quote = nil
             conversionError = nil
-            if destinationType == .beneficiary {
-                // Delivery rail (mobile money vs bank/SWIFT) changes which funding is allowed.
-                syncFundingSelection()
-            }
-            scheduleConversionQuoteRefresh()
+            // While the recipient browser is open, only clear the quote. The
+            // heavy funding rebuild runs after dismiss so the sheet Close /
+            // selection gesture cannot stall on syncFundingSelection.
+            guard !isBeneficiaryPickerPresented else { return }
+            scheduleBeneficiarySelectionSideEffects()
         }
     }
 
@@ -157,7 +157,6 @@ final class WalletTransactViewModel: ObservableObject {
             conversionError = nil
             syncFundingSelection()
             rebuildAppUserFundingOptions()
-            syncAppUserReceiveSelectionForFunding()
             resyncLocalReferenceIfCurrencyChanged()
             scheduleConversionQuoteRefresh()
         }
@@ -255,6 +254,10 @@ final class WalletTransactViewModel: ObservableObject {
     /// When the sender enters a local currency (e.g. UGX), this holds the entry→wallet ledger FX used to price the debit.
     @Published private(set) var amountEntryConversionQuote: WalletQuoteRecord?
     @Published var isLoading = false
+    /// Send Money must not build a delivery lane until its first wallet snapshot
+    /// has loaded. Entering a lane while funding methods and recipients were
+    /// being replaced could leave the full-screen cover unresponsive.
+    @Published private(set) var hasLoadedTransferData = false
     @Published var isFetchingQuote = false
     @Published var isSubmitting = false
     @Published var isCreatingBeneficiary = false
@@ -293,11 +296,17 @@ final class WalletTransactViewModel: ObservableObject {
     private let repository = GlobalWalletRepository()
     private let chatRepository = ChatRepository()
     private var currentUserId = ""
+    private var isRefreshing = false
+    private var queuedRefreshUserId: String?
     private var currentTransferLane: WalletTransferLane = .appUser
     private var amountTextByTransferLane: [WalletTransferLane: String] = [:]
     private var latestTransferTransactions: [WalletTransactionRecord] = []
     private var recipientLookupTask: Task<Void, Never>?
+    private var recipientLookupGeneration = 0
     private var conversionTask: Task<Void, Never>?
+    /// Quote updates are paused while the recipient browser is visible so the
+    /// sheet stays responsive while its parent Send Money view changes state.
+    private var isBeneficiaryPickerPresented = false
     private var isSyncingFundingSelection = false
     private var isResyncingLocalReference = false
     private var isDeferringReactiveUpdates = false
@@ -310,8 +319,6 @@ final class WalletTransactViewModel: ObservableObject {
             applyAppUserReceiveOptionId(selectedAppUserReceiveOptionId)
         }
     }
-    /// Ticks while a quote is held so expiry and countdown re-render.
-    @Published private(set) var quoteClock = Date()
     private var countryCurrencyMap: [String: String] = [:]
     private let supportEmail = "support@softsolutionstech.com"
     private static let minimumTransferAmount = 1.0
@@ -321,14 +328,6 @@ final class WalletTransactViewModel: ObservableObject {
     private var appUserSearchGeneration = 0
 
     init() {
-        Timer.publish(every: 1, on: .main, in: .common)
-            .autoconnect()
-            .sink { [weak self] now in
-                guard let self, self.quote != nil else { return }
-                self.quoteClock = now
-            }
-            .store(in: &cancellables)
-
         $appUserSearchQuery
             .debounce(for: .milliseconds(350), scheduler: RunLoop.main)
             .removeDuplicates()
@@ -351,9 +350,43 @@ final class WalletTransactViewModel: ObservableObject {
 
     var isDirectTransferReady: Bool {
         if WalletProductReleasePolicy.presentsAsPassThroughTransfers {
-            return usesProviderHostedWallet || (hostedWalletProvisioningReadiness?.isReady ?? false)
+            // Send Money is a pass-through flow: users fund each individual
+            // transfer and the payment partner delivers it. A legacy hosted-wallet
+            // customer record must not lock the route picker before the normal
+            // recipient and funding-method checks can run.
+            return true
         }
         return usesProviderHostedWallet
+    }
+
+    /// Route tiles are tappable immediately. Pass-through Send Money does not
+    /// need the Firestore snapshot before the customer can pick App User /
+    /// Mobile Money / Bank — only the lane form waits for that snapshot.
+    var isReadyForTransferRouteSelection: Bool {
+        isDirectTransferReady
+    }
+
+    /// Recipients, funding methods, and recent activity finished loading.
+    /// Used before mounting a lane form so pickers are not empty mid-refresh.
+    var hasTransferSnapshotReady: Bool {
+        hasLoadedTransferData && !isLoading
+    }
+
+    /// Waits for the first Send Money snapshot when a route was tapped early.
+    /// Returns false if the load failed or the wait was cancelled/timed out.
+    @MainActor
+    func waitForTransferSnapshotIfNeeded(timeoutSeconds: TimeInterval = 20) async -> Bool {
+        if hasTransferSnapshotReady { return true }
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while !hasTransferSnapshotReady {
+            if Task.isCancelled { return false }
+            if Date() >= deadline { return hasTransferSnapshotReady }
+            // A finished refresh that never marked the snapshot ready is a
+            // failed/empty load — stop waiting so the customer can retry.
+            if !isLoading && !hasLoadedTransferData { return false }
+            try? await Task.sleep(nanoseconds: 40_000_000)
+        }
+        return true
     }
 
     private var supportsStoredBalanceFunding: Bool {
@@ -457,9 +490,14 @@ final class WalletTransactViewModel: ObservableObject {
         activeTransferPayoutRequestId?.trimmedNonEmpty != nil
     }
 
+    /// Informational only — a prior in-flight send must not hard-block a new live transfer.
     var activeTransferBlockingMessage: String? {
+        nil
+    }
+
+    var activeTransferStatusHint: String? {
         guard hasActiveTransfer else { return nil }
-        return "A transfer is still in progress. Open Transfer in progress below or check Recent activity for its latest status."
+        return "A transfer is still in progress. You can follow it below or in Recent activity while starting another send."
     }
 
     /// Mobile money beneficiary send loop.
@@ -480,9 +518,13 @@ final class WalletTransactViewModel: ObservableObject {
         }
         if let beneficiary = selectedBeneficiary,
            !beneficiary.hasServerVerifiedStatus {
-            return currentTransferLane == .bankAccount ?
-                "This bank recipient needs verification. Review and verify the account before requesting a quote or sending money." :
-                "This mobile money recipient needs verification. Review and verify the number and network before requesting a quote or sending money."
+            if currentTransferLane == .bankAccount {
+                return "This bank recipient needs verification. Review and verify the account before requesting a quote or sending money."
+            }
+            if beneficiary.isProviderRouteVerificationPending {
+                return "This mobile money recipient is pending provider confirmation. Try again when verification is available."
+            }
+            return "This mobile money recipient needs verification. Review and verify the number and network before requesting a quote or sending money."
         }
         if !hasMinimumTransferAmount {
             return transferMinimumMessage
@@ -874,27 +916,33 @@ final class WalletTransactViewModel: ObservableObject {
     /// Sender's country from profile (then funding method), never the device region or a hard-coded US fallback.
     var senderCountryDisplay: String {
         let localCurrency = senderLocalCurrency
-        var candidates: [String?] = [
-            remittanceCountryName(from: summary.country),
-            remittanceCountryName(from: hostedWalletProvisioningReadiness?.country),
-            inferredCountryFromPhone(hostedWalletProvisioningReadiness?.phoneNumber)
+        // Short-circuit: do not eagerly run phone/country inference for every
+        // candidate on each SwiftUI pass (recipient select used to freeze here).
+        let ordered: [() -> String?] = [
+            {
+                guard let method = self.selectedFundingMethodExact,
+                      self.fundingKind(for: method) == .mobileMoney else { return nil }
+                return self.remittanceCountryName(from: method.country)
+            },
+            { self.remittanceCountryName(from: self.summary.country) },
+            { self.remittanceCountryName(from: self.hostedWalletProvisioningReadiness?.country) },
+            { self.inferredCountryFromPhone(self.hostedWalletProvisioningReadiness?.phoneNumber) },
+            { self.remittanceCountryName(from: self.selectedFundingMethodExact?.cardCountry) },
+            { self.remittanceCountryName(from: self.selectedFundingMethodExact?.country) }
         ]
-        if let method = selectedFundingMethod, fundingKind(for: method) == .mobileMoney {
-            candidates.insert(remittanceCountryName(from: method.country), at: 0)
-        }
-        candidates.append(remittanceCountryName(from: selectedFundingMethod?.cardCountry))
-        candidates.append(remittanceCountryName(from: selectedFundingMethod?.country))
-        let resolved = candidates.compactMap { $0 }
-        if let match = resolved.first(where: { currencyCode(forCountry: $0) == localCurrency }) {
-            return match
-        }
-        if let first = resolved.first {
-            return first
+        var resolved: [String] = []
+        resolved.reserveCapacity(ordered.count)
+        for resolve in ordered {
+            guard let country = resolve() else { continue }
+            if currencyCode(forCountry: country) == localCurrency {
+                return country
+            }
+            resolved.append(country)
         }
         if let inferred = CountryDirectory.canonicalGlobalCountry(from: localCurrency) {
             return inferred
         }
-        return "Your country"
+        return resolved.first ?? "Your country"
     }
 
     /// Local → USD → recipient only when the sender's currency differs from the USD principal.
@@ -910,11 +958,42 @@ final class WalletTransactViewModel: ObservableObject {
         amountValue > 0 ? youSendAmountLabel : nil
     }
 
-    var transferRouteRecipientAmountLabel: String? {
-        guard activeConversionQuote != nil else { return nil }
-        return transferRecipientGetsBreakdownLabel
+    /// Do not read `@Published quote` from corridor SwiftUI getters — that
+    /// re-entered AttributeGraph and crashed at `guard let quote`. Format the
+    /// already-resolved quote in the view via `recipientAmountLabel(from:)`.
+    var transferRouteRecipientAmountLabel: String? { nil }
+
+    /// Safe recipient-amount label from a quote the caller already holds.
+    /// Never reads the ViewModel's stored `quote` property.
+    func recipientAmountLabel(from quote: WalletQuoteRecord?) -> String? {
+        guard let quote else { return nil }
+        guard !quote.isExpired() else { return nil }
+        return recipientGetsLabel(for: quote)
     }
 
+    /// Fee / FX / total lines derived from an already-fetched quote. Use these
+    /// from SwiftUI instead of getters that re-enter `activeConversionQuote`.
+    func recipientGetsLabel(forDisplayQuote quote: WalletQuoteRecord) -> String {
+        recipientGetsLabel(for: quote)
+    }
+
+    func transferFxRateBreakdownLabel(forDisplayQuote quote: WalletQuoteRecord) -> String? {
+        transferFxRateBreakdownLabel(using: quote)
+    }
+
+    func transferCorridorFeeBreakdown(forDisplayQuote quote: WalletQuoteRecord) -> (label: String, value: String)? {
+        transferCorridorFeeBreakdown(using: quote)
+    }
+
+    func transferTotalDebitBreakdownLabel(forDisplayQuote quote: WalletQuoteRecord) -> String {
+        transferTotalDebitBreakdownLabel(using: quote)
+    }
+
+    func fundingEstimateLabel(forDisplayQuote quote: WalletQuoteRecord) -> String? {
+        fundingEstimateLabel(using: quote)
+    }
+ 
+    
     /// "United Kingdom (GBP) → USD → Uganda (UGX)".
     var transferCorridorRouteSummary: String {
         let recipient = "\(targetCountryDisplay) (\(targetCurrencyDisplay))"
@@ -930,8 +1009,7 @@ final class WalletTransactViewModel: ObservableObject {
     }
 
     /// Sender's local reference currency (override, then profile, then device).
-    /// Must never touch funding pickers / locale-gate helpers — those call back into
-    /// this property and previously blew the stack (EXC_BAD_ACCESS code=2).
+    /// It must not depend on funding-picker state, which can call back into it.
     var senderLocalCurrency: String {
         localeGateLocalCurrency
     }
@@ -980,11 +1058,15 @@ final class WalletTransactViewModel: ObservableObject {
     }
 
     /// Currencies the sender can pick for the local-amount box.
+    /// Keep this bounded to corridor currencies — never rebuild the full ISO
+    /// catalog on every SwiftUI pass (that froze Send Money after recipient select).
     var localCurrencyOptions: [String] {
         var codes = Set(countryCurrencyMap.values.compactMap { canonicalIsoCurrencyCode($0) })
-        codes.formUnion(Locale.commonISOCurrencyCodes.compactMap { canonicalIsoCurrencyCode($0) })
         codes.insert(walletLedgerCurrency)
         codes.insert(senderLocalCurrency)
+        if let override = canonicalIsoCurrencyCode(localCurrencyOverride) {
+            codes.insert(override)
+        }
         return codes.sorted()
     }
 
@@ -1022,7 +1104,12 @@ final class WalletTransactViewModel: ObservableObject {
 
     /// Funding-specific estimate: card statement total, US ACH local equivalent, or MM exact collection.
     var fundingEstimateLabel: String? {
-        guard let quote = activeConversionQuote, let method = selectedFundingMethod else { return nil }
+        guard let quote = activeConversionQuote else { return nil }
+        return fundingEstimateLabel(using: quote)
+    }
+
+    private func fundingEstimateLabel(using quote: WalletQuoteRecord) -> String? {
+        guard let method = selectedFundingMethodExact else { return nil }
         let totalDebitUsd = resolvedTotalDebitAmount(for: quote) ?? quote.sourceAmount
         switch fundingKind(for: method) {
         case .mobileMoney:
@@ -1035,7 +1122,7 @@ final class WalletTransactViewModel: ObservableObject {
             guard currency != walletLedgerCurrency, let rate = usdReferenceRates[currency] else { return nil }
             return "Estimated card statement: ≈ \(currency) \(String(format: "%.2f", totalDebitUsd * rate)). Your card issuer sets the final rate."
         case .bank:
-            let currency = senderLocalCurrency
+            let currency = localeGateLocalCurrency
             guard currency != walletLedgerCurrency, let rate = usdReferenceRates[currency] else {
                 return "Your US bank is debited \(walletLedgerCurrency) \(String(format: "%.2f", totalDebitUsd)) by ACH."
             }
@@ -1220,17 +1307,42 @@ final class WalletTransactViewModel: ObservableObject {
         return !isQuoteFresh(quote)
     }
 
-    var quoteExpiryCountdownLabel: String? {
-        guard let quote = activeConversionQuote,
-              let expiresAtMs = quote.effectiveExpiresAtMs else { return nil }
-        let remaining = max(0, Int((Double(expiresAtMs) - Date().timeIntervalSince1970 * 1000) / 1000))
-        return String(format: "Quote expires in %d:%02d", remaining / 60, remaining % 60)
-    }
-
     func refreshExpiredQuote() {
         quote = nil
         conversionError = nil
         scheduleConversionQuoteRefresh()
+    }
+
+    func setBeneficiaryPickerPresented(_ isPresented: Bool) {
+        guard isBeneficiaryPickerPresented != isPresented else { return }
+        isBeneficiaryPickerPresented = isPresented
+
+        if isPresented {
+            conversionTask?.cancel()
+            return
+        }
+
+        // Selection may have changed while the sheet was open; apply funding +
+        // quote refresh only after dismiss so the main thread stays responsive.
+        scheduleBeneficiarySelectionSideEffects()
+    }
+
+    private func scheduleBeneficiarySelectionSideEffects() {
+        let selectedId = selectedBeneficiaryId
+        Task { @MainActor [weak self] in
+            await Task.yield()
+            guard let self else { return }
+            guard self.selectedBeneficiaryId == selectedId else { return }
+            guard !self.isBeneficiaryPickerPresented else { return }
+            if self.destinationType == .beneficiary {
+                // Rebuild the cached funding list for the new delivery rail first,
+                // then sync selection against that cache (never against a live
+                // fundingPickerOptions scan on the tap gesture).
+                self.rebuildAppUserFundingOptions()
+                self.syncFundingSelection()
+            }
+            self.scheduleConversionQuoteRefresh()
+        }
     }
 
     var recipientRoutingPreview: String? {
@@ -1422,12 +1534,13 @@ final class WalletTransactViewModel: ObservableObject {
 
     func finalizeSubmittedTransferReceipt(
         lane: WalletTransferReceiptLane,
-        user: AppSessionUser
+        user: AppSessionUser,
+        reviewedDraft: WalletTransferReceiptRecord? = nil
     ) async -> WalletTransferReceiptRecord? {
         if errorMessage != nil, lastSubmittedPayoutRequestId?.trimmedNonEmpty == nil {
             return nil
         }
-        let draft = prepareTransferReceiptDraft(lane: lane, user: user, from: lastSubmittedQuote)
+        let draft = reviewedDraft ?? prepareTransferReceiptDraft(lane: lane, user: user, from: lastSubmittedQuote)
         return await finalizeTransferReceipt(from: draft)
     }
 
@@ -1713,6 +1826,37 @@ final class WalletTransactViewModel: ObservableObject {
         }
     }
 
+    /// Android parity: retry Afriex resolve for a saved MM/bank recipient in place.
+    func refreshSavedBeneficiaryVerification(_ beneficiary: BeneficiaryRecord) async {
+        guard !currentUserId.isEmpty else {
+            errorMessage = "You must be logged in."
+            return
+        }
+        isCreatingBeneficiary = true
+        errorMessage = nil
+        statusMessage = nil
+        defer { isCreatingBeneficiary = false }
+
+        do {
+            let refreshed = try await repository.refreshSavedBeneficiaryVerification(
+                uid: currentUserId,
+                beneficiary: beneficiary
+            )
+            beneficiaries = try await repository.fetchBeneficiaries(uid: currentUserId)
+            if let refreshedId = refreshed.id, !refreshedId.isEmpty {
+                selectedBeneficiaryId = refreshedId
+            }
+            if refreshed.isResolveOutageCustomerConfirmed {
+                statusMessage = "Recipient details confirmed. The number will be checked when you send."
+            } else {
+                statusMessage = "\(refreshed.name ?? "Recipient") verified."
+            }
+            scheduleConversionQuoteRefresh()
+        } catch {
+            errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
     func updateBankBeneficiary(
         id: String,
         name: String,
@@ -1926,6 +2070,8 @@ final class WalletTransactViewModel: ObservableObject {
         // A mobile-money payout must not pause Bank Account or App User sends.
         activeTransferPayoutRequestId = nil
         activeTransferReceipt = nil
+        // Lane switches can tear down an open recipient sheet without onDismiss.
+        isBeneficiaryPickerPresented = false
         isDeferringReactiveUpdates = true
         amountText = amountTextByTransferLane[nextLane] ?? ""
         localReferenceText = localReferenceTextByTransferLane[nextLane] ?? ""
@@ -2060,20 +2206,6 @@ final class WalletTransactViewModel: ObservableObject {
         // route must clear mobile-money funding instead of leaving a stale selection.
         syncFundingSelection()
         scheduleConversionQuoteRefresh()
-    }
-
-    /// Mobile-money collections can deliver only to mobile-money receive routes.
-    /// Align a saved member route as soon as the sender selects mobile money.
-    private func syncAppUserReceiveSelectionForFunding() {
-        guard isProviderHostedWalletMode, destinationType != .beneficiary else { return }
-        guard transferFundingSourceType == "EXTERNAL_MOBILE_MONEY" else { return }
-        guard let mobileMoneyRoute = appUserReceiveOptions.first(where: { $0.isMobileMoneyRoute }) else { return }
-        guard selectedAppUserReceiveOptionId != mobileMoneyRoute.id else { return }
-
-        isDeferringReactiveUpdates = true
-        selectedAppUserReceiveOptionId = mobileMoneyRoute.id
-        isDeferringReactiveUpdates = false
-        applyAppUserReceiveOptionId(mobileMoneyRoute.id)
     }
 
     func isAppUserReceiveOptionEnabled(_ option: AppUserReceiveOption) -> Bool {
@@ -2220,8 +2352,10 @@ final class WalletTransactViewModel: ObservableObject {
         if destinationType == .beneficiary, selectedFundingMethodId != Self.walletFundingId {
             return "Choose another funding method when your available balance is not enough."
         }
+        // Do not call `fundingPickerOptions` here — that rebuilds the full
+        // eligibility graph on every body pass and froze recipient selection.
         if destinationType == .beneficiary,
-           containsMobileMoneyFundingOption(in: fundingPickerOptions) {
+           containsMobileMoneyFundingOption(in: appUserFundingOptions) {
             return "Prefer a charge-ready card to fund mobile money payouts, or use verified mobile money / local bank."
         }
         return hostedWalletActivationRequiredMessage
@@ -2373,6 +2507,10 @@ final class WalletTransactViewModel: ObservableObject {
 
     var transferCorridorFeeBreakdown: (label: String, value: String)? {
         guard let quote = activeConversionQuote else { return nil }
+        return transferCorridorFeeBreakdown(using: quote)
+    }
+
+    private func transferCorridorFeeBreakdown(using quote: WalletQuoteRecord) -> (label: String, value: String)? {
         let resolvedFeeAmount = quote.corridorFeeAmount ?? {
             guard let totalDebitAmount = quote.totalDebitAmount else {
                 return nil
@@ -2396,22 +2534,33 @@ final class WalletTransactViewModel: ObservableObject {
     }
 
     var transferTotalDebitBreakdownLabel: String {
-        let currency = activeConversionQuote?.totalDebitCurrency?
+        guard let quote = activeConversionQuote else {
+            if let walletAmount = resolvedWalletDebitAmount {
+                return "\(walletLedgerCurrency) \(String(format: "%.2f", walletAmount))"
+            }
+            return transferAmountBreakdownLabel
+        }
+        return transferTotalDebitBreakdownLabel(using: quote)
+    }
+
+    private func transferTotalDebitBreakdownLabel(using quote: WalletQuoteRecord) -> String {
+        let currency = quote.totalDebitCurrency?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .uppercased()
             .trimmedNonEmpty ??
             walletLedgerCurrency
-        if let totalDebit = resolvedTotalDebitAmount(for: activeConversionQuote) {
+        if let totalDebit = resolvedTotalDebitAmount(for: quote) {
             return "\(currency) \(String(format: "%.2f", totalDebit))"
         }
-        if let walletAmount = resolvedWalletDebitAmount {
-            return "\(walletLedgerCurrency) \(String(format: "%.2f", walletAmount))"
-        }
-        return transferAmountBreakdownLabel
+        return "\(walletLedgerCurrency) \(String(format: "%.2f", quote.sourceAmount))"
     }
 
     var transferFxRateBreakdownLabel: String? {
         guard let quote = activeConversionQuote else { return nil }
+        return transferFxRateBreakdownLabel(using: quote)
+    }
+
+    private func transferFxRateBreakdownLabel(using quote: WalletQuoteRecord) -> String? {
         let target = quote.targetCurrency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let entry = amountEntryCurrency
         guard !target.isEmpty, !entry.isEmpty else { return nil }
@@ -2460,7 +2609,16 @@ final class WalletTransactViewModel: ObservableObject {
 
     var transferRecipientGetsBreakdownLabel: String? {
         guard let quote = activeConversionQuote else { return nil }
-        return "\(quote.targetCurrency) \(String(format: "%.2f", quote.recipientAmount))"
+        return recipientGetsLabel(for: quote)
+    }
+
+    private func recipientGetsLabel(for quote: WalletQuoteRecord) -> String {
+        let currency = quote.targetCurrency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let amount = quote.recipientAmount
+        guard !currency.isEmpty, amount.isFinite, amount >= 0 else {
+            return "—"
+        }
+        return "\(currency) \(String(format: "%.2f", amount))"
     }
 
     var transferQuoteUpdatedLabel: String? {
@@ -2488,15 +2646,38 @@ final class WalletTransactViewModel: ObservableObject {
     /// Receipts carry customer-safe copy only; provider/backend error text stays out of them.
     private var currentReceiptFailureMessage: String? {
         guard hasAfriexProviderBlock || errorMessage?.trimmedNonEmpty != nil else { return nil }
-        return "This send was not completed. Any collection from your funding method is released or refunded."
+        return "This send was not completed. Check the payment status or contact support for help."
     }
 
     func refresh(uid: String) async {
-        if !currentUserId.isEmpty, currentUserId != uid {
+        let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUid.isEmpty else { return }
+
+        // The initial .task, notification listener, and pull-to-refresh can all
+        // request a snapshot together. Keep one request in flight and perform
+        // at most one trailing reload, which prevents main-actor/UI churn.
+        guard !isRefreshing else {
+            queuedRefreshUserId = cleanUid
+            return
+        }
+        isRefreshing = true
+        defer {
+            isRefreshing = false
+            isLoading = false
+
+            if let queuedUid = queuedRefreshUserId {
+                queuedRefreshUserId = nil
+                Task { [weak self] in
+                    await self?.refresh(uid: queuedUid)
+                }
+            }
+        }
+
+        if !currentUserId.isEmpty, currentUserId != cleanUid {
             resetForAccountSwitch()
         }
-        currentUserId = uid
-        startBeneficiariesListenerIfNeeded(uid: uid)
+        currentUserId = cleanUid
+        startBeneficiariesListenerIfNeeded(uid: cleanUid)
         isLoading = true
         errorMessage = nil
         statusMessage = nil
@@ -2504,16 +2685,15 @@ final class WalletTransactViewModel: ObservableObject {
         quote = nil
         conversionError = nil
         transferSupportContext = nil
-        defer { isLoading = false }
 
         do {
             savedDirectoryUsers = []
             directoryUsers = []
-            applySummary(try await ensuredProviderHostedSummary(uid: uid))
-            async let recipientsTask = repository.fetchBeneficiaries(uid: uid)
-            async let methodsTask = repository.fetchPaymentMethods(uid: uid, limit: 80)
-            async let transactionsTask = repository.fetchTransactions(uid: uid, limit: 180)
-            async let directoryTask = chatRepository.fetchDirectoryUsers(currentUid: uid, limit: 300)
+            applySummary(try await ensuredProviderHostedSummary(uid: cleanUid))
+            async let recipientsTask = repository.fetchBeneficiaries(uid: cleanUid)
+            async let methodsTask = repository.fetchPaymentMethods(uid: cleanUid, limit: 80)
+            async let transactionsTask = repository.fetchTransactions(uid: cleanUid, limit: 180)
+            async let directoryTask = chatRepository.fetchDirectoryUsers(currentUid: cleanUid, limit: 300)
             async let corridorCountriesTask = repository.fetchSupportedRemittanceCountries()
             async let depositCountriesTask = repository.fetchSupportedMobileMoneyDepositCountries()
 
@@ -2565,7 +2745,9 @@ final class WalletTransactViewModel: ObservableObject {
             }
             scheduleRecipientRoutingLookup()
             scheduleConversionQuoteRefresh()
+            hasLoadedTransferData = true
         } catch {
+            hasLoadedTransferData = false
             errorMessage = AppErrorMapper.message(from: error)
         }
     }
@@ -2620,6 +2802,7 @@ final class WalletTransactViewModel: ObservableObject {
         latestTransferTransactions = []
         transferSupportContext = nil
         hostedWalletProvisioningReadiness = nil
+        hasLoadedTransferData = false
         destinationType = .wallet
         selectedFundingMethodId = Self.initialFundingSelectionId
         clearRecipientRoutingState()
@@ -2970,10 +3153,12 @@ final class WalletTransactViewModel: ObservableObject {
                 statusMessage = nil
             default:
                 errorMessage = transferError.errorDescription ?? AppErrorMapper.message(from: transferError)
+                if invalidateQuoteForRateError(errorMessage) { return }
                 await refreshActiveTransferStateIfBlocked(errorMessage)
             }
         } catch {
             let mapped = AppErrorMapper.message(from: error)
+            if invalidateQuoteForRateError(mapped) { return }
             if mapped.localizedCaseInsensitiveContains("already in progress"),
                let activePayoutRequestId = extractPayoutRequestId(from: mapped) {
                 // The server rejected this tap before charging again and returned
@@ -2998,6 +3183,24 @@ final class WalletTransactViewModel: ObservableObject {
             errorMessage = mapped
             await refreshActiveTransferStateIfBlocked(mapped)
         }
+    }
+
+    private func invalidateQuoteForRateError(_ message: String?) -> Bool {
+        guard let message else { return false }
+        let text = message.lowercased()
+        let rateChanged = (text.contains("rate") || text.contains("exchange")) &&
+            ["changed", "change", "unavailable", "cannot", "could not", "unable", "check", "verify", "expired"].contains(where: text.contains)
+        let paymentDetailsChanged = text.contains("funding or recipient details changed") ||
+            text.contains("bank recipient details changed")
+        guard (rateChanged || paymentDetailsChanged),
+              !text.contains("reconcil"), !text.contains("do not retry") else { return false }
+        quote = nil
+        amountEntryConversionQuote = nil
+        pendingTransferRequest = nil
+        errorMessage = paymentDetailsChanged ?
+            "The funding or recipient details changed. Refresh the quote and review it before sending." :
+            "The exchange rate changed or could not be checked. Refresh the quote and review it before sending."
+        return true
     }
 
     private func transferRequestId(fingerprint: String) -> String {
@@ -3210,9 +3413,16 @@ final class WalletTransactViewModel: ObservableObject {
             errorMessage = "You cannot send money to yourself."
             return
         }
-        recipientUserId = user.uid
-        selectedAppUserRecipientId = user.uid
-        appUserSearchQuery = ""
+        // Defer the published writes so the recipient tap/haptic can finish
+        // before routing lookup + funding rebuild run on the main actor.
+        let uid = user.uid
+        Task { @MainActor [weak self] in
+            await Task.yield()
+            guard let self else { return }
+            self.recipientUserId = uid
+            self.selectedAppUserRecipientId = uid
+            self.appUserSearchQuery = ""
+        }
     }
 
     func selectAppUserRecipient(_ recipient: AppUserRecipientOption) {
@@ -3220,9 +3430,14 @@ final class WalletTransactViewModel: ObservableObject {
             errorMessage = "You cannot send money to yourself."
             return
         }
-        recipientUserId = recipient.uid
-        selectedAppUserRecipientId = recipient.uid
-        appUserSearchQuery = ""
+        let uid = recipient.uid
+        Task { @MainActor [weak self] in
+            await Task.yield()
+            guard let self else { return }
+            self.recipientUserId = uid
+            self.selectedAppUserRecipientId = uid
+            self.appUserSearchQuery = ""
+        }
     }
 
     func countryCodeLabel(_ country: String) -> String {
@@ -3494,15 +3709,30 @@ final class WalletTransactViewModel: ObservableObject {
         return nil
     }
 
+    private var selectedBeneficiaryCacheKey: String = ""
+    private var selectedBeneficiaryCache: BeneficiaryRecord?
+
     private var selectedBeneficiary: BeneficiaryRecord? {
-        guard let beneficiary = beneficiaries.first(where: { $0.id == selectedBeneficiaryId }) else {
-            return nil
+        // Memoize — currentConversionQuote / route labels hit this many times per
+        // SwiftUI pass. Re-running lane + country matching each time overflowed
+        // the stack around transferRouteRecipientAmountLabel after recipient select.
+        let key = "\(selectedBeneficiaryId)|\(currentTransferLane.rawValue)|\(destinationType.rawValue)|\(beneficiaries.count)"
+        if key == selectedBeneficiaryCacheKey {
+            return selectedBeneficiaryCache
         }
-        guard destinationType != .beneficiary ||
-                beneficiaryMatchesTransferLane(beneficiary, currentTransferLane) else {
-            return nil
-        }
-        return beneficiary
+        let resolved: BeneficiaryRecord? = {
+            guard let beneficiary = beneficiaries.first(where: { $0.id == selectedBeneficiaryId }) else {
+                return nil
+            }
+            guard destinationType != .beneficiary ||
+                    beneficiaryMatchesTransferLane(beneficiary, currentTransferLane) else {
+                return nil
+            }
+            return beneficiary
+        }()
+        selectedBeneficiaryCacheKey = key
+        selectedBeneficiaryCache = resolved
+        return resolved
     }
 
     private func beneficiaryMatchesTransferLane(
@@ -3522,7 +3752,7 @@ final class WalletTransactViewModel: ObservableObject {
             guard let country = remittanceCountryName(from: beneficiary.country) else {
                 return false
             }
-            return isAfriexBankRecipientCountry(country)
+            return isSupportedBankRecipientCountry(country, beneficiary: beneficiary)
         case .appUser:
             return true
         }
@@ -3650,10 +3880,17 @@ final class WalletTransactViewModel: ObservableObject {
     }
 
     private var activeFundingPickerOptions: [WalletFundingOption] {
-        if isProviderHostedWalletMode, destinationType != .beneficiary {
+        // Always prefer the cached list in hosted mode. Rebuilding
+        // `fundingPickerOptions` inside SwiftUI body froze recipient selection.
+        if isProviderHostedWalletMode {
             return appUserFundingOptions
         }
         return fundingPickerOptions
+    }
+
+    /// Cached funding rows for the active Send Money lane (MM / bank / App User).
+    var displayedFundingOptions: [WalletFundingOption] {
+        activeFundingPickerOptions
     }
 
     private var destinationValidationError: String? {
@@ -3695,7 +3932,7 @@ final class WalletTransactViewModel: ObservableObject {
             }
             if isBankBeneficiary(recipient) {
                 guard let country = remittanceCountryName(from: recipient.country),
-                      isAfriexBankRecipientCountry(country) else {
+                      isSupportedBankRecipientCountry(country, beneficiary: recipient) else {
                     return "Bank recipients are limited to supported Local and SWIFT countries."
                 }
             } else {
@@ -3731,6 +3968,8 @@ final class WalletTransactViewModel: ObservableObject {
 
     private func scheduleRecipientRoutingLookup() {
         recipientLookupTask?.cancel()
+        recipientLookupGeneration += 1
+        let generation = recipientLookupGeneration
 
         guard destinationType != .beneficiary else {
             clearRecipientRoutingState()
@@ -3742,11 +3981,11 @@ final class WalletTransactViewModel: ObservableObject {
         }
 
         recipientLookupTask = Task { [weak self] in
-            await self?.loadRecipientRouting(recipientUserId: recipientId)
+            await self?.loadRecipientRouting(recipientUserId: recipientId, generation: generation)
         }
     }
 
-    private func loadRecipientRouting(recipientUserId: String) async {
+    private func loadRecipientRouting(recipientUserId: String, generation: Int) async {
         let requestedRecipient = recipientUserId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !requestedRecipient.isEmpty else {
             clearRecipientRoutingState()
@@ -3761,15 +4000,18 @@ final class WalletTransactViewModel: ObservableObject {
         selectedRecipientMethodId = ""
         appUserReceiveOptions = []
         selectedAppUserReceiveOptionId = ""
-        defer { isLoadingRecipientMethods = false }
+        // Clear immediately so the corridor card cannot keep the previous
+        // member's country/currency while the new receive routes load.
+        recipientAutoCountry = nil
+        defer {
+            if generation == recipientLookupGeneration { isLoadingRecipientMethods = false }
+        }
 
         do {
-            async let methodsTask = repository.fetchRecipientPaymentMethods(recipientUserId: requestedRecipient)
-            async let localeTask = repository.fetchRecipientLocaleHint(recipientUserId: requestedRecipient)
-            let methods = try await methodsTask
-            let locale = try await localeTask
+            let methods = try await repository.fetchRecipientPaymentMethods(recipientUserId: requestedRecipient)
 
-            guard requestedRecipient == recipientUserId.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            guard !Task.isCancelled, generation == recipientLookupGeneration,
+                  requestedRecipient == recipientUserId.trimmingCharacters(in: .whitespacesAndNewlines) else {
                 return
             }
 
@@ -3787,15 +4029,11 @@ final class WalletTransactViewModel: ObservableObject {
                 selectedRecipientMethodId = filteredRecipientMethods.first.map(recipientMethodIdentifier) ?? ""
             }
 
-            let resolvedCountry =
-                methods.compactMap { remittanceCountryName(from: $0.country) }.first
-                ?? canonicalCountryName(from: locale.country)
-                ?? inferredCountryFromPhone(locale.phone)
-                ?? methods.compactMap { inferredCountryFromPhone($0.phoneNumber) }.first
-            recipientAutoCountry = resolvedCountry
+            recipientAutoCountry = methods.compactMap { remittanceCountryName(from: $0.country) }.first
             scheduleConversionQuoteRefresh()
         } catch {
-            guard requestedRecipient == recipientUserId.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            guard !Task.isCancelled, generation == recipientLookupGeneration,
+                  requestedRecipient == recipientUserId.trimmingCharacters(in: .whitespacesAndNewlines) else {
                 return
             }
             recipientHasPayoutAccount = false
@@ -3810,6 +4048,7 @@ final class WalletTransactViewModel: ObservableObject {
     }
 
     private func clearRecipientRoutingState() {
+        isLoadingRecipientMethods = false
         recipientHasPayoutAccount = false
         recipientMethods = []
         selectedRecipientMethodId = ""
@@ -4137,10 +4376,17 @@ final class WalletTransactViewModel: ObservableObject {
     }
 
     private func isMobileMoneyTransaction(_ transaction: WalletTransactionRecord) -> Bool {
-        if transaction.recipientUserId?.trimmedNonEmpty != nil || isBankAccountTransaction(transaction) {
+        if transaction.recipientUserId?.trimmedNonEmpty != nil {
             return false
         }
         if transaction.isTransferFundingActivity {
+            return false
+        }
+        // Delivery lane wins over funding copy like "Transfer (bank funding)".
+        if isExplicitMobileMoneyDelivery(transaction) {
+            return true
+        }
+        if isBankAccountTransaction(transaction) {
             return false
         }
         let normalizedTitle = transaction.title.lowercased()
@@ -4161,6 +4407,10 @@ final class WalletTransactViewModel: ObservableObject {
 
     private func isBankAccountTransaction(_ transaction: WalletTransactionRecord) -> Bool {
         if transaction.recipientUserId?.trimmedNonEmpty != nil {
+            return false
+        }
+        // ACH/card funding for a mobile-money payout is still a mobile-money send.
+        if isExplicitMobileMoneyDelivery(transaction) {
             return false
         }
         if transaction.isBankTransferFundingActivity {
@@ -4197,6 +4447,19 @@ final class WalletTransactViewModel: ObservableObject {
             || (combined.contains("hosted-wallet transfer") && combined.contains("bank"))
     }
 
+    /// True when server/source fields say the payout destination is mobile money,
+    /// even if the title mentions bank/card funding.
+    private func isExplicitMobileMoneyDelivery(_ transaction: WalletTransactionRecord) -> Bool {
+        let route = normalizedTransactionRoute(transaction)
+        if route == "MOBILE_MONEY" || route == "MOBILEMONEY" || route == "MM" {
+            return true
+        }
+        let source = (transaction.source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return source == "MOBILE_MONEY"
+            || source == "EXTERNAL_MOBILE_MONEY"
+            || source.contains("MOBILE_MONEY")
+    }
+
     private func isBankTransactionRoute(_ route: String) -> Bool {
         route == "BANK" ||
             route == "BANK_ACCOUNT" ||
@@ -4221,7 +4484,12 @@ final class WalletTransactViewModel: ObservableObject {
         }
         switch fundingKind(for: method) {
         case .mobileMoney, .bank:
-            return method.appUserReceiveRouteVerified == true && method.payoutReady == true
+            guard method.appUserReceiveRouteVerified == true, method.payoutReady == true,
+                  let country = remittanceCountryName(from: method.country) else { return false }
+            if fundingKind(for: method) == .mobileMoney {
+                return isAfriexLiveMobileMoneyCountry(country)
+            }
+            return isSwiftBankMethod(method) ? isAfriexSwiftPayoutCountry(country) : isAfriexLocalBankPayoutCountry(country)
         case .card, .other:
             return false
         }
@@ -4334,9 +4602,11 @@ final class WalletTransactViewModel: ObservableObject {
     /// SWIFT international wire — Afriex WITHDRAW/payout only (not deposit/funding).
     private func isSwiftBankMethod(_ method: PaymentMethodRecord) -> Bool {
         guard fundingKind(for: method) == .bank else { return false }
-        if normalizedPaymentMethodProviderChannel(method) == "SWIFT" {
+        let channel = normalizedPaymentMethodProviderChannel(method)
+        if channel == "SWIFT" {
             return true
         }
+        if channel == "BANK_ACCOUNT" { return false }
         guard let country = remittanceCountryName(from: method.country) else {
             return false
         }
@@ -4345,54 +4615,53 @@ final class WalletTransactViewModel: ObservableObject {
 
     private func isSwiftOnlyPayoutCountry(_ country: String) -> Bool {
         let canonical = remittanceCountryName(from: country) ?? country
-        if MobileMoneyCountryProfile.swiftOnlyPayoutCountries.contains(canonical) {
+        if MobileMoneyCountryProfile.swiftOnlyPayoutCountrySet.contains(canonical) {
             return true
         }
         guard let region = CountryDirectory.regionCode(forCountryName: canonical)?.uppercased() else {
             return false
         }
-        return MobileMoneyCountryProfile.swiftOnlyPayoutCountries.contains {
-            CountryDirectory.regionCode(forCountryName: $0)?.uppercased() == region
-        }
+        return MobileMoneyCountryProfile.swiftOnlyPayoutRegionCodeSet.contains(region)
     }
 
     private func isAfriexLocalBankPayoutCountry(_ country: String) -> Bool {
         let canonical = remittanceCountryName(from: country) ?? country
-        if MobileMoneyCountryProfile.bankPayoutCountries.contains(canonical) {
+        if Set(MobileMoneyCountryProfile.bankPayoutCountries).contains(canonical) {
             return true
         }
         guard let region = CountryDirectory.regionCode(forCountryName: canonical)?.uppercased() else {
             return false
         }
-        return MobileMoneyCountryProfile.bankPayoutCountries.contains {
+        return MobileMoneyCountryProfile.bankPayoutRegionCodeSet.contains(region)
+    }
+
+    private func isAfriexSwiftPayoutCountry(_ country: String) -> Bool {
+        let canonical = remittanceCountryName(from: country) ?? country
+        if MobileMoneyCountryProfile.swiftPayoutCountries.contains(canonical) {
+            return true
+        }
+        guard let region = CountryDirectory.regionCode(forCountryName: canonical)?.uppercased() else {
+            return false
+        }
+        return MobileMoneyCountryProfile.swiftPayoutCountries.contains {
             CountryDirectory.regionCode(forCountryName: $0)?.uppercased() == region
         }
     }
 
-    private func isAfriexBankRecipientCountry(_ country: String) -> Bool {
-        let canonical = remittanceCountryName(from: country) ?? country
-        if MobileMoneyCountryProfile.bankRecipientCountries.contains(canonical) {
-            return true
-        }
-        guard let region = CountryDirectory.regionCode(forCountryName: canonical)?.uppercased() else {
-            return false
-        }
-        return MobileMoneyCountryProfile.bankRecipientCountries.contains {
-            CountryDirectory.regionCode(forCountryName: $0)?.uppercased() == region
-        }
+    private func isSupportedBankRecipientCountry(_ country: String, beneficiary: BeneficiaryRecord) -> Bool {
+        resolvedBankProviderChannel(for: beneficiary) == "SWIFT" ?
+            isAfriexSwiftPayoutCountry(country) : isAfriexLocalBankPayoutCountry(country)
     }
 
     private func isAfriexLiveMobileMoneyCountry(_ country: String) -> Bool {
         let canonical = remittanceCountryName(from: country) ?? country
-        if MobileMoneyCountryProfile.liveCorridorCountries.contains(canonical) {
+        if Set(MobileMoneyCountryProfile.liveCorridorCountries).contains(canonical) {
             return true
         }
         guard let region = CountryDirectory.regionCode(forCountryName: canonical)?.uppercased() else {
             return false
         }
-        return MobileMoneyCountryProfile.liveCorridorCountries.contains {
-            CountryDirectory.regionCode(forCountryName: $0)?.uppercased() == region
-        }
+        return MobileMoneyCountryProfile.liveCorridorRegionCodeSet.contains(region)
     }
 
     private func mobileMoneyFundingCountry(for method: PaymentMethodRecord) -> String? {
@@ -4475,15 +4744,49 @@ final class WalletTransactViewModel: ObservableObject {
     /// Verified funding methods for the sender, filtered like Android
     /// (`listEligibleFundingMethods` + locale gate + delivery compatibility).
     private func eligibleSenderFundingMethods(forDelivery: Bool) -> [PaymentMethodRecord] {
+        // Locale lock + delivery block are loop-invariant. Computing them once
+        // avoids re-entering phone/country inference on every sort comparison
+        // when SwiftUI re-renders after recipient selection.
         guard fundingLocaleLockMessage == nil else { return [] }
-        let sorted = fundingMethods.sorted(by: fundingMethodSortComparator)
-        return sorted.filter { method in
-            guard isHostedWalletExternalFundingMethod(method) else { return false }
-            guard fundingMethodMatchesSenderLocale(method) else { return false }
-            if forDelivery {
-                return isFundingCompatibleWithCurrentDelivery(method)
+        let blocksMobileMoneyFunding = deliveryBlocksMobileMoneyFunding
+        let homeCountry = remittanceCountryName(from: summary.country)
+            ?? remittanceCountryName(from: hostedWalletProvisioningReadiness?.country)
+            ?? inferredCountryFromPhone(hostedWalletProvisioningReadiness?.phoneNumber)
+        let localCurrency = localeGateLocalCurrency
+
+        let decorated: [(method: PaymentMethodRecord, priority: Int, title: String, subtitle: String)] =
+            fundingMethods.map { method in
+                (
+                    method,
+                    fundingDisplayPriority(for: method),
+                    fundingMethodTitle(method).lowercased(),
+                    fundingMethodSubtitle(method).lowercased()
+                )
             }
-            return true
+            .sorted { lhs, rhs in
+                if lhs.priority != rhs.priority { return lhs.priority < rhs.priority }
+                if lhs.title != rhs.title { return lhs.title < rhs.title }
+                return lhs.subtitle < rhs.subtitle
+            }
+
+        return decorated.compactMap { entry in
+            let method = entry.method
+            guard isHostedWalletExternalFundingMethod(method) else { return nil }
+            guard fundingMethodMatchesSenderLocale(
+                method,
+                homeCountry: homeCountry,
+                localCurrency: localCurrency,
+                localeLocked: false
+            ) else { return nil }
+            if forDelivery {
+                if fundingKind(for: method) == .mobileMoney, blocksMobileMoneyFunding {
+                    return nil
+                }
+                if ineligibleFundingReasonForHostedWallet(method) != nil {
+                    return nil
+                }
+            }
+            return method
         }
     }
 
@@ -4512,11 +4815,24 @@ final class WalletTransactViewModel: ObservableObject {
     }
 
     private func fundingMethodMatchesSenderLocale(_ method: PaymentMethodRecord) -> Bool {
-        guard fundingLocaleLockMessage == nil else { return false }
-        let homeCountry = remittanceCountryName(from: summary.country)
-            ?? remittanceCountryName(from: hostedWalletProvisioningReadiness?.country)
-            ?? inferredCountryFromPhone(hostedWalletProvisioningReadiness?.phoneNumber)
-        let local = localeGateLocalCurrency
+        fundingMethodMatchesSenderLocale(
+            method,
+            homeCountry: remittanceCountryName(from: summary.country)
+                ?? remittanceCountryName(from: hostedWalletProvisioningReadiness?.country)
+                ?? inferredCountryFromPhone(hostedWalletProvisioningReadiness?.phoneNumber),
+            localCurrency: localeGateLocalCurrency,
+            localeLocked: fundingLocaleLockMessage != nil
+        )
+    }
+
+    private func fundingMethodMatchesSenderLocale(
+        _ method: PaymentMethodRecord,
+        homeCountry: String?,
+        localCurrency: String,
+        localeLocked: Bool
+    ) -> Bool {
+        guard !localeLocked else { return false }
+        let local = localCurrency
         switch fundingKind(for: method) {
         case .card:
             return true
@@ -4660,6 +4976,7 @@ final class WalletTransactViewModel: ObservableObject {
     }
 
     private func scheduleConversionQuoteRefresh() {
+        guard !isBeneficiaryPickerPresented else { return }
         conversionTask?.cancel()
         conversionError = nil
         toCurrency = resolvedTargetCurrencyCode()
@@ -4697,6 +5014,7 @@ final class WalletTransactViewModel: ObservableObject {
         expectedTransferLane: WalletTransferLane? = nil,
         forceRefresh: Bool = false
     ) async {
+        guard !isBeneficiaryPickerPresented else { return }
         let entryAmount = amountValue
         guard expectedTransferLane == nil || expectedTransferLane == currentTransferLane else {
             return
@@ -4872,7 +5190,8 @@ final class WalletTransactViewModel: ObservableObject {
         recipientSelectionKey: String,
         transferLane: WalletTransferLane
     ) -> Bool {
-        currentTransferLane == transferLane &&
+        !isBeneficiaryPickerPresented &&
+            currentTransferLane == transferLane &&
             abs(amountValue - amount) <= 0.000_001 &&
             amountEntryCurrency == entryCurrency &&
             walletLedgerCurrency == fromCurrency &&
@@ -5020,17 +5339,9 @@ final class WalletTransactViewModel: ObservableObject {
             return nil
         }
         if isProviderHostedWalletMode, destinationType != .beneficiary {
-            // Delivery is priced from the verified receive route. When the public
-            // payload omits country, fall back to the recipient locale hint so
-            // UK → USD → UG quotes are not blocked client-side.
+            // The selected verified receive route determines the corridor.
             let method = destinationType == .wallet ? selectedProviderHostedRecipientMethod : selectedRecipientMethod
-            if let method {
-                if let country = remittanceCountryName(from: method.country)
-                    ?? inferredCountryFromPhone(method.phoneNumber) {
-                    return country
-                }
-            }
-            return remittanceCountryName(from: recipientAutoCountry)
+            return remittanceCountryName(from: method?.country)
         }
         return nil
     }

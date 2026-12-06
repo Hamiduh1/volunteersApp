@@ -25,30 +25,26 @@ This folder starts iOS migration without changing your current Android structure
   Canonical backend contract to follow in iOS.
 - `ios-migration/PHASED_ROLLOUT.md`:
   Execution order, effort, and acceptance criteria.
-- `ios-migration/PHASE26_FINAL_HARDENING.md`:
-  Final build-fix, QA, and TestFlight/App Store readiness checklist.
-- `ios-migration/SCREENSHOT_PIXEL_PARITY_CHECKLIST.md`:
-  Final screenshot-by-screenshot UI parity checklist (Android vs iOS).
-- `ios-migration/ANDROID_UI_UX_HANDOFF.md`:
-  Recent iOS UI/UX behavior that Android should mirror, including social inbox media, calls, payment methods, deposits, and send-money conversion rules.
-- `ios-migration/ANDROID_SOCIAL_INBOX_PARITY.md`:
-  End-to-end Android parity spec for chats, invitations, call history, media upload, and incoming call handling.
-- `ios-migration/ANDROID_LIVE_STREAM_PARITY.md`:
-  End-to-end Android parity spec for Live Studio, Agora roles, share links, archive/replay, and live push routing.
-- `ios-migration/ANDROID_MINDLOOM_PARITY.md`:
-  End-to-end Android parity spec for MindLoom feed, creator profiles, comments, likes, follows, live/replay promo posts, and media playback.
-- `ios-migration/afriex/`:
-  Afriex UAT workbook reference (env/prerequisites, setup, payouts/withdraw, webhooks, sign-off), sandbox implementation recommendation, and Phase 0–5 live-mode notes.
+- `ios-migration/ANDROID_SOCIAL_INBOX_PARITY.md` / `ANDROID_LIVE_STREAM_PARITY.md`:
+  Feature parity notes for Android ↔ iOS.
 - `ios-migration/ANDROID_AFRIEX_LIVE_MODE_PARITY.md`:
-  Android parity summary for Afriex transaction-only live mode (same Cloud Functions as iOS).
+  Afriex live/sandbox parity rules (callable-only apps).
+- `ios-migration/AFRIEX_TEMPORARY_TRANSACTION_ONLY_ROLLOUT.md`:
+  Transaction-only Transfers hub rollout while Afriex UAT completes.
+- `ios-migration/afriex/`:
+  Afriex Business API Partner Integration **UAT workbook** (prerequisites, SET/PAY/WH cases, sign-off) + Android wallet workflow map + **supported currencies / deposit & payout rails** ([`05_SUPPORTED_CURRENCIES_AND_RAILS.md`](./afriex/05_SUPPORTED_CURRENCIES_AND_RAILS.md) — local bank + SWIFT 100 countries per [Afriex docs](https://docs.afriex.com/guides/supported-currencies)).
+  The shared [runtime configuration and key-hygiene reference](./afriex/10_RUNTIME_CONFIGURATION_AND_KEY_HYGIENE.md) keeps all provider credentials in Cloud Functions, never in Android or iOS source.
+- `ios-migration/cloud-functions-parity/`:
+  Extracted Cloud Functions helper modules present on Android but missing from
+  the iOS functions `src/` tree (`afriexBankQuoteFee`, `afriexUserCustomer`,
+  `afriexMobileMoneyPhone`, `afriexRequestId`, `transferQuoteSafety`,
+  `transferReceiptSafety`, `stripeRemittanceScope`, `stripeConnectReadiness`).
+  Copy into iOS `my-firebase-project/my-firebase-functions/` for source parity;
+  see that folder's README and [`ANDROID_UPDATES_FOR_IOS_2026-12-02.md`](./ANDROID_UPDATES_FOR_IOS_2026-12-02.md) §8.
 - `ios-migration/starter/FirebaseContract.swift`:
   Compile-ready enums/path helpers for collections/functions.
 - `ios-migration/starter/CoreModels.swift`:
   Starter Firestore models with status normalization for iOS.
-- `ios-migration/scripts/check_target_coverage.ps1`:
-  Verifies that all files listed in `starter/README.md` are present in your iOS source tree.
-- `ios-migration/scripts/android_ios_contract_diff.ps1`:
-  Diffs Android collection/function/storage references against iOS `FirebaseContract.swift`.
 
 ## Immediate Next Steps
 1. Create iOS project target in Xcode (SwiftUI, iOS 16+ recommended).

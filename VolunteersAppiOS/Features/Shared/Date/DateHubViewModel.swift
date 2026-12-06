@@ -208,7 +208,9 @@ final class DateHubViewModel {
         case .notJoined, .matched, .expired:
             return .needsMyPass
         }
-        if receivedInvitations.contains(where: { $0.senderId == uid }) {
+        if receivedInvitations.contains(where: {
+            $0.senderId == uid && $0.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "pending"
+        }) {
             return .partnerInvitedYou
         }
         if blindInviteState(for: uid) == .pending {
@@ -1276,7 +1278,7 @@ final class DateHubViewModel {
     private func handleBlindCheckoutResult(_ result: BlindDateCheckoutResult) {
         if let url = result.checkoutUrl {
             blindCheckoutURL = url
-        } else if result.mobileMoneyOrderId != nil {
+        } else if result.mobileMoneyOrderId != nil && result.awaitingPayment {
             showDatingLoopToast("Approve the payment prompt on your phone to unlock Blind Date.")
         } else if !result.awaitingPayment {
             showDatingLoopToast("Your Blind Date pass is active.")

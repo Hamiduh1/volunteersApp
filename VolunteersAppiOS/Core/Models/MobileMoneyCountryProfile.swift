@@ -474,6 +474,9 @@ struct MobileMoneyCountryProfile: Hashable {
     /// Live remittance corridor list shown to customers today.
     /// Keep the full map below so blocked corridors remain ready for future rollout.
     static var liveCorridorCountries: [String] {
+        guard UserDefaults.standard.object(forKey: liveCorridorCountriesDefaultsKey) != nil else {
+            return defaultLiveCorridorCountries
+        }
         let stored = UserDefaults.standard.stringArray(forKey: liveCorridorCountriesDefaultsKey) ?? []
         return normalizedLiveCorridorCountries(from: stored)
     }
@@ -483,19 +486,46 @@ struct MobileMoneyCountryProfile: Hashable {
     }
 
     static var mobileMoneyDepositCountries: [String] {
+        guard UserDefaults.standard.object(forKey: mobileMoneyDepositCountriesDefaultsKey) != nil else {
+            return defaultMobileMoneyDepositCountries
+        }
         let stored = UserDefaults.standard.stringArray(forKey: mobileMoneyDepositCountriesDefaultsKey) ?? []
-        let normalized = normalizedKnownCountries(from: stored)
-        return normalized.isEmpty ? defaultMobileMoneyDepositCountries : normalized
+        return normalizedKnownCountries(from: stored)
     }
 
     static var mobileMoneyDepositComingSoonCountries: [String] {
+        guard UserDefaults.standard.object(forKey: mobileMoneyDepositComingSoonCountriesDefaultsKey) != nil else {
+            return defaultMobileMoneyDepositComingSoonCountries
+        }
         let stored = UserDefaults.standard.stringArray(forKey: mobileMoneyDepositComingSoonCountriesDefaultsKey) ?? []
-        let normalized = normalizedKnownCountries(from: stored)
-        return normalized.isEmpty ? defaultMobileMoneyDepositComingSoonCountries : normalized
+        return normalizedKnownCountries(from: stored)
     }
 
     static func supportsMobileMoneyDeposit(in country: String) -> Bool {
-        countries(mobileMoneyDepositCountries, match: country)
+        let depositCountries = mobileMoneyDepositCountries
+        let fingerprint = depositCountries.joined(separator: "|")
+        if cachedDepositFingerprint != fingerprint {
+            cachedDepositCountryNames = Set(depositCountries)
+            cachedDepositCountryRegions = Set(
+                depositCountries.compactMap { CountryDirectory.regionCode(forCountryName: $0)?.uppercased() }
+            )
+            cachedDepositFingerprint = fingerprint
+        }
+        let canonical = normalizedKnownCountries(from: [country]).first
+            ?? CountryDirectory.canonicalGlobalCountry(from: country)
+            ?? country
+        if cachedDepositCountryNames?.contains(canonical) == true {
+            return true
+        }
+        if cachedDepositCountryNames?.contains(where: {
+            $0.caseInsensitiveCompare(canonical) == .orderedSame
+        }) == true {
+            return true
+        }
+        guard let region = CountryDirectory.regionCode(forCountryName: canonical)?.uppercased() else {
+            return false
+        }
+        return cachedDepositCountryRegions?.contains(region) == true
     }
 
     static func mobileMoneyDepositUnavailableMessage(for country: String) -> String {
@@ -506,36 +536,117 @@ struct MobileMoneyCountryProfile: Hashable {
     }
 
     static var bankPayoutCountries: [String] {
+        guard UserDefaults.standard.object(forKey: bankPayoutCountriesDefaultsKey) != nil else {
+            return defaultBankPayoutCountries
+        }
         let stored = UserDefaults.standard.stringArray(forKey: bankPayoutCountriesDefaultsKey) ?? []
-        let normalized = normalizedBankPayoutCountries(from: stored)
-        return normalized.isEmpty ? defaultBankPayoutCountries : normalized
+        return normalizedBankPayoutCountries(from: stored)
     }
 
     static var swiftPayoutCountries: [String] {
+        guard UserDefaults.standard.object(forKey: swiftPayoutCountriesDefaultsKey) != nil else {
+            return defaultSwiftPayoutCountries
+        }
         let stored = UserDefaults.standard.stringArray(forKey: swiftPayoutCountriesDefaultsKey) ?? []
-        let normalized = normalizedBankPayoutCountries(from: stored)
-        return normalized.isEmpty ? defaultSwiftPayoutCountries : normalized
+        return normalizedBankPayoutCountries(from: stored)
     }
 
     static var swiftOnlyPayoutCountries: [String] {
+        let fingerprint = "\(bankPayoutCountries.joined(separator: "|"))||\(swiftPayoutCountries.joined(separator: "|"))"
+        if cachedSwiftOnlyFingerprint == fingerprint, let cached = cachedSwiftOnlyPayoutCountries {
+            return cached
+        }
         let bankCountries = Set(bankPayoutCountries)
-        return swiftPayoutCountries
+        let value = swiftPayoutCountries
             .filter { !bankCountries.contains($0) }
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        cachedSwiftOnlyPayoutCountries = value
+        cachedSwiftOnlyFingerprint = fingerprint
+        return value
     }
 
     /// The complete bank-recipient country set. This intentionally combines the
     /// local-bank and SWIFT lists, but must never be used by the mobile-money flow.
     static var bankRecipientCountries: [String] {
-        Array(Set(bankPayoutCountries).union(swiftPayoutCountries))
+        let fingerprint = "\(bankPayoutCountries.joined(separator: "|"))||\(swiftPayoutCountries.joined(separator: "|"))"
+        if cachedBankRecipientFingerprint == fingerprint, let cached = cachedBankRecipientCountries {
+            return cached
+        }
+        let value = Array(Set(bankPayoutCountries).union(swiftPayoutCountries))
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        cachedBankRecipientCountries = value
+        cachedBankRecipientFingerprint = fingerprint
+        return value
+    }
+
+    /// O(1) membership for bank/SWIFT recipient country checks during Send Money renders.
+    static var bankRecipientCountrySet: Set<String> {
+        Set(bankRecipientCountries)
+    }
+
+    static var swiftOnlyPayoutCountrySet: Set<String> {
+        Set(swiftOnlyPayoutCountries)
+    }
+
+    static var bankPayoutRegionCodeSet: Set<String> {
+        let countries = bankPayoutCountries
+        let fingerprint = countries.joined(separator: "|")
+        if cachedBankPayoutRegionFingerprint == fingerprint,
+           let cached = cachedBankPayoutRegionCodes {
+            return cached
+        }
+        let value = Set(countries.compactMap { CountryDirectory.regionCode(forCountryName: $0)?.uppercased() })
+        cachedBankPayoutRegionCodes = value
+        cachedBankPayoutRegionFingerprint = fingerprint
+        return value
+    }
+
+    static var bankRecipientRegionCodeSet: Set<String> {
+        let countries = bankRecipientCountries
+        let fingerprint = countries.joined(separator: "|")
+        if cachedBankRecipientRegionFingerprint == fingerprint,
+           let cached = cachedBankRecipientRegionCodes {
+            return cached
+        }
+        let value = Set(countries.compactMap { CountryDirectory.regionCode(forCountryName: $0)?.uppercased() })
+        cachedBankRecipientRegionCodes = value
+        cachedBankRecipientRegionFingerprint = fingerprint
+        return value
+    }
+
+    static var swiftOnlyPayoutRegionCodeSet: Set<String> {
+        let countries = swiftOnlyPayoutCountries
+        let fingerprint = countries.joined(separator: "|")
+        if cachedSwiftOnlyRegionFingerprint == fingerprint,
+           let cached = cachedSwiftOnlyRegionCodes {
+            return cached
+        }
+        let value = Set(countries.compactMap { CountryDirectory.regionCode(forCountryName: $0)?.uppercased() })
+        cachedSwiftOnlyRegionCodes = value
+        cachedSwiftOnlyRegionFingerprint = fingerprint
+        return value
+    }
+
+    static var liveCorridorRegionCodeSet: Set<String> {
+        let countries = liveCorridorCountries
+        let fingerprint = countries.joined(separator: "|")
+        if cachedLiveCorridorRegionFingerprint == fingerprint,
+           let cached = cachedLiveCorridorRegionCodes {
+            return cached
+        }
+        let value = Set(countries.compactMap { CountryDirectory.regionCode(forCountryName: $0)?.uppercased() })
+        cachedLiveCorridorRegionCodes = value
+        cachedLiveCorridorRegionFingerprint = fingerprint
+        return value
     }
 
     /// Countries that can load optional provider bank institution lists.
     static var bankInstitutionListCountries: [String] {
+        guard UserDefaults.standard.object(forKey: bankInstitutionListCountriesDefaultsKey) != nil else {
+            return defaultBankInstitutionListCountries
+        }
         let stored = UserDefaults.standard.stringArray(forKey: bankInstitutionListCountriesDefaultsKey) ?? []
-        let normalized = normalizedKnownCountries(from: stored)
-        return normalized.isEmpty ? defaultBankInstitutionListCountries : normalized
+        return normalizedKnownCountries(from: stored)
     }
 
     static var preferredBankInstitutionCountry: String {
@@ -641,6 +752,8 @@ struct MobileMoneyCountryProfile: Hashable {
 
     @discardableResult
     static func updateLiveCorridorCountries(_ countries: [String]) -> [String] {
+        // Persist the server list as-is (including empty) so a disabled rail
+        // cannot reopen the full static catalog in the recipient country picker.
         let normalized = normalizedLiveCorridorCountries(from: countries)
         UserDefaults.standard.set(normalized, forKey: liveCorridorCountriesDefaultsKey)
         return normalized
@@ -649,41 +762,36 @@ struct MobileMoneyCountryProfile: Hashable {
     @discardableResult
     static func updateMobileMoneyDepositCountries(_ countries: [String]) -> [String] {
         let normalized = normalizedKnownCountries(from: countries)
-        let resolved = normalized.isEmpty ? defaultMobileMoneyDepositCountries : normalized
-        UserDefaults.standard.set(resolved, forKey: mobileMoneyDepositCountriesDefaultsKey)
-        return resolved
+        UserDefaults.standard.set(normalized, forKey: mobileMoneyDepositCountriesDefaultsKey)
+        return normalized
     }
 
     @discardableResult
     static func updateMobileMoneyDepositComingSoonCountries(_ countries: [String]) -> [String] {
         let normalized = normalizedKnownCountries(from: countries)
-        let resolved = normalized.isEmpty ? defaultMobileMoneyDepositComingSoonCountries : normalized
-        UserDefaults.standard.set(resolved, forKey: mobileMoneyDepositComingSoonCountriesDefaultsKey)
-        return resolved
+        UserDefaults.standard.set(normalized, forKey: mobileMoneyDepositComingSoonCountriesDefaultsKey)
+        return normalized
     }
 
     @discardableResult
     static func updateBankPayoutCountries(_ countries: [String]) -> [String] {
         let normalized = normalizedBankPayoutCountries(from: countries)
-        let resolved = normalized.isEmpty ? defaultBankPayoutCountries : normalized
-        UserDefaults.standard.set(resolved, forKey: bankPayoutCountriesDefaultsKey)
-        return resolved
+        UserDefaults.standard.set(normalized, forKey: bankPayoutCountriesDefaultsKey)
+        return normalized
     }
 
     @discardableResult
     static func updateSwiftPayoutCountries(_ countries: [String]) -> [String] {
         let normalized = normalizedBankPayoutCountries(from: countries)
-        let resolved = normalized.isEmpty ? defaultSwiftPayoutCountries : normalized
-        UserDefaults.standard.set(resolved, forKey: swiftPayoutCountriesDefaultsKey)
-        return resolved
+        UserDefaults.standard.set(normalized, forKey: swiftPayoutCountriesDefaultsKey)
+        return normalized
     }
 
     @discardableResult
     static func updateBankInstitutionListCountries(_ countries: [String]) -> [String] {
         let normalized = normalizedKnownCountries(from: countries)
-        let resolved = normalized.isEmpty ? defaultBankInstitutionListCountries : normalized
-        UserDefaults.standard.set(resolved, forKey: bankInstitutionListCountriesDefaultsKey)
-        return resolved
+        UserDefaults.standard.set(normalized, forKey: bankInstitutionListCountriesDefaultsKey)
+        return normalized
     }
 
     static func profile(for country: String) -> MobileMoneyCountryProfile? {
@@ -753,12 +861,11 @@ struct MobileMoneyCountryProfile: Hashable {
         return supported.contains { normalizedNetworkKey($0) == normalizedNetworkKey(canonical) }
     }
 
-    /// Infer canonical country name from digits (E.164 or national number with country code prefix).
-    static func inferCountry(fromPhoneDigits raw: String) -> String? {
-        let digits = raw.filter(\.isNumber)
-        guard !digits.isEmpty else { return nil }
-
-        let ranked = dialDigitsByCountry.map { (country: $0.key, code: $0.value) }
+    /// Longest-prefix dial ranking. Built once — sorting this on every phone
+    /// inference was freezing Send Money when recipient selection re-rendered
+    /// funding pickers and the corridor summary on the main thread.
+    private static let rankedDialEntries: [(country: String, code: String)] = {
+        dialDigitsByCountry.map { (country: $0.key, code: $0.value) }
             .sorted { lhs, rhs in
                 if lhs.code.count != rhs.code.count {
                     return lhs.code.count > rhs.code.count
@@ -768,8 +875,30 @@ struct MobileMoneyCountryProfile: Hashable {
                 }
                 return lhs.country.localizedStandardCompare(rhs.country) == .orderedAscending
             }
+    }()
 
-        for entry in ranked where digits.hasPrefix(entry.code) {
+    private static var cachedSwiftOnlyPayoutCountries: [String]?
+    private static var cachedSwiftOnlyFingerprint: String?
+    private static var cachedBankRecipientCountries: [String]?
+    private static var cachedBankRecipientFingerprint: String?
+    private static var cachedDepositCountryNames: Set<String>?
+    private static var cachedDepositCountryRegions: Set<String>?
+    private static var cachedDepositFingerprint: String?
+    private static var cachedBankPayoutRegionCodes: Set<String>?
+    private static var cachedBankPayoutRegionFingerprint: String?
+    private static var cachedBankRecipientRegionCodes: Set<String>?
+    private static var cachedBankRecipientRegionFingerprint: String?
+    private static var cachedSwiftOnlyRegionCodes: Set<String>?
+    private static var cachedSwiftOnlyRegionFingerprint: String?
+    private static var cachedLiveCorridorRegionCodes: Set<String>?
+    private static var cachedLiveCorridorRegionFingerprint: String?
+
+    /// Infer canonical country name from digits (E.164 or national number with country code prefix).
+    static func inferCountry(fromPhoneDigits raw: String) -> String? {
+        let digits = raw.filter(\.isNumber)
+        guard !digits.isEmpty else { return nil }
+
+        for entry in rankedDialEntries where digits.hasPrefix(entry.code) {
             return entry.country
         }
         return nil
@@ -817,7 +946,7 @@ struct MobileMoneyCountryProfile: Hashable {
         let approvedCountries = Set(defaultLiveCorridorCountries)
         let approved = normalizedKnownCountries(from: candidates)
             .filter { approvedCountries.contains($0) }
-        return approved.isEmpty ? defaultLiveCorridorCountries : approved
+        return approved
     }
 
     private static func countries(_ countries: [String], match country: String) -> Bool {
