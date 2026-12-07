@@ -39,19 +39,32 @@ struct MobileMoneyRecipientVerification {
     }
 
     /// Registration approved as a pending draft while Afriex resolve was down.
+    /// Requires canProceed — a rejected resolve outage is a hard fail, not a saveable draft.
     var isPendingProviderRoute: Bool {
+        guard canProceed else { return false }
         if accountRouteVerified == false { return true }
         let code = (reasonCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        return code.contains("PENDING") || code.contains("RESOLVE_UNAVAILABLE") || code.contains("TEMPORARILY")
+        return code.contains("PENDING")
+            || code.contains("RESOLVE_UNAVAILABLE")
+            || code == "PENDING_CATALOG_ROUTE_PROVIDER_RESOLVE_UNAVAILABLE"
     }
 
+    /// Hard outage / reject only. Never treat a saveable pending registration
+    /// (`canProceed == true`) as "verification unavailable".
     var isTemporaryRouteCheckUnavailable: Bool {
-        if isPendingProviderRoute { return true }
+        if canProceed { return false }
+        let code = (reasonCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if code.contains("UNAVAILABLE")
+            || code.contains("TEMPORARILY")
+            || code.contains("PERMISSION")
+            || code.contains("API_KEY")
+            || code.contains("ACCESS") {
+            return true
+        }
         let message = (reasonMessage ?? "").lowercased()
         return message.contains("temporarily unavailable")
             || message.contains("try again shortly")
-            || message.contains("could not confirm")
-            || message.contains("pending")
+            || message.contains("not available")
     }
 }
 
@@ -444,15 +457,38 @@ final class GlobalWalletRepository {
             collection.limit(to: limit)
         ]
 
+        // Run history lookups concurrently so a slow secondary order field cannot
+        // serialize Send Money refresh behind four round-trips.
+        let queryResults = await withTaskGroup(
+            of: (Result<[QueryDocumentSnapshot], Error>).self,
+            returning: [(Result<[QueryDocumentSnapshot], Error>)].self
+        ) { group in
+            for query in queries {
+                group.addTask {
+                    do {
+                        let snapshot = try await query.getDocuments()
+                        return .success(snapshot.documents)
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+            }
+            var collected: [(Result<[QueryDocumentSnapshot], Error>)] = []
+            for await result in group {
+                collected.append(result)
+            }
+            return collected
+        }
+
         var docsByPath: [String: QueryDocumentSnapshot] = [:]
         var lastError: Error?
-        for query in queries {
-            do {
-                let snapshot = try await query.getDocuments()
-                for doc in snapshot.documents {
+        for result in queryResults {
+            switch result {
+            case .success(let docs):
+                for doc in docs {
                     docsByPath[doc.reference.path] = doc
                 }
-            } catch {
+            case .failure(let error):
                 lastError = error
             }
         }
@@ -463,9 +499,9 @@ final class GlobalWalletRepository {
 
         let storedTransactions = docsByPath.values.map(parseTransaction)
         // Android PendingTransferCollectionsListener: recover MM collections that
-        // exist on payout_requests before (or without) a users/.../transactions row,
-        // so iOS and Android recent activity stay shared for the same send.
-        let pendingCollections = (try? await fetchPendingTransferCollections(uid: uid, limit: 100)) ?? []
+        // exist on payout_requests before (or without) a users/.../transactions row.
+        // Bound the wait so a missing index / slow rules path cannot stall Send Money.
+        let pendingCollections = await fetchPendingTransferCollectionsWithTimeout(uid: uid, limit: 100)
         let ordered = (storedTransactions + pendingCollections).sorted {
             let l = $0.createdAt ?? .distantPast
             let r = $1.createdAt ?? .distantPast
@@ -474,6 +510,25 @@ final class GlobalWalletRepository {
 
         let coalesced = consolidateTransferActivity(ordered)
         return Array(coalesced.prefix(limit))
+    }
+
+    private func fetchPendingTransferCollectionsWithTimeout(
+        uid: String,
+        limit: Int,
+        timeoutSeconds: TimeInterval = 4
+    ) async -> [WalletTransactionRecord] {
+        await withTaskGroup(of: [WalletTransactionRecord].self) { group in
+            group.addTask { [self] in
+                (try? await self.fetchPendingTransferCollections(uid: uid, limit: limit)) ?? []
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                return []
+            }
+            let first = await group.next() ?? []
+            group.cancelAll()
+            return first
+        }
     }
 
     /// Matches Android `PendingTransferCollectionsListener`: read-only recovery for
@@ -988,10 +1043,11 @@ final class GlobalWalletRepository {
         let routeValidation = (data["providerRouteValidation"] as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .uppercased()
-        let isPendingDraft = status == "PENDING_AFRIEX_ROUTE_RESOLUTION"
-            || status == "PENDING_PROVIDER_VERIFICATION"
-            || routeValidation == "PENDING_AFRIEX_PAYOUT_VALIDATION"
-            || routeVerified == false
+        let isPendingDraft = routeVerified == false
+            || status.hasPrefix("PENDING")
+            || status.contains("PENDING_")
+            || routeValidation.hasPrefix("PENDING")
+            || routeValidation.contains("PENDING_")
         // Android parity: registration may persist a pending draft when Afriex
         // resolve is down. Do not invent VERIFIED; Quote/Send stay gated.
         guard BeneficiaryRecord.isServerVerifiedStatus(status) || isPendingDraft else {
@@ -1046,14 +1102,20 @@ final class GlobalWalletRepository {
                 reason: "The bank account could not be verified. Check the account details and try again."
             )
         }
+        let routeVerified = data["accountRouteVerified"] as? Bool
+        guard routeVerified == true else {
+            throw WalletTransferError.invalidBeneficiary(
+                reason: "The bank account could not be verified. Check the account details and try again."
+            )
+        }
         let routeValidation = (data["providerRouteValidation"] as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return AppliedRecipientVerification(
             status: status,
             beneficiaryId: (data["beneficiaryId"] as? String)?.trimmedNonEmpty ?? beneficiaryId,
-            accountRouteVerified: data["accountRouteVerified"] as? Bool,
+            accountRouteVerified: true,
             providerRouteValidation: routeValidation.isEmpty ? nil : routeValidation,
-            isVerified: data["isVerified"] as? Bool
+            isVerified: data["isVerified"] as? Bool ?? true // status + route already proven above
         )
     }
 
@@ -1133,10 +1195,21 @@ final class GlobalWalletRepository {
         refreshed.id = (data["beneficiaryId"] as? String)?.trimmedNonEmpty ?? beneficiaryId
 
         let kind = (refreshed.type ?? "").uppercased()
-        if !kind.contains("BANK"), !kind.contains("SWIFT"), !refreshed.isMobileMoneyRecipientReadyToSend {
-            throw WalletTransferError.invalidBeneficiary(
-                reason: "The payment partner could not check this mobile money number right now. The recipient stays saved as pending and was not changed. Try Confirm again later."
-            )
+        // Outside NG/GH, outage customer confirmation is sendable only when the
+        // server also set accountRouteVerified. NG/GH (and any remaining pending
+        // draft) stay saved but not send-ready — surface that without treating
+        // it like a hard Add-Recipient outage.
+        if !kind.contains("BANK"), !kind.contains("SWIFT") {
+            if refreshed.isResolveOutageCustomerConfirmed,
+               refreshed.accountRouteVerified == true,
+               refreshed.isMobileMoneyRecipientReadyToSend {
+                return refreshed
+            }
+            if refreshed.isProviderRouteVerificationPending || !refreshed.isMobileMoneyRecipientReadyToSend {
+                throw WalletTransferError.invalidBeneficiary(
+                    reason: "The provider could not check this mobile money number right now. The recipient stays saved as pending and was not changed. Try Confirm again later."
+                )
+            }
         }
         if !refreshed.hasServerVerifiedStatus {
             throw WalletTransferError.invalidBeneficiary(
@@ -1250,9 +1323,9 @@ final class GlobalWalletRepository {
             recipientAddress: (isSwift || storesOptionalUSRecipientAddress) ? cleanRecipientAddress : nil,
             institutionAddress: isSwift ? cleanInstitutionAddress : nil,
             swiftBic: isSwift ? cleanInstitutionCode : nil,
-            accountRouteVerified: applied.accountRouteVerified ?? true,
+            accountRouteVerified: applied.accountRouteVerified,
             providerRouteValidation: applied.providerRouteValidation,
-            isVerified: applied.isVerified ?? true
+            isVerified: applied.isVerified
         )
     }
 
@@ -1368,9 +1441,9 @@ final class GlobalWalletRepository {
             recipientAddress: (isSwift || storesOptionalUSRecipientAddress) ? cleanRecipientAddress : nil,
             institutionAddress: isSwift ? cleanInstitutionAddress : nil,
             swiftBic: isSwift ? cleanInstitutionCode : nil,
-            accountRouteVerified: applied.accountRouteVerified ?? true,
+            accountRouteVerified: applied.accountRouteVerified,
             providerRouteValidation: applied.providerRouteValidation,
-            isVerified: applied.isVerified ?? true
+            isVerified: applied.isVerified
         )
     }
 
@@ -1452,6 +1525,20 @@ final class GlobalWalletRepository {
             method.providerChannel = deliveryRoute == "SWIFT" ? "SWIFT" :
                 (deliveryRoute == "BANK" ? "BANK_ACCOUNT" : deliveryRoute)
             method.appUserReceiveRouteVerified = item.optionalBool(keys: ["appUserReceiveRouteVerified"])
+            method.accountRouteVerified = item.optionalBool(keys: ["accountRouteVerified", "routeVerified"])
+            method.payoutReady = item.optionalBool(keys: ["payoutReady"])
+            method.providerRouteValidation = item.string(keys: ["providerRouteValidation"])
+            // getRecipientPayoutMethods already filters to both-true routes. Older
+            // deployments echo only appUserReceiveRouteVerified; do not invent
+            // readiness when either flag is explicitly false.
+            if method.appUserReceiveRouteVerified == true, method.accountRouteVerified == nil {
+                method.accountRouteVerified = true
+            }
+            guard method.appUserReceiveRouteVerified == true,
+                  method.accountRouteVerified == true,
+                  method.payoutReady != false else {
+                return nil
+            }
             return method
         }
     }
@@ -2497,6 +2584,13 @@ final class GlobalWalletRepository {
             )
         }
 
+        guard method.appUserReceiveRouteVerified == true,
+              method.accountRouteVerified == true else {
+            throw WalletTransferError.transferFailed(
+                reason: "The selected receive route is not provider-verified. Ask the member to update their receive routes."
+            )
+        }
+
         if type.contains("MOBILE") {
             return AppUserReceiveRoute(destinationType: "MOBILE_MONEY", providerChannel: "MOBILE_MONEY")
         }
@@ -2524,6 +2618,24 @@ final class GlobalWalletRepository {
         localQuote: WalletQuoteRecord? = nil,
         clientRequestId: String? = nil
     ) async throws -> WalletTransferSubmissionResult {
+        // Fail closed at the repository boundary — never rely only on UI gates.
+        if isBankBeneficiary(beneficiary) {
+            guard beneficiary.hasServerVerifiedStatus,
+                  beneficiary.accountRouteVerified == true else {
+                throw WalletTransferError.invalidBeneficiary(
+                    reason: "This bank recipient needs verification before sending money."
+                )
+            }
+        } else {
+            guard beneficiary.isMobileMoneyRecipientReadyToSend else {
+                throw WalletTransferError.invalidBeneficiary(
+                    reason: beneficiary.isProviderRouteVerificationPending
+                        ? "This mobile money recipient is still pending provider confirmation. Check again before sending."
+                        : "This mobile money recipient needs verification before sending money."
+                )
+            }
+        }
+
         let beneficiaryPayload = try buildBeneficiaryPayload(from: beneficiary)
         let deliveryRoute: String
         if isBankBeneficiary(beneficiary) {
@@ -3926,6 +4038,9 @@ final class GlobalWalletRepository {
             verificationStatus: data.string(keys: ["verificationStatus"]),
             verificationMethod: data.string(keys: ["verificationMethod"]),
             lastVerificationError: data.string(keys: ["lastVerificationError"]),
+            accountRouteVerified: data.optionalBool(keys: ["accountRouteVerified", "routeVerified"]),
+            appUserReceiveRouteVerified: data.optionalBool(keys: ["appUserReceiveRouteVerified"]),
+            providerRouteValidation: data.string(keys: ["providerRouteValidation"]),
             providerDestinationVerified: data.optionalBool(keys: ["providerDestinationVerified"]),
             providerDestinationSyncStatus: data.string(keys: ["providerDestinationSyncStatus"]),
             lastProviderDestinationSyncError: data.string(keys: ["lastProviderDestinationSyncError"]),

@@ -121,9 +121,19 @@ enum AppErrorMapper {
             return "We could not verify this mobile money number with the payment partner. Confirm the selected country, network, and number. If they are correct, this route is not enabled for this account yet."
         }
 
-        // Afriex GET /payment-method/resolve outages: "It's not you… reach out to
-        // support" + INTERNAL_SERVER_ERROR / HTTP 500. Match even when the URL
-        // fragment is missing from the callable message.
+        // Pending registration / confirm copy must stay intact. A successful
+        // canProceed pending draft is not a hard Add-Recipient failure.
+        if lower.contains("saved as pending")
+            || lower.contains("stays saved as pending")
+            || lower.contains("pending until the provider")
+            || lower.contains("pending provider confirmation")
+            || (lower.contains("try confirm again") && lower.contains("pending")) {
+            return neutralizingPartnerNames(trimmed)
+        }
+
+        // Afriex GET /payment-method/resolve hard rejects: thrown 401/403 / API-key
+        // / access-pending, or INTERNAL_SERVER_ERROR when the callable fails closed.
+        // Do not use this for successful pending registration (canProceed: true).
         if lower.contains("internal_server_error")
             || lower.contains("internal server error")
             || (lower.contains("it's not you") && lower.contains("reach out to support"))

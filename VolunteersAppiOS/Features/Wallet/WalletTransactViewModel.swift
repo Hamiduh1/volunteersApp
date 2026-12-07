@@ -366,24 +366,25 @@ final class WalletTransactViewModel: ObservableObject {
         isDirectTransferReady
     }
 
-    /// Recipients, funding methods, and recent activity finished loading.
-    /// Used before mounting a lane form so pickers are not empty mid-refresh.
+    /// Core recipients + funding methods finished loading.
+    /// Recent activity / directory / receipts load in the background and must not
+    /// gate route entry (that made Send Money look frozen on "Preparing transfer").
     var hasTransferSnapshotReady: Bool {
-        hasLoadedTransferData && !isLoading
+        hasLoadedTransferData
     }
 
     /// Waits for the first Send Money snapshot when a route was tapped early.
     /// Returns false if the load failed or the wait was cancelled/timed out.
     @MainActor
-    func waitForTransferSnapshotIfNeeded(timeoutSeconds: TimeInterval = 20) async -> Bool {
+    func waitForTransferSnapshotIfNeeded(timeoutSeconds: TimeInterval = 12) async -> Bool {
         if hasTransferSnapshotReady { return true }
         let deadline = Date().addingTimeInterval(timeoutSeconds)
         while !hasTransferSnapshotReady {
             if Task.isCancelled { return false }
             if Date() >= deadline { return hasTransferSnapshotReady }
-            // A finished refresh that never marked the snapshot ready is a
+            // A finished core refresh that never marked the snapshot ready is a
             // failed/empty load — stop waiting so the customer can retry.
-            if !isLoading && !hasLoadedTransferData { return false }
+            if !isRefreshing && !hasLoadedTransferData { return false }
             try? await Task.sleep(nanoseconds: 40_000_000)
         }
         return true
@@ -522,7 +523,7 @@ final class WalletTransactViewModel: ObservableObject {
                 return "This bank recipient needs verification. Review and verify the account before requesting a quote or sending money."
             }
             if beneficiary.isProviderRouteVerificationPending {
-                return "This mobile money recipient is pending provider confirmation. Try again when verification is available."
+                return "This mobile money recipient is saved as pending until the provider can confirm the number. Quote and Send stay locked — tap Check again to re-check."
             }
             return "This mobile money recipient needs verification. Review and verify the number and network before requesting a quote or sending money."
         }
@@ -1819,7 +1820,12 @@ final class WalletTransactViewModel: ObservableObject {
             if let updatedId = updated.id, !updatedId.isEmpty {
                 selectedBeneficiaryId = updatedId
             }
-            statusMessage = "\(updated.name ?? "Recipient") updated."
+            let saved = beneficiaries.first(where: { $0.id == selectedBeneficiaryId }) ?? updated
+            if saved.isProviderRouteVerificationPending || saved.accountRouteVerified == false {
+                statusMessage = "\(saved.name ?? "Recipient") saved as pending until the provider can confirm the number. Quote and Send stay locked."
+            } else {
+                statusMessage = "\(saved.name ?? "Recipient") updated."
+            }
             scheduleConversionQuoteRefresh()
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
@@ -1846,14 +1852,25 @@ final class WalletTransactViewModel: ObservableObject {
             if let refreshedId = refreshed.id, !refreshedId.isEmpty {
                 selectedBeneficiaryId = refreshedId
             }
-            if refreshed.isResolveOutageCustomerConfirmed {
+            let latest = beneficiaries.first(where: { $0.id == refreshed.id }) ?? refreshed
+            if latest.isResolveOutageCustomerConfirmed {
                 statusMessage = "Recipient details confirmed. The number will be checked when you send."
+            } else if latest.isProviderRouteVerificationPending {
+                // Outside NG/GH the server may still leave a pending draft; keep Send locked.
+                statusMessage = "The provider could not check this number right now. The recipient stays saved as pending. Try Confirm again later."
             } else {
-                statusMessage = "\(refreshed.name ?? "Recipient") verified."
+                statusMessage = "\(latest.name ?? "Recipient") verified."
             }
             scheduleConversionQuoteRefresh()
         } catch {
-            errorMessage = AppErrorMapper.message(from: error)
+            // Keep the pending-confirm wording intact — do not remap through the
+            // hard "verification temporarily unavailable" Add-Recipient path.
+            if let transferError = error as? WalletTransferError,
+               let message = transferError.errorDescription?.trimmedNonEmpty {
+                errorMessage = AppErrorMapper.neutralizingPartnerNames(message)
+            } else {
+                errorMessage = AppErrorMapper.message(from: error)
+            }
         }
     }
 
@@ -2690,17 +2707,15 @@ final class WalletTransactViewModel: ObservableObject {
             savedDirectoryUsers = []
             directoryUsers = []
             applySummary(try await ensuredProviderHostedSummary(uid: cleanUid))
+            // Core path only: recipients + funding + corridors. Activity/directory/
+            // receipt work continues after the route tiles are usable.
             async let recipientsTask = repository.fetchBeneficiaries(uid: cleanUid)
             async let methodsTask = repository.fetchPaymentMethods(uid: cleanUid, limit: 80)
-            async let transactionsTask = repository.fetchTransactions(uid: cleanUid, limit: 180)
-            async let directoryTask = chatRepository.fetchDirectoryUsers(currentUid: cleanUid, limit: 300)
             async let corridorCountriesTask = repository.fetchSupportedRemittanceCountries()
             async let depositCountriesTask = repository.fetchSupportedMobileMoneyDepositCountries()
 
             beneficiaries = try await recipientsTask
             fundingMethods = (try? await methodsTask) ?? []
-            let transactions = (try? await transactionsTask) ?? []
-            savedDirectoryUsers = (try? await directoryTask) ?? []
             let liveCorridorCountries = (try? await corridorCountriesTask) ?? MobileMoneyCountryProfile.liveCorridorCountries
             _ = try? await depositCountriesTask
 
@@ -2708,15 +2723,6 @@ final class WalletTransactViewModel: ObservableObject {
 
             isDeferringReactiveUpdates = true
             fromCurrency = Self.sendMoneyChargeCurrency
-
-            applyTransactionBuckets(transactions)
-            await refreshActiveTransferState(from: transactions)
-            selectedRecentActivityId = recentMobileMoneyActivity.first?.id ?? ""
-            selectedBankActivityId = recentBankAccountActivity.first?.id ?? ""
-            selectedAppUserActivityId = recentAppUserActivity.first?.id ?? ""
-
-            rebuildBeneficiaryRecencyMap(from: recentMobileMoneyActivity + recentBankAccountActivity)
-            rebuildAppUserRecipients(from: recentAppUserActivity, directoryUsers: savedDirectoryUsers)
 
             if currentTransferLane != .appUser {
                 let laneBeneficiaries = beneficiaries.filter {
@@ -2736,19 +2742,51 @@ final class WalletTransactViewModel: ObservableObject {
 
             rebuildAppUserFundingOptions()
             syncFundingSelection()
-            if !hasActiveTransfer {
-                statusMessage = WalletProductReleasePolicy.presentsAsPassThroughTransfers ?
-                    "Transfer routes ready. Choose a bank or mobile money funding method—this app does not hold funds." :
-                    (isProviderHostedWalletMode ?
-                        "Wallet ready. Available \(summary.currency) \(String(format: "%.2f", spendableBalance))." :
-                        "Activate your wallet from Wallet home before sending money.")
-            }
+            statusMessage = WalletProductReleasePolicy.presentsAsPassThroughTransfers ?
+                "Transfer routes ready. Choose a bank or mobile money funding method—this app does not hold funds." :
+                (isProviderHostedWalletMode ?
+                    "Wallet ready. Available \(summary.currency) \(String(format: "%.2f", spendableBalance))." :
+                    "Activate your wallet from Wallet home before sending money.")
             scheduleRecipientRoutingLookup()
             scheduleConversionQuoteRefresh()
+            // Unlock route tiles before history/receipt network work finishes.
             hasLoadedTransferData = true
+            isLoading = false
+
+            await loadTransferActivitySnapshot(uid: cleanUid)
         } catch {
             hasLoadedTransferData = false
             errorMessage = AppErrorMapper.message(from: error)
+        }
+    }
+
+    /// Recent activity, directory users, and active-transfer receipt — never gates
+    /// the first Send Money route mount.
+    private func loadTransferActivitySnapshot(uid: String) async {
+        async let transactionsTask = repository.fetchTransactions(uid: uid, limit: 180)
+        async let directoryTask = chatRepository.fetchDirectoryUsers(currentUid: uid, limit: 300)
+
+        let transactions = (try? await transactionsTask) ?? []
+        savedDirectoryUsers = (try? await directoryTask) ?? []
+        if directoryUsers.isEmpty {
+            directoryUsers = savedDirectoryUsers
+        }
+
+        applyTransactionBuckets(transactions)
+        selectedRecentActivityId = recentMobileMoneyActivity.first?.id ?? ""
+        selectedBankActivityId = recentBankAccountActivity.first?.id ?? ""
+        selectedAppUserActivityId = recentAppUserActivity.first?.id ?? ""
+        rebuildBeneficiaryRecencyMap(from: recentMobileMoneyActivity + recentBankAccountActivity)
+        rebuildAppUserRecipients(from: recentAppUserActivity, directoryUsers: savedDirectoryUsers)
+
+        // Receipt fetch is optional and must not block UI; publish payout id first.
+        let lane = currentTransferLane
+        if let payoutRequestId = activeTransferPayoutRequestId(from: transactions, for: lane) {
+            activeTransferPayoutRequestId = payoutRequestId
+        }
+        await refreshActiveTransferState(from: transactions, for: lane)
+        if hasActiveTransfer {
+            statusMessage = nil
         }
     }
 
@@ -3274,7 +3312,12 @@ final class WalletTransactViewModel: ObservableObject {
                 selectedBeneficiaryId = created.id ?? beneficiaries.first?.id ?? ""
             }
             destinationType = .beneficiary
-            statusMessage = "\(created.name ?? "Recipient") saved."
+            let saved = beneficiaries.first(where: { $0.id == selectedBeneficiaryId }) ?? created
+            if saved.isProviderRouteVerificationPending || saved.accountRouteVerified == false {
+                statusMessage = "\(saved.name ?? "Recipient") saved as pending until the provider can confirm the number. Quote and Send stay locked."
+            } else {
+                statusMessage = "\(saved.name ?? "Recipient") saved."
+            }
             scheduleConversionQuoteRefresh()
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
@@ -3298,13 +3341,21 @@ final class WalletTransactViewModel: ObservableObject {
         defer { isVerifyingMobileRecipient = false }
 
         do {
-            return try await repository.verifyMobileMoneyRecipient(
+            let verification = try await repository.verifyMobileMoneyRecipient(
                 uid: currentUserId,
                 name: name,
                 country: country,
                 network: network,
                 phone: phone
             )
+            // Successful pending registration is not an Add-Recipient failure.
+            if verification.canProceed {
+                errorMessage = nil
+                if verification.isPendingProviderRoute {
+                    statusMessage = "Number saved as pending until the provider can confirm it. You can save this recipient now; Quote and Send stay locked."
+                }
+            }
+            return verification
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
             return nil
@@ -4476,7 +4527,8 @@ final class WalletTransactViewModel: ObservableObject {
     }
 
     /// `getRecipientPayoutMethods` returns only enabled, server-verified receive routes and
-    /// omits phone numbers, holder names, and provider IDs, so readiness is the server's flag.
+    /// omits phone numbers, holder names, and provider IDs. Both receive + route flags are
+    /// required (same as Payment Methods readiness / server assertReadyAppUserReceiveRoute).
     private func isProviderHostedRecipientMethodReady(_ method: PaymentMethodRecord) -> Bool {
         let status = (method.status ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         if status == "DISABLED" || status == "REVOKED" {
@@ -4484,7 +4536,9 @@ final class WalletTransactViewModel: ObservableObject {
         }
         switch fundingKind(for: method) {
         case .mobileMoney, .bank:
-            guard method.appUserReceiveRouteVerified == true, method.payoutReady == true,
+            guard method.appUserReceiveRouteVerified == true,
+                  method.accountRouteVerified == true,
+                  method.payoutReady != false,
                   let country = remittanceCountryName(from: method.country) else { return false }
             if fundingKind(for: method) == .mobileMoney {
                 return isAfriexLiveMobileMoneyCountry(country)

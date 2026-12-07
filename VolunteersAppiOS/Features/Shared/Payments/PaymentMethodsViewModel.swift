@@ -1421,9 +1421,10 @@ final class PaymentMethodsViewModel: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .uppercased()
         let status = normalizedVerificationStatus(method)
-        if status == "PENDING_AFRIEX_ROUTE_RESOLUTION"
-            || status == "PENDING_PROVIDER_VERIFICATION"
-            || routeValidation == "PENDING_AFRIEX_PAYOUT_VALIDATION" {
+        if status.hasPrefix("PENDING")
+            || status.contains("PENDING_")
+            || routeValidation.hasPrefix("PENDING")
+            || routeValidation.contains("PENDING_") {
             return false
         }
         // Android `hasPendingMobileMoneyRoute`: missing route flag is not ready.
@@ -1553,7 +1554,16 @@ final class PaymentMethodsViewModel: ObservableObject {
 
     /// Local bank and SWIFT destinations where money from other app members arrives.
     var receiveBankMethods: [PaymentMethodRecord] {
-        bankMethods.filter { !isUsFundingBank($0) || $0.appUserReceiveRouteVerified == true }
+        bankMethods.filter { method in
+            guard !isUsFundingBank(method) || method.appUserReceiveRouteVerified == true else {
+                return false
+            }
+            // Receive-ready banks need both flags (same as Send Money App User).
+            if method.appUserReceiveRouteVerified == true {
+                return method.accountRouteVerified == true
+            }
+            return true
+        }
     }
 
     /// Methods that can pay for Send Money right now.
@@ -1582,16 +1592,29 @@ final class PaymentMethodsViewModel: ObservableObject {
     }
 
     var receiveMobileMoneyMethods: [PaymentMethodRecord] {
-        mobileMoneyMethods.filter { $0.appUserReceiveRouteVerified == true }
+        mobileMoneyMethods.filter {
+            $0.appUserReceiveRouteVerified == true && $0.accountRouteVerified == true
+        }
     }
 
     /// Numbers that still need verification before they can fund or receive.
     var pendingMobileMoneyMethods: [PaymentMethodRecord] {
-        mobileMoneyMethods.filter { !isMobileMoneyFundingReady($0) && $0.appUserReceiveRouteVerified != true }
+        mobileMoneyMethods.filter {
+            !isMobileMoneyFundingReady($0) &&
+                ($0.appUserReceiveRouteVerified != true || $0.accountRouteVerified != true)
+        }
     }
 
     func isMobileMoneyFundingReady(_ method: PaymentMethodRecord) -> Bool {
-        guard method.phoneOwnershipVerified == true, normalizedVerificationStatus(method) == "VERIFIED" else {
+        guard method.phoneOwnershipVerified == true,
+              normalizedVerificationStatus(method) == "VERIFIED",
+              method.accountRouteVerified != false else {
+            return false
+        }
+        let routeValidation = (method.providerRouteValidation ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        if routeValidation.hasPrefix("PENDING") || routeValidation.contains("PENDING_") {
             return false
         }
         return isMobileMoneyDepositCountry(method)

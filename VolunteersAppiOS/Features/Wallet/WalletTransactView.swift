@@ -1944,7 +1944,7 @@ struct WalletTransactView: View {
         }
         guard beneficiary.hasServerVerifiedStatus else {
             return beneficiary.isProviderRouteVerificationPending
-                ? "Verification temporarily unavailable"
+                ? "Pending provider confirmation"
                 : "Needs verification"
         }
         return beneficiary.name ?? "Recipient"
@@ -2021,13 +2021,13 @@ struct WalletTransactView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(
                                 beneficiary.isProviderRouteVerificationPending
-                                    ? "Recipient verification is temporarily unavailable."
+                                    ? "Saved as pending until the provider can confirm the number."
                                     : (viewModel.isBankBeneficiary(beneficiary) ? "This bank recipient needs verification." : "This mobile money recipient needs verification.")
                             )
                                 .font(.footnote.weight(.semibold))
                             Text(
                                 beneficiary.isProviderRouteVerificationPending
-                                    ? "This mobile money recipient is pending provider confirmation. Try again when verification is available."
+                                    ? "Quote and Send stay locked. Tap Check again when you want to re-check with the payout provider."
                                     : "Review the saved details and verify before requesting a quote or sending money."
                             )
                                 .font(.caption)
@@ -2203,7 +2203,7 @@ struct WalletTransactView: View {
     private func mobileMoneyRecipientSubtitle(_ beneficiary: BeneficiaryRecord) -> String {
         let verificationNote = beneficiary.hasServerVerifiedStatus
             ? nil
-            : (beneficiary.isProviderRouteVerificationPending ? "Verification temporarily unavailable" : "Needs verification")
+            : (beneficiary.isProviderRouteVerificationPending ? "Pending provider confirmation" : "Needs verification")
         if viewModel.isBankBeneficiary(beneficiary) {
             let country = beneficiary.country?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let account = viewModel.beneficiaryAccountDisplay(beneficiary)
@@ -6182,8 +6182,12 @@ private struct AddBeneficiarySheet: View {
                     }
                     mobileRecipientVerification = verification
                     didConfirmMobileRecipient = false
-                    if let message = verification?.reasonMessage?.trimmedNonEmpty,
-                       verification?.canProceed == false {
+                    if verification?.canProceed == true {
+                        // Pending registration is saveable — never keep a hard-fail banner.
+                        localErrorMessage = nil
+                        viewModel.errorMessage = nil
+                    } else if let message = verification?.reasonMessage?.trimmedNonEmpty,
+                              verification?.canProceed == false {
                         localErrorMessage = message
                     }
                 }
@@ -6233,7 +6237,7 @@ private struct AddBeneficiarySheet: View {
                                     .foregroundStyle(.secondary)
                             }
                             if isPendingRoute {
-                                Text("You can save this recipient now. Send Money stays locked until the payout provider confirms the route.")
+                                Text("You can save this recipient now as pending until the provider can confirm the number. Quote and Send stay locked.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -6267,7 +6271,7 @@ private struct AddBeneficiarySheet: View {
                                 .font(.footnote.weight(.semibold))
                             Text(
                                 isPendingRoute
-                                    ? "You can save this recipient now. Send Money stays locked until the payout provider confirms the route."
+                                    ? "You can save this recipient now as pending until the provider can confirm the number. Quote and Send stay locked."
                                     : (verification.reasonMessage?.trimmedNonEmpty
                                         ?? "Confirm the recipient's name with them before saving. Provider name lookup is only available for Nigeria and Ghana.")
                             )

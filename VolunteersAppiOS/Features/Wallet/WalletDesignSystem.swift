@@ -375,11 +375,11 @@ struct MobileMoneyRecipientCard: View {
     private var verificationLabel: String {
         if isRouteVerified != nil {
             if isVerified { return "Verified" }
-            return isVerificationPending ? "Verification temporarily unavailable" : "Needs verification"
+            return isVerificationPending ? "Pending provider confirmation" : "Needs verification"
         }
         guard verificationStatus?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else { return "" }
         if isVerified { return "Verified" }
-        return isVerificationPending ? "Verification temporarily unavailable" : "Needs verification"
+        return isVerificationPending ? "Pending provider confirmation" : "Needs verification"
     }
 
     private func performDeferredAction(_ action: @escaping () -> Void) {

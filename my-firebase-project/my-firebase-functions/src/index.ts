@@ -12258,7 +12258,10 @@ const buildRecipientPayoutMethodPublicPayload = (
     last4: asNonEmptyString(data.last4, data.accountLast4, data.maskedLast4) || "",
     status: asNonEmptyString(data.status) || null,
     payoutReady: true,
+    // Both flags were required to list this method; echo them so iOS/Android
+    // clients can fail closed without inventing readiness from omission.
     appUserReceiveRouteVerified: true,
+    accountRouteVerified: true,
   };
 
   const country = asNonEmptyString(data.country, data.countryCode, fallbackCountry);
@@ -15739,7 +15742,11 @@ export const applyApprovedBankRecipientVerification = functions.runWith({enforce
         ...((verification.recipient || {}) as Record<string, unknown>),
       };
       const type = String(verifiedRecipient.type || "").trim().toUpperCase();
-      if ((type !== "BANK_ACCOUNT" && type !== "SWIFT_BANK") || verifiedRecipient.isVerified !== true) {
+      if (
+        (type !== "BANK_ACCOUNT" && type !== "SWIFT_BANK") ||
+        verifiedRecipient.isVerified !== true ||
+        verifiedRecipient.accountRouteVerified !== true
+      ) {
         throw new functions.https.HttpsError("failed-precondition", "The approved bank recipient is incomplete.");
       }
       const recipientIdentityKey = buildVerifiedBeneficiaryIdentityKey(verifiedRecipient);

@@ -2820,13 +2820,18 @@ struct BeneficiaryRecord: Codable, Identifiable {
     /// and server `hasPendingMobileMoneyRoute` (both require route verified true).
     var isMobileMoneyRecipientReadyToSend: Bool {
         let kind = (type ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        if kind.contains("BANK") || kind.contains("SWIFT") { return true }
-        let statusVerified = Self.isServerVerifiedStatus(verificationStatus) || isVerified == true
-        if !statusVerified { return false }
+        // Bank/SWIFT readiness uses hasServerVerifiedStatus — never this helper.
+        if kind.contains("BANK") || kind.contains("SWIFT") { return false }
+        // Pending markers always block send, even if a legacy row set isVerified.
+        if isProviderRouteVerificationPending { return false }
         // Android/server: missing or false accountRouteVerified is not sendable.
         if accountRouteVerified != true { return false }
-        if isProviderRouteVerificationPending { return false }
-        return true
+        // Prefer the verificationStatus token. A leftover isVerified=true after an
+        // edit that cleared status to UNVERIFIED must not look sendable.
+        if Self.isServerVerifiedStatus(verificationStatus) { return true }
+        let status = (verificationStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if status.isEmpty { return isVerified == true }
+        return false
     }
 
     /// True when the sender confirmed details while Afriex resolve was down
@@ -2843,21 +2848,29 @@ struct BeneficiaryRecord: Codable, Identifiable {
         guard !kind.contains("BANK"), !kind.contains("SWIFT") else { return false }
         let status = (verificationStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let routeValidation = (providerRouteValidation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        // Outage customer confirmation is verified+sendable, not pending.
-        if routeValidation == "AFRIEX_RESOLVE_UNAVAILABLE_CUSTOMER_CONFIRMED" ||
-            routeValidation == "AFRIEX_NAME_LOOKUP_UNAVAILABLE" ||
+        // Outage customer confirmation is verified+sendable only when the route
+        // flag is also true (server sets both together).
+        if routeValidation == "AFRIEX_RESOLVE_UNAVAILABLE_CUSTOMER_CONFIRMED" {
+            return accountRouteVerified != true
+        }
+        if routeValidation == "AFRIEX_NAME_LOOKUP_UNAVAILABLE" ||
             routeValidation == "AFRIEX_RESOLVED" {
             return false
         }
         // Match server hasPendingMobileMoneyRoute / Android pending draft markers.
+        // Broaden beyond exact strings so any PENDING_AFRIEX_* stays locked.
         if accountRouteVerified == false { return true }
-        return status == "PENDING_AFRIEX_ROUTE_RESOLUTION"
-            || status == "PENDING_PROVIDER_VERIFICATION"
-            || routeValidation == "PENDING_AFRIEX_PAYOUT_VALIDATION"
+        if status.hasPrefix("PENDING") || status.contains("PENDING_") { return true }
+        if routeValidation.hasPrefix("PENDING") || routeValidation.contains("PENDING_") { return true }
+        return false
     }
 
     static func isServerVerifiedStatus(_ rawStatus: String?) -> Bool {
         let status = (rawStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        // Pending Afriex resolve drafts are saved, never "verified" for Quote/Send.
+        if status.hasPrefix("PENDING") || status.contains("PENDING_") {
+            return false
+        }
         return status == "VERIFIED"
             || status == "APPROVED"
             || status.hasPrefix("VERIFIED_")
