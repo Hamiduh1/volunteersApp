@@ -43,9 +43,9 @@ final class MarketplaceViewModel: ObservableObject {
     private var lastRefreshAt: Date?
     private let minRefreshInterval: TimeInterval = 1.5
     /// A Firestore listener can deliver its cached snapshot after a callable has already created a listing.
-    /// Keep the server-confirmed item visible until the listener receives the corresponding live document.
-    private var pendingCreatedListings: [String: (item: MarketplaceItemRecord, expiresAt: Date)] = [:]
-    private let pendingCreatedListingRetention: TimeInterval = 15
+    /// Keep the server-confirmed item visible until the listener receives the live document (or the
+    /// server confirms it was soft-deleted). Do not drop solely because of a short timer.
+    private var pendingCreatedListings: [String: MarketplaceItemRecord] = [:]
 
     var categories: [String] {
         ["All", "Electronics", "Furniture", "Home Goods", "Clothing", "Books", "Other"]
@@ -233,6 +233,14 @@ final class MarketplaceViewModel: ObservableObject {
                     self.applyMarketplaceFeed(rows)
                 case .failure(let err):
                     self.errorMessage = AppErrorMapper.message(from: err)
+                    // Self-heal when the composite index / listener fails so a
+                    // just-posted listing is not left only in a pending merge.
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        if let latest = try? await self.repository.fetchMarketplaceItems() {
+                            self.applyMarketplaceFeed(latest)
+                        }
+                    }
                 }
             }
         }
@@ -289,11 +297,13 @@ final class MarketplaceViewModel: ObservableObject {
         await refreshUserLocation(user: user)
         await refreshPublicFees()
 
-        if items.isEmpty {
-            do {
-                let latest = try await repository.fetchMarketplaceItems()
-                items = latest
-            } catch {
+        // Always merge a one-shot fetch so a successful post is not stuck behind
+        // a stale listener snapshot (especially right after create).
+        do {
+            let latest = try await repository.fetchMarketplaceItems()
+            applyMarketplaceFeed(latest)
+        } catch {
+            if items.isEmpty {
                 errorMessage = AppErrorMapper.message(from: error)
             }
         }
@@ -382,10 +392,7 @@ final class MarketplaceViewModel: ObservableObject {
         let cleanId = itemId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanId.isEmpty else { return }
         if let created = try? await repository.fetchMarketplaceItem(itemId: cleanId) {
-            pendingCreatedListings[cleanId] = (
-                item: created,
-                expiresAt: Date().addingTimeInterval(pendingCreatedListingRetention)
-            )
+            pendingCreatedListings[cleanId] = created
             if let idx = items.firstIndex(where: { $0.id == cleanId }) {
                 items[idx] = created
             } else {
@@ -396,47 +403,58 @@ final class MarketplaceViewModel: ObservableObject {
         }
         // Fall back to a full fetch if the single-doc read races the server timestamp.
         if let latest = try? await repository.fetchMarketplaceItems() {
-            items = latest
+            applyMarketplaceFeed(latest)
         }
     }
 
-    /// Merges a listener update without letting an older local-cache snapshot hide a listing the server
-    /// just confirmed. Once Firestore includes it, the pending marker is removed immediately.
+    /// Merges a listener/fetch update without letting an older local-cache snapshot hide a listing the
+    /// server just confirmed. Pending rows stay until Firestore includes them.
     private func applyMarketplaceFeed(_ rows: [MarketplaceItemRecord]) {
         let liveIds = Set(rows.compactMap(\.id))
-        let now = Date()
         var mergedRows = rows
 
-        let resolvedIds = pendingCreatedListings.compactMap { itemId, pending in
-            liveIds.contains(itemId) || pending.expiresAt <= now ? itemId : nil
-        }
-        for itemId in resolvedIds {
+        for itemId in pendingCreatedListings.keys where liveIds.contains(itemId) {
             pendingCreatedListings.removeValue(forKey: itemId)
         }
         for (itemId, pending) in pendingCreatedListings where !liveIds.contains(itemId) {
-            mergedRows.insert(pending.item, at: 0)
+            if let idx = mergedRows.firstIndex(where: { $0.id == itemId }) {
+                mergedRows[idx] = pending
+            } else {
+                mergedRows.insert(pending, at: 0)
+            }
         }
 
         items = mergedRows
     }
 
-    /// A listing that is rejected by a server rule or cleanup trigger should not remain in the feed.
-    /// This delayed server read distinguishes that case from an ordinary listener-cache race.
+    /// Only remove a just-created listing when the server document is gone or soft-deleted.
+    /// Do not treat a transient parse/filter miss as "post failed".
     private func verifyCreatedListingAfterListenerCatchUp(itemId: String) {
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             guard !Task.isCancelled, let self else { return }
 
             do {
-                if let current = try await self.repository.fetchMarketplaceItem(itemId: itemId, includeSold: true) {
-                    self.pendingCreatedListings[itemId] = (
-                        item: current,
-                        expiresAt: Date().addingTimeInterval(self.pendingCreatedListingRetention)
-                    )
-                } else {
+                let outcome = try await self.repository.fetchMarketplaceItemCreateOutcome(itemId: itemId)
+                switch outcome {
+                case .available(let current):
+                    self.pendingCreatedListings[itemId] = current
+                    if let idx = self.items.firstIndex(where: { $0.id == itemId }) {
+                        self.items[idx] = current
+                    } else {
+                        self.items.insert(current, at: 0)
+                    }
+                case .removed(let reason):
                     self.pendingCreatedListings.removeValue(forKey: itemId)
                     self.items.removeAll { $0.id == itemId }
-                    self.listingFormError = "Your listing is no longer available. Check your listings before posting it again."
+                    if let detail = reason?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
+                        self.listingFormError = "Your listing was removed (\(detail)). Check your photos and try again."
+                    } else {
+                        self.listingFormError = "Your listing is no longer available. Check your listings before posting it again."
+                    }
+                case .missing:
+                    // Keep the optimistic row; the listener/fetch may still catch up.
+                    break
                 }
             } catch {
                 // Keep the already server-confirmed listing until the normal realtime listener retries.

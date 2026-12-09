@@ -111,6 +111,15 @@ enum AppErrorMapper {
             return "Verification was blocked by Firebase App Check. Register this device’s debug token in Firebase Console → App Check, then rebuild and try again."
         }
 
+        // Stripe Managed Risk / full-dashboard accounts require card_payments with transfers.
+        if lower.contains("transfers capability") && lower.contains("card_payments") {
+            return "Seller setup needs a fresh Stripe account for current payout rules. Tap Reset seller setup, then start Marketplace earnings again."
+        }
+        if lower.contains("recreated for current stripe payout")
+            || lower.contains("reset seller setup") {
+            return neutralizingPartnerNames(trimmed)
+        }
+
         if lower.contains("verify this mobile money phone number with otp")
             || lower.contains("verify phone with otp") {
             return trimmed

@@ -345,6 +345,22 @@ struct PaymentMethodsView: View {
                 }
                 .buttonStyle(.bordered)
                 .disabled(viewModel.isWorking || payoutOnboarding.isPresenting)
+
+                if viewModel.canResetPayoutSetup {
+                    Button("Reset seller setup", role: .destructive) {
+                        Task {
+                            await viewModel.resetPayoutSetup()
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(viewModel.isWorking || payoutOnboarding.isPresenting)
+                }
+            }
+
+            if viewModel.needsSellerSetupResetAfterCapabilityError {
+                Text("Stripe rejected the old seller-account capability pairing. Reset seller setup, then enable Marketplace again.")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
             }
 
             if viewModel.isWorking {

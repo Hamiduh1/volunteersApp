@@ -6280,23 +6280,15 @@ export const onMarketplaceItemCreated = functions.firestore
     const sellerId = String(data.sellerId ?? "").trim();
     if (!sellerId) return;
 
-    const updates: Record<string, unknown> = {};
+    // Media ownership is enforced by createMarketplaceListing before the write.
+    // Do not soft-delete here: a second, looser URL check used to mark valid iOS
+    // listings DELETED right after create, so they appeared then vanished.
     const userDoc = await db.collection("users").doc(sellerId).get();
     const userData = (userDoc.data() || {}) as Record<string, unknown>;
     const profileName = resolveMarketplaceSellerDisplayName(userData);
     if (String(data.sellerName ?? "").trim() !== profileName) {
-      updates.sellerName = profileName;
+      await snap.ref.set({sellerName: profileName}, {merge: true});
     }
-
-    if (!marketplaceItemMediaUrlsAreValid(data, sellerId)) {
-      updates.isDeleted = true;
-      updates.status = "DELETED";
-      updates.deletedAt = admin.firestore.FieldValue.serverTimestamp();
-      updates.deletedReason = "INVALID_MEDIA_URL";
-    }
-
-    if (Object.keys(updates).length === 0) return;
-    await snap.ref.set(updates, {merge: true});
   });
 
 export const processPurchaseRequest = functions.firestore
@@ -33073,8 +33065,11 @@ export const createConnectAccount = functions.runWith({enforceAppCheck: true})
           requirement_collection: "stripe",
           stripe_dashboard: {type: "full"},
         },
+        // Full-dashboard / Start accounts reject transfers without card_payments
+        // in the same request. Destination charges still use transfers.
         capabilities: {
           card_payments: {requested: true},
+          transfers: {requested: true},
         },
       });
 

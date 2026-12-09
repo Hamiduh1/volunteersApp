@@ -222,22 +222,12 @@ struct MarketplaceSellFlowView: View {
                 .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         if let error = viewModel.listingFormError, !error.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(error)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-                if error.localizedCaseInsensitiveContains("payment methods") {
-                    NavigationLink {
-                        PaymentMethodsView(user: user)
-                    } label: {
-                        Label("Set up payouts", systemImage: "creditcard")
-                            .font(.footnote.weight(.semibold))
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            Text(error)
+                .font(.footnote)
+                .foregroundStyle(.red)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
 

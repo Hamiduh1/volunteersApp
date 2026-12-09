@@ -862,6 +862,34 @@ final class CommunityRepository {
         return MarketplaceItemRecord.make(id: snap.documentID, data: data, includeSold: includeSold)
     }
 
+    enum MarketplaceCreateVerifyOutcome {
+        case available(MarketplaceItemRecord)
+        case removed(reason: String?)
+        case missing
+    }
+
+    /// Distinguishes soft-deleted create fallout from a transient read miss.
+    func fetchMarketplaceItemCreateOutcome(itemId: String) async throws -> MarketplaceCreateVerifyOutcome {
+        let cleanId = itemId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return .missing }
+        let snap = try await db.collection(FirestoreCollection.marketplaceItems.rawValue)
+            .document(cleanId)
+            .getDocument(source: .server)
+        guard let data = snap.data() else { return .missing }
+
+        let isDeleted = (data["isDeleted"] as? Bool) ?? false
+        let status = ((data["status"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if isDeleted || status == "DELETED" {
+            let reason = (data["deletedReason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .removed(reason: (reason?.isEmpty == false) ? reason : nil)
+        }
+        if let record = MarketplaceItemRecord.make(id: snap.documentID, data: data, includeSold: true) {
+            return .available(record)
+        }
+        // Document exists but is not an open/sold listing yet — keep optimistic UI.
+        return .missing
+    }
+
     func updateMarketplaceItem(
         user: AppSessionUser,
         itemId: String,

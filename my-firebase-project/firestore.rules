@@ -3453,8 +3453,9 @@ service cloud.firestore {
 
     match /marketplace_items/{itemId} {
       allow read: if isSignedIn();
-      // Listings are created only by the createMarketplaceListing callable (seller cap, Stripe Connect
-      // readiness, location rounding and phone consent are enforced server-side).
+      // Listings are created only by the createMarketplaceListing callable (seller cap,
+      // media ownership, location rounding and phone consent). Stripe Connect is required
+      // at checkout, not when posting.
       allow create: if false;
       // Sellers may edit listing copy/media only while the listing is still open.
       // Commerce fields (status, sold*, reserved*) are server-owned via Cloud Functions.

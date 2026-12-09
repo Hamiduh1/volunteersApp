@@ -13,7 +13,11 @@ import {database, EventContext} from "firebase-functions/v1";
 import {defineSecret} from "firebase-functions/params";
 import jwt from "jsonwebtoken";
 import Stripe from "stripe";
-import {sellerCapabilitiesToRequest} from "./stripeConnectCapabilities.js";
+import {
+  isStripeTransfersWithoutCardPaymentsError,
+  sellerCapabilitiesToRequest,
+  sellerCapabilityPair,
+} from "./stripeConnectCapabilities.js";
 import {transferReceiptStatusLabel} from "./transferReceiptStatus.js";
 import {isPendingStripeCommerceStatus} from "./commercePaymentSafety.js";
 import {blindDateHoldBlocksPartner as holdBlocksPartner} from "./blindDateMatchSafety.js";
@@ -2366,15 +2370,33 @@ const stripeConnectDestinationAccountCreateParams = (params: {
     requirement_collection: "stripe",
     stripe_dashboard: {type: "full"},
   },
-  // Managed Risk / controller-property accounts require card_payments whenever
-  // transfers is requested ("cannot request transfers without card_payments").
-  // Destination charges still use transfers; card_payments is the Stripe pairing requirement.
-  capabilities: {
-    card_payments: {requested: true},
-    transfers: {requested: true},
-  },
+  // Managed Risk / controller-property / Start accounts require card_payments
+  // whenever transfers is requested. Destination charges still use transfers.
+  capabilities: sellerCapabilityPair(),
   metadata: params.metadata,
 });
+
+const ensureSellerConnectCapabilities = async (
+  accountId: string,
+  account: Stripe.Account
+): Promise<Stripe.Account> => {
+  const capabilities = sellerCapabilitiesToRequest(account.capabilities);
+  if (!capabilities) return account;
+  try {
+    return await getStripe().accounts.update(accountId, {capabilities}) as Stripe.Account;
+  } catch (error) {
+    const stripeError = error as Stripe.errors.StripeError | undefined;
+    if (isStripeTransfersWithoutCardPaymentsError(stripeError?.message)) {
+      // Account was created under an older transfers-only config. Caller should
+      // replace it rather than surface Stripe's raw controller error.
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "This seller account needs to be recreated for current Stripe payout rules. Tap Reset seller setup, then set up Marketplace earnings again."
+      );
+    }
+    throw error;
+  }
+};
 
 // Business-commerce settlement only. Remittance funding and provider delivery
 // routes must never call this helper or require recipient Connect onboarding.
@@ -24433,12 +24455,10 @@ export const createConnectAccount = functions.runWith({enforceAppCheck: true})
           // Stripe rejects transfers without card_payments on Managed Risk accounts.
           // `inactive` is present but has not been requested, so a truthiness check
           // would incorrectly skip the paired request and reproduce Stripe's error.
-          const capabilities = sellerCapabilitiesToRequest(existingAccount.capabilities);
-          if (capabilities) {
-            existingAccount = await getStripe().accounts.update(existingAccountId, {
-              capabilities,
-            }) as Stripe.Account;
-          }
+          existingAccount = await ensureSellerConnectCapabilities(
+            existingAccountId,
+            existingAccount
+          );
           if (!userData.payoutAccountId && userData.stripeAccountId) {
             await userRef.set({payoutAccountId: userData.stripeAccountId}, {merge: true});
             await mirrorPayoutAccountIdsToPrivate(userId, {payoutAccountId: userData.stripeAccountId});
@@ -24596,6 +24616,13 @@ export const createConnectAccount = functions.runWith({enforceAppCheck: true})
         );
       }
 
+      if (isStripeTransfersWithoutCardPaymentsError(stripeMessage)) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          "Seller setup could not request payout transfers without card payments on this Stripe account type. Tap Reset seller setup, then try Marketplace earnings again."
+        );
+      }
+
       if (stripeMessage) {
         throw new functions.https.HttpsError("failed-precondition", stripeMessage);
       }
@@ -24635,6 +24662,11 @@ export const createConnectOnboardingLink = functions.runWith({enforceAppCheck: t
     });
 
     try {
+      // Ensure capability pairing before Stripe's hosted onboarding, which can
+      // otherwise fail with the transfers-without-card_payments controller error.
+      const account = await getStripe().accounts.retrieve(accountId) as Stripe.Account;
+      await ensureSellerConnectCapabilities(accountId, account);
+
       const link = await getStripe().accountLinks.create({
         account: accountId,
         refresh_url: callbackUrls.refreshUrl,
@@ -24643,7 +24675,23 @@ export const createConnectOnboardingLink = functions.runWith({enforceAppCheck: t
       });
       return {url: link.url, callbackPlatform: callbackUrls.platform, commerceService};
     } catch (error) {
-      functions.logger.error("Failed to create setup link", error);
+      if (error instanceof functions.https.HttpsError) throw error;
+      const stripeError = error as Stripe.errors.StripeError | undefined;
+      functions.logger.error("Failed to create setup link", {
+        userId,
+        accountId,
+        stripeMessage: stripeError?.message,
+        error,
+      });
+      if (isStripeTransfersWithoutCardPaymentsError(stripeError?.message)) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          "This seller account needs to be recreated for current Stripe payout rules. Tap Reset seller setup, then set up Marketplace earnings again."
+        );
+      }
+      if (stripeError?.message) {
+        throw new functions.https.HttpsError("failed-precondition", stripeError.message);
+      }
       throw new functions.https.HttpsError("internal", "Could not create setup link.");
     }
   });

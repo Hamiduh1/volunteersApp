@@ -369,6 +369,7 @@ final class PaymentMethodsViewModel: ObservableObject {
     /// Shown when payout setup may have stale Stripe Connect data (refresh does not clear Firestore ids).
     var canResetPayoutSetup: Bool {
         guard shouldShowPayoutSetupCard else { return false }
+        if needsSellerSetupResetAfterCapabilityError { return true }
         return payoutStatus?.hasAccount == true
             || payoutStatus?.detailsSubmitted == true
             || payoutOverviewState.kind == .incompleteAccount
@@ -378,6 +379,14 @@ final class PaymentMethodsViewModel: ObservableObject {
                 return method.externalAccountId?.isEmpty == false
                     || method.requiresPayoutSetup == true
             }
+    }
+
+    /// Capability-pairing failures leave a half-created Connect account that must be cleared.
+    var needsSellerSetupResetAfterCapabilityError: Bool {
+        let message = (errorMessage ?? "").lowercased()
+        return message.contains("reset seller setup")
+            || message.contains("fresh stripe account")
+            || (message.contains("transfers") && message.contains("card_payments"))
     }
 
     private func loadLatestState(
