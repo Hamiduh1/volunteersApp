@@ -154,11 +154,27 @@ describe("Afriex payout quote fee lookup", () => {
     const ownerBlock = source.slice(ownerStart, ownerEnd);
     assert.match(ownerBlock, /\["EXTERNAL_CARD", "EXTERNAL_BANK"\]/);
     assert.match(ownerBlock, /defaultOwnerFeeRate/);
+    assert.match(ownerBlock, /hasOwnerFeeUsd/);
     // Card/ACH top-up applies for bank delivery funding.
     const topUpStart = source.indexOf("const resolveTransferTopUpFee");
     const topUpEnd = source.indexOf("const resolveQuoteRecipientCurrency", topUpStart);
     assert.ok(topUpStart >= 0 && topUpEnd > topUpStart, "top-up fee block not found");
     const topUpBlock = source.slice(topUpStart, topUpEnd);
     assert.match(topUpBlock, /\["EXTERNAL_CARD", "EXTERNAL_BANK"\]/);
+  });
+
+  it("fail-closes Send Money fee/FX loops without silent undercharge", () => {
+    const source = fs.readFileSync(
+      path.join(__dirname, "../src/index.ts"), "utf8");
+    // Send-time fee revalidation mirrors FX recheck.
+    assert.match(source, /transferQuoteMoneyMatch\(transferFeeUsd, liveFees\.transferFeeUsd\)/);
+    assert.match(source, /Transfer fees changed\. Refresh the quote/);
+    // Missing ISO2 must not return zero fees.
+    assert.match(source, /recipient country is missing, so transfer fees cannot be quoted/);
+    // MM FX must not silently fall back to USD.
+    assert.match(source, /mobile money recipient currency is not configured/);
+    // MM funding quote requires institutionCode (same as send/CASH_IN).
+    assert.match(source, /missing its provider institution code\. Re-verify the number in Payment Methods/);
+    assert.match(source, /hasOwnerFeeUsd/);
   });
 });

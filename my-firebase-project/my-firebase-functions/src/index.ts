@@ -27,7 +27,7 @@ import {resolveAfriexPayoutCustomer} from "./afriexCustomerReuse.js";
 import {isValidOptionalCountryList} from "./transferCountryPolicy.js";
 import {bankRecipientQuoteFingerprint, fundingMethodQuoteFingerprint, isOwnedAchSetup, isValidAbaRouting, isValidIban} from "./bankRecipientIntegrity.js";
 import {reconcileStaleLiveSessions} from "./liveSessions.js";
-import {transferQuoteRatesMatch} from "./transferQuoteSafety.js";
+import {transferQuoteMoneyMatch, transferQuoteRatesMatch} from "./transferQuoteSafety.js";
 import {isStripeCardDestinationInScope} from "./stripeRemittanceScope.js";
 import {hasActiveStripeTransferCapability} from "./stripeConnectReadiness.js";
 import {formatAfriexMobileMoneyPhone} from "./afriexMobileMoneyPhone.js";
@@ -22538,6 +22538,32 @@ const initiateTransferHandlerWithQuoteHold = async (
         );
       }
     }
+    // Re-price fees at send so a stale quote cannot under/over-charge after
+    // Quote/admin fee drift inside the quote window (same fail-closed pattern as FX).
+    const liveFees = await resolveTransferCorridorFees({
+      destinationRoute: providerDestinationRoute,
+      fundingSourceType: requestData.fundingSourceType,
+      recipientCountry: requestedRecipientCountry,
+      amountUsd: requestData.amount,
+      staffFeeExempt,
+    });
+    const liveTopUpFeeUsd = await resolveTransferTopUpFee({
+      amount: requestData.amount,
+      fundingSourceType: requestData.fundingSourceType,
+      recipientCountry: requestedRecipientCountry,
+      staffFeeExempt,
+    });
+    if (
+      !transferQuoteMoneyMatch(transferFeeUsd, liveFees.transferFeeUsd) ||
+      !transferQuoteMoneyMatch(providerFeeUsd, liveFees.providerFeeUsd) ||
+      !transferQuoteMoneyMatch(ownerFeeUsd, liveFees.ownerFeeUsd) ||
+      !transferQuoteMoneyMatch(topUpFeeUsd, liveTopUpFeeUsd)
+    ) {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "Transfer fees changed. Refresh the quote and review it before sending."
+      );
+    }
     quotedRecipientAmount = roundMoney(recipientAmount);
     quotedRecipientCurrency = recipientCurrency;
     quotedDebitCurrency = debitCurrency;
@@ -33472,6 +33498,13 @@ const resolveQuoteRecipientCurrency = (
     country: recipientCountryRaw,
   } as Record<string, unknown>);
   if (currencyFromCountry) return currencyFromCountry.toUpperCase();
+  // Mobile money must never silently price FX as USD when the corridor map misses.
+  if (route === "MOBILE_MONEY" || route === "MOMO") {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "The mobile money recipient currency is not configured for this country, so payout pricing cannot be quoted."
+    );
+  }
   if (route === "CARD" || route === "WALLET") return "USD";
   return "USD";
 };
@@ -33720,7 +33753,12 @@ const normalizeTransferRecipientNetworkForComparison = (network: unknown): strin
 const loadTransferCorridorFeeOverrides = async (): Promise<{
   defaultOwnerFeeRate: number;
   defaultOwnerFeeUsd: number;
-  corridors: Record<string, {providerFeeUsd: number; ownerFeeUsd: number; hasProviderFeeUsd: boolean}>;
+  corridors: Record<string, {
+    providerFeeUsd: number;
+    ownerFeeUsd: number;
+    hasProviderFeeUsd: boolean;
+    hasOwnerFeeUsd: boolean;
+  }>;
 }> => {
   try {
     const snap = await db.doc(FEE_SETTINGS_DOC_PATH).get();
@@ -33734,7 +33772,12 @@ const loadTransferCorridorFeeOverrides = async (): Promise<{
       configuredDefaultOwnerFeeRate :
       getDefaultRuntimeFeeSettings().stripeTransactionOwnerFeeRate;
     const raw = data["transferCorridorFees"];
-    const corridors: Record<string, {providerFeeUsd: number; ownerFeeUsd: number; hasProviderFeeUsd: boolean}> = {};
+    const corridors: Record<string, {
+      providerFeeUsd: number;
+      ownerFeeUsd: number;
+      hasProviderFeeUsd: boolean;
+      hasOwnerFeeUsd: boolean;
+    }> = {};
     if (raw && typeof raw === "object") {
       for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
         const entry = value && typeof value === "object" ? value as Record<string, unknown> : {};
@@ -33745,6 +33788,11 @@ const loadTransferCorridorFeeOverrides = async (): Promise<{
             entry["providerFeeUsd"] !== undefined &&
             Number.isFinite(Number(entry["providerFeeUsd"])) &&
             Number(entry["providerFeeUsd"]) >= 0,
+          // Provider-only admin rows must not wipe the default card/ACH owner rate.
+          hasOwnerFeeUsd: entry["ownerFeeUsd"] !== null &&
+            entry["ownerFeeUsd"] !== undefined &&
+            Number.isFinite(Number(entry["ownerFeeUsd"])) &&
+            Number(entry["ownerFeeUsd"]) >= 0,
         };
       }
     }
@@ -33846,7 +33894,10 @@ const resolveTransferCorridorFees = async (args: {
       "") ||
     resolveStripeConnectCountryCode(args.recipientCountry);
   if (!iso2) {
-    return {corridorKey: null, providerFeeUsd: 0, ownerFeeUsd: 0, transferFeeUsd: 0};
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "The recipient country is missing, so transfer fees cannot be quoted."
+    );
   }
   if (String(args.fundingSourceType || "").trim().toUpperCase() === "EXTERNAL_CARD") {
     assertStripeRemittanceCardCollectionScope(
@@ -33952,13 +34003,14 @@ const resolveTransferCorridorFees = async (args: {
       afriexQuotedProviderFeeUsd :
       (schedule?.providerFeeUsd ?? 0));
   const hasConfiguredCorridorOwnerFee = !!(schedule?.ownerFeeUsd && schedule.ownerFeeUsd > 0) ||
-    typeof override?.ownerFeeUsd === "number";
+    !!override?.hasOwnerFeeUsd;
   // Card and verified US ACH both fund bank/SWIFT delivery; apply the same
   // default owner-rate fallback so US→US ACH quotes are not missing platform fee.
+  // Provider-only admin overrides must not wipe that rate-based owner fee.
   const fundingTypeForOwner = String(args.fundingSourceType || "").trim().toUpperCase();
   const ownerFeeUsd = args.staffFeeExempt ? 0 :
     (hasConfiguredCorridorOwnerFee ?
-      (override?.ownerFeeUsd ?? schedule?.ownerFeeUsd ?? 0) :
+      (override?.hasOwnerFeeUsd ? override.ownerFeeUsd : (schedule?.ownerFeeUsd ?? 0)) :
       (loaded.defaultOwnerFeeUsd > 0 ?
         loaded.defaultOwnerFeeUsd :
         (["EXTERNAL_CARD", "EXTERNAL_BANK"].includes(fundingTypeForOwner) ?
@@ -34165,6 +34217,13 @@ const loadReadyExternalTransferFundingMethod = async (params: {
     const phone = asNonEmptyString(method.phoneNumber);
     const network = asNonEmptyString(method.network);
     const country = asNonEmptyString(method.country);
+    const institutionCode = asNonEmptyString(
+      method.institutionCode,
+      method.providerInstitutionCode,
+      method.afriexInstitutionCode,
+      method.mobileMoneyInstitutionCode,
+      method.bankCode
+    );
     if (
       methodType !== "MOBILE_MONEY" ||
       method.phoneOwnershipVerified !== true ||
@@ -34174,6 +34233,13 @@ const loadReadyExternalTransferFundingMethod = async (params: {
       throw new functions.https.HttpsError(
         "failed-precondition",
         "Select a verified mobile money funding method with a phone number, network, and country before requesting a live quote."
+      );
+    }
+    // Match send/CASH_IN: institution code is required to submit the collection.
+    if (!institutionCode) {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "Selected mobile money funding source is missing its provider institution code. Re-verify the number in Payment Methods."
       );
     }
     assertAfriexLiveMobileMoneyDepositForCountry(country);

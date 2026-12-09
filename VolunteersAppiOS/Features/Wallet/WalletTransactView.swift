@@ -2003,7 +2003,7 @@ struct WalletTransactView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Recipient details confirmed. The number will be re-checked with the provider when you send.")
                                 .font(.footnote.weight(.semibold))
-                            Text("Provider name lookup was unavailable; your confirmation is enough to quote and send.")
+                            Text("Provider name lookup was unavailable when this was saved. Send still re-checks the number and may fail if the provider remains unavailable.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
