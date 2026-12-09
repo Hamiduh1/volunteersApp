@@ -1,11 +1,44 @@
 /**
- * Afriex does not publish a per-country local-bank fee table. Its documented
- * way to price a bank payout is `GET /api/v1/transaction/quote`, which returns
- * the fee in the source currency (omitted when no fee applies). These helpers
- * keep the request shape and response parsing pure so they can be tested.
+ * Afriex does not publish a static public fee table. Its documented way to
+ * price a withdrawal is `GET /api/v1/transaction/quote`, which returns the fee
+ * in the source currency (omitted when no fee applies). These helpers keep the
+ * request shape and response parsing pure so they can be tested.
+ *
+ * @see https://docs.afriex.com/api-reference/endpoint/transactions/quote
  */
 
 export const AFRIEX_BANK_QUOTE_FEE_SOURCE = "AFRIEX_QUOTE_INDICATIVE";
+export const AFRIEX_SWIFT_QUOTE_FEE_SOURCE = "AFRIEX_QUOTE_INDICATIVE";
+
+export type AfriexPayoutQuoteChannel = "BANK_ACCOUNT" | "SWIFT";
+
+/**
+ * Build the query for an indicative USD payout quote.
+ * Local bank uses BANK_ACCOUNT + destination country/currency.
+ * SWIFT uses destinationChannel=SWIFT and USD (country optional per Afriex docs).
+ * @param {object} args Corridor and amount to price.
+ * @return {Record<string, string>} Query parameters for the quote endpoint.
+ */
+export const buildAfriexPayoutQuoteParams = (args: {
+  amountUsd: number;
+  destinationCurrency: string;
+  countryIso2: string;
+  destinationChannel: AfriexPayoutQuoteChannel;
+}): Record<string, string> => {
+  const params: Record<string, string> = {
+    sourceCurrency: "USD",
+    sourceAmount: args.amountUsd.toFixed(2),
+    destinationCurrency: args.destinationCurrency.trim().toUpperCase(),
+    destinationChannel: args.destinationChannel,
+  };
+  const country = args.countryIso2.trim().toUpperCase();
+  // Afriex allows omitting destinationCountry for SWIFT, but when we know it
+  // we send it so corridor-specific fees are priced correctly.
+  if (country) {
+    params.destinationCountry = country;
+  }
+  return params;
+};
 
 /**
  * Build the query for an indicative USD-to-local bank payout quote.
@@ -16,12 +49,24 @@ export const buildAfriexBankQuoteParams = (args: {
   amountUsd: number;
   destinationCurrency: string;
   countryIso2: string;
-}): Record<string, string> => ({
-  sourceCurrency: "USD",
-  sourceAmount: args.amountUsd.toFixed(2),
-  destinationCurrency: args.destinationCurrency.trim().toUpperCase(),
+}): Record<string, string> => buildAfriexPayoutQuoteParams({
+  ...args,
   destinationChannel: "BANK_ACCOUNT",
-  destinationCountry: args.countryIso2.trim().toUpperCase(),
+});
+
+/**
+ * Build the query for an indicative USD SWIFT payout quote.
+ * @param {object} args Corridor and amount to price.
+ * @return {Record<string, string>} Query parameters for the quote endpoint.
+ */
+export const buildAfriexSwiftQuoteParams = (args: {
+  amountUsd: number;
+  countryIso2: string;
+}): Record<string, string> => buildAfriexPayoutQuoteParams({
+  amountUsd: args.amountUsd,
+  destinationCurrency: "USD",
+  countryIso2: args.countryIso2,
+  destinationChannel: "SWIFT",
 });
 
 /**

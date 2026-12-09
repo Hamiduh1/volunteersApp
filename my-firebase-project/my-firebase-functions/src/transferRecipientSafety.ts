@@ -201,3 +201,38 @@ export const shouldRejectMobileMoneyTransferOnResolveOutage = (params: {
   if (params.accountRouteVerified) return false;
   return !params.isRecipientRegistration;
 };
+
+/**
+ * Saved-recipient reuse at TRANSFER time may skip Afriex resolve. Only name-
+ * confirmed routes are safe to reuse; outage-confirmed and route-only corridors
+ * must re-resolve before the sender is charged.
+ * @param {object} stored Saved beneficiary or verification provider fields.
+ * @return {boolean} Whether AML/corridor-only reuse is allowed.
+ */
+export const canReuseSavedMobileMoneyVerification = (stored: {
+  type?: unknown;
+  recipientType?: unknown;
+  deliveryRoute?: unknown;
+  providerRouteValidation?: unknown;
+  verificationStatus?: unknown;
+  isVerified?: unknown;
+  accountRouteVerified?: unknown;
+}): boolean => {
+  if (hasPendingMobileMoneyRoute(stored)) return false;
+  const routeValidation = String(stored.providerRouteValidation || "")
+    .trim()
+    .toUpperCase();
+  if (
+    routeValidation === MM_RESOLVE_UNAVAILABLE_CUSTOMER_CONFIRMED ||
+    routeValidation === MM_NAME_LOOKUP_UNAVAILABLE
+  ) {
+    return false;
+  }
+  const status = String(stored.verificationStatus || "").trim().toUpperCase();
+  // Full name enquiry confirmation (NG/GH) or an explicit AFRIEX_RESOLVED marker.
+  if (status === "VERIFIED_AFRIEX_NAME_CONFIRMED") return true;
+  if (routeValidation === "AFRIEX_RESOLVED") return true;
+  // Legacy exact VERIFIED with no outage/route-only marker.
+  if (status === "VERIFIED" && !routeValidation) return true;
+  return false;
+};

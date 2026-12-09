@@ -59,7 +59,7 @@ enum AppErrorMapper {
                 || lower.contains("bic")
                 || lower.contains("routing number")
                 || lower.contains("institution") {
-                return "Bank code lookup could not authenticate with the payment partner. This is a server API-key configuration issue — not a problem with the SWIFT/BIC you entered. Ask support to confirm the live Afriex key is deployed."
+                return "Bank code lookup could not authenticate with the payment partner. This is a server API-key configuration issue — not a problem with the SWIFT/BIC you entered. Ask support to confirm the live payment-partner API key is deployed."
             }
             return WalletProductReleasePolicy.isTransactionOnlyRelease ?
                 "Direct transfer setup is temporarily unavailable. Please try again later or contact support." :

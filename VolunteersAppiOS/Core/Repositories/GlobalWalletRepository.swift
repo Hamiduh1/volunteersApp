@@ -710,12 +710,16 @@ final class GlobalWalletRepository {
             id: applied.beneficiaryId,
             name: cleanName,
             country: cleanCountry,
-            network: cleanNetwork,
+            network: applied.institutionName ?? cleanNetwork,
             phone: cleanPhone,
             currency: currency,
             accountLast4: String(cleanPhone.suffix(4)),
             type: "MOBILE_MONEY",
             verificationStatus: applied.status,
+            institutionCode: applied.institutionCode,
+            providerInstitutionCode: applied.institutionCode,
+            afriexInstitutionCode: applied.institutionCode,
+            mobileMoneyInstitutionCode: applied.institutionCode,
             accountRouteVerified: applied.accountRouteVerified,
             providerRouteValidation: applied.providerRouteValidation,
             isVerified: applied.isVerified
@@ -985,12 +989,16 @@ final class GlobalWalletRepository {
             id: applied.beneficiaryId,
             name: cleanName,
             country: cleanCountry,
-            network: cleanNetwork,
+            network: applied.institutionName ?? cleanNetwork,
             phone: cleanPhone,
             currency: currency,
             accountLast4: String(cleanPhone.suffix(4)),
             type: "MOBILE_MONEY",
             verificationStatus: applied.status,
+            institutionCode: applied.institutionCode,
+            providerInstitutionCode: applied.institutionCode,
+            afriexInstitutionCode: applied.institutionCode,
+            mobileMoneyInstitutionCode: applied.institutionCode,
             accountRouteVerified: applied.accountRouteVerified,
             providerRouteValidation: applied.providerRouteValidation,
             isVerified: applied.isVerified
@@ -1005,6 +1013,8 @@ final class GlobalWalletRepository {
         let accountRouteVerified: Bool?
         let providerRouteValidation: String?
         let isVerified: Bool?
+        let institutionCode: String?
+        let institutionName: String?
     }
 
     /// The device may clear verification while recipient details change, but only
@@ -1060,7 +1070,9 @@ final class GlobalWalletRepository {
             beneficiaryId: (data["beneficiaryId"] as? String)?.trimmedNonEmpty ?? beneficiaryId,
             accountRouteVerified: routeVerified,
             providerRouteValidation: routeValidation.isEmpty ? nil : routeValidation,
-            isVerified: data["isVerified"] as? Bool
+            isVerified: data["isVerified"] as? Bool,
+            institutionCode: (data["institutionCode"] as? String)?.trimmedNonEmpty,
+            institutionName: (data["institutionName"] as? String)?.trimmedNonEmpty
         )
     }
 
@@ -1115,7 +1127,10 @@ final class GlobalWalletRepository {
             beneficiaryId: (data["beneficiaryId"] as? String)?.trimmedNonEmpty ?? beneficiaryId,
             accountRouteVerified: true,
             providerRouteValidation: routeValidation.isEmpty ? nil : routeValidation,
-            isVerified: data["isVerified"] as? Bool ?? true // status + route already proven above
+            isVerified: data["isVerified"] as? Bool ?? true, // status + route already proven above
+            institutionCode: (data["institutionCode"] as? String)?.trimmedNonEmpty,
+            institutionName: (data["institutionName"] as? String)?.trimmedNonEmpty
+                ?? (data["bankName"] as? String)?.trimmedNonEmpty
         )
     }
 
@@ -2216,12 +2231,12 @@ final class GlobalWalletRepository {
             .uppercased()
         if channel == "SWIFT" || channel == "WIRE" {
             throw WalletTransferError.transferFailed(
-                reason: "SWIFT banks cannot deposit—Afriex SWIFT is payout/withdraw only. Use mobile money or a local bank. Cards are for Stripe withdrawals only."
+                reason: "SWIFT banks cannot deposit—SWIFT is payout/withdraw only. Use mobile money or a local bank. Cards are for withdrawals only."
             )
         }
-        // Legacy Stripe ACH bank top-ups are disabled — deposits are Afriex MM / local bank only.
+        // Legacy Stripe ACH bank top-ups are disabled — deposits are MM / local bank only.
         throw WalletTransferError.transferFailed(
-            reason: "Wallet bank deposits collect through Afriex local banks where supported. Use mobile money to add money, or fund a Send Money transfer from a verified local bank route. SWIFT cannot fund."
+            reason: "Wallet bank deposits collect through supported local banks. Use mobile money to add money, or fund a Send Money transfer from a verified local bank route. SWIFT cannot fund."
         )
     }
 
@@ -2406,9 +2421,11 @@ final class GlobalWalletRepository {
             }
             return nil
         }() ?? Int64(Date().timeIntervalSince1970 * 1000)
+        // Combined customer fee (transfer + funding). Prefer explicit combined keys;
+        // do not reuse transfer-only keys here or US→US split rows double-count.
         let corridorFeeAmount =
-            pricing?.double(keys: ["corridorFeeAmount", "transferFeeAmount", "feeAmount"]) ??
-            data.double(keys: ["corridorFeeAmount", "transferFeeAmount", "feeAmount", "totalFee", "corridorFee"])
+            pricing?.double(keys: ["corridorFeeAmount", "totalFee", "feeAmount"]) ??
+            data.double(keys: ["corridorFeeAmount", "totalFee", "feeAmount", "corridorFee"])
         let totalDebitAmount =
             pricing?.double(keys: ["totalDebitAmount", "collectionAmount"]) ??
             data.double(keys: ["totalDebitAmount", "collectionAmount", "totalDebit", "totalDeduction"])
@@ -2420,23 +2437,31 @@ final class GlobalWalletRepository {
             }
             return totalDebitAmount - sourceAmount
         }()
+        // Transfer-only = provider + owner. Never fall back to corridorFeeAmount
+        // (that field is the combined customer fee on current quote responses).
         let transferFeeAmount =
-            pricing?.double(keys: ["transferFeeAmount", "corridorFeeAmount"]) ??
-            data.double(keys: ["transferFeeAmount", "corridorFeeAmount"])
+            pricing?.double(keys: ["transferFeeAmount", "transferFeeUsd"]) ??
+            data.double(keys: ["transferFeeAmount", "transferFeeUsd"])
         let fundingFeeAmount =
-            pricing?.double(keys: ["fundingFeeAmount", "fundingFee"]) ??
-            data.double(keys: ["fundingFeeAmount", "fundingFee"])
+            pricing?.double(keys: ["fundingFeeAmount", "fundingFee", "topUpFeeUsd"]) ??
+            data.double(keys: ["fundingFeeAmount", "fundingFee", "topUpFeeUsd"])
         // One customer-visible fee: transfer fee + funding fee (total debit − principal).
         let combinedFeeAmount: Double? = {
-            if let totalDebitAmount, totalDebitAmount >= sourceAmount, transferFeeAmount != nil || fundingFeeAmount != nil {
+            // Prefer total debit − principal whenever the quote carried a debit total.
+            if let totalDebitAmount, totalDebitAmount >= sourceAmount,
+               transferFeeAmount != nil || fundingFeeAmount != nil || corridorFeeAmount != nil {
                 return totalDebitAmount - sourceAmount
             }
-            if transferFeeAmount != nil || fundingFeeAmount != nil {
-                return (transferFeeAmount ?? 0) + (fundingFeeAmount ?? 0)
+            if let transferFeeAmount {
+                return transferFeeAmount + (fundingFeeAmount ?? 0)
             }
-            return nil
+            // Legacy quotes stored transfer-only in corridorFee and top-up separately.
+            if let corridorFeeAmount {
+                return corridorFeeAmount + (fundingFeeAmount ?? 0)
+            }
+            return fundingFeeAmount
         }()
-        let resolvedFeeAmount = combinedFeeAmount ?? corridorFeeAmount ?? derivedFeeAmount
+        let resolvedFeeAmount = combinedFeeAmount ?? derivedFeeAmount
         let int64Value: (String) -> Int64? = { key in
             if let number = data[key] as? NSNumber { return number.int64Value }
             if let number = pricing?[key] as? NSNumber { return number.int64Value }
@@ -2655,7 +2680,9 @@ final class GlobalWalletRepository {
         // recipientId marks an App User send, and the server's card, bank and
         // mobile money funding paths reject beneficiary sends that carry one.
         if !isBankBeneficiary(beneficiary) {
-            let reuseSavedRecipientVerification = beneficiary.hasServerVerifiedStatus
+            // Server also enforces this; keep iOS aligned so outage/route-only
+            // recipients re-resolve before the sender is charged.
+            let reuseSavedRecipientVerification = beneficiary.canReuseSavedMobileMoneyVerificationAtSend
             let verificationMap = try await FunctionsService.shared.callMap(
                 function: .createBeneficiaryVerification,
                 data: [
@@ -2806,7 +2833,7 @@ final class GlobalWalletRepository {
         if resolvedDestinationType != "WALLET" && !payoutReady {
             let reason = resolvedDestinationType == "CARD" ?
                 "This card is not configured for Stripe withdrawals yet." :
-                "This bank is not configured for Afriex withdrawals yet. Activate the bank route in Payment Methods."
+                "This bank is not configured for withdrawals yet. Activate the bank route in Payment Methods."
             throw WalletTransferError.transferFailed(reason: reason)
         }
 
@@ -3476,7 +3503,7 @@ final class GlobalWalletRepository {
                 blocked: amlPayload.optionalBool(keys: ["blocked"]),
                 status: amlPayload.string(keys: ["status"]),
                 reasonCode: amlPayload.string(keys: ["reasonCode"]),
-                reasonMessage: amlPayload.string(keys: ["reasonMessage", "message"]),
+                reasonMessage: sanitizePartnerFacingText(amlPayload.string(keys: ["reasonMessage", "message"])),
                 matchCount: amlPayload.int(keys: ["matchCount"]),
                 topMatchName: amlPayload.string(keys: ["topMatchName"]),
                 rawStatus: amlPayload.string(keys: ["rawStatus"])
@@ -3503,7 +3530,7 @@ final class GlobalWalletRepository {
             status: status,
             matchLevel: data.string(keys: ["matchLevel"]),
             reasonCode: data.string(keys: ["reasonCode"]),
-            reasonMessage: data.string(keys: ["reasonMessage", "message"]),
+            reasonMessage: sanitizePartnerFacingText(data.string(keys: ["reasonMessage", "message"])),
             provider: providerData.string(keys: ["providerName", "name"]) ?? data.string(keys: ["provider"]),
             // The verification callables return these at the top level; recipientName
             // is the provider's name only when accountNameVerified is true.
@@ -4172,6 +4199,15 @@ final class GlobalWalletRepository {
             if let clean = value?.trimmedNonEmpty {
                 payload[key] = clean
             }
+        }
+        // Server fingerprints / Afriex submit prefer bankCode for MM institution.
+        let mmInstitutionCode = beneficiary.institutionCode?.trimmedNonEmpty
+            ?? beneficiary.providerInstitutionCode?.trimmedNonEmpty
+            ?? beneficiary.afriexInstitutionCode?.trimmedNonEmpty
+            ?? beneficiary.mobileMoneyInstitutionCode?.trimmedNonEmpty
+        if let mmInstitutionCode, payload["bankCode"] == nil {
+            payload["bankCode"] = mmInstitutionCode
+            payload["institutionCode"] = payload["institutionCode"] ?? mmInstitutionCode
         }
     }
 

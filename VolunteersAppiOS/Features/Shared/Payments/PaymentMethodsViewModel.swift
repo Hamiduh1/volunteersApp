@@ -473,10 +473,10 @@ final class PaymentMethodsViewModel: ObservableObject {
         guard let afriexSync else { return base }
         if afriexSync.syncedCount > 0 {
             let suffix = afriexSync.syncedCount == 1 ? "route" : "routes"
-            return "\(base) Verified \(afriexSync.syncedCount) Afriex receive \(suffix)."
+            return "\(base) Verified \(afriexSync.syncedCount) receive \(suffix)."
         }
         if afriexSync.failedCount > 0 {
-            return "\(base) One or more Afriex receive routes still need provider verification."
+            return "\(base) One or more receive routes still need provider verification."
         }
         return base
     }
@@ -681,7 +681,7 @@ final class PaymentMethodsViewModel: ObservableObject {
         if !isAfriexSupportedBankCountryCode(normalizedCountryCode) {
             return PaymentMethodActionResult(
                 success: false,
-                message: "Bank routes are limited to Afriex-supported Local and SWIFT countries. Pick a supported country."
+                message: "Bank routes are limited to supported Local and SWIFT countries. Pick a supported country."
             )
         }
         if normalizedCurrency.isEmpty {
@@ -919,7 +919,7 @@ final class PaymentMethodsViewModel: ObservableObject {
         if !MobileMoneyCountryProfile.liveCorridorCountries.contains(canonicalCountry) {
             return PaymentMethodActionResult(
                 success: false,
-                message: "Mobile money is limited to Afriex live corridors. Pick a supported country."
+                message: "Mobile money is limited to supported live corridors. Pick a supported country."
             )
         }
         let normalizedCurrency = currency
@@ -1178,8 +1178,8 @@ final class PaymentMethodsViewModel: ObservableObject {
             if shouldSuppressStripePayoutState(for: method) || (!stripePayoutSetupAllowedForCurrentUser && !methodHasStripePayoutFootprint(method)) {
                 if isSwiftBankMethod(method) {
                     return providerDestinationLooksReady(method) ?
-                        "SWIFT bank ready for Afriex payout and withdraw only. It cannot fund Send Money." :
-                        "SWIFT bank saved. Activate the Afriex payout route before receiving."
+                        "SWIFT bank ready for payout and withdraw only. It cannot fund Send Money." :
+                        "SWIFT bank saved. Activate the payout route before receiving."
                 }
                 if providerDestinationLooksReady(method) {
                     return isUsAchFundingReady(method) ?
@@ -1485,7 +1485,7 @@ final class PaymentMethodsViewModel: ObservableObject {
         if note.isEmpty {
             return savedMessageForBank(countryCode: countryCode)
         }
-        return "Bank saved for Afriex receive routes (US ACH banks can also fund Send Money; SWIFT is payout-only). Seller payout setup is separate: \(sanitizedPayoutLinkingNote(note))"
+        return "Bank saved for receive routes (US ACH banks can also fund Send Money; SWIFT is payout-only). Seller payout setup is separate: \(sanitizedPayoutLinkingNote(note))"
     }
 
     private func successMessageForLinkedCard(_ method: PaymentMethodRecord) -> String {
@@ -1513,7 +1513,7 @@ final class PaymentMethodsViewModel: ObservableObject {
         if isMethodReadyForPayout(method) {
             return "Bank is linked to the seller payout setup for eligible commerce earnings."
         }
-        return "Bank saved. Refresh to see its Afriex route status."
+        return "Bank saved. Refresh to see its route status."
     }
 
     private func savedMessageForCard() -> String {
@@ -1538,9 +1538,9 @@ final class PaymentMethodsViewModel: ObservableObject {
     private func pendingLinkingMessageForBank(countryCode: String, detail: String) -> String {
         let note = sanitizedPayoutLinkingNote(detail)
         if countryCode == "US" {
-            return "US bank saved. Afriex route refresh needs attention: \(note)"
+            return "US bank saved. Route refresh needs attention: \(note)"
         }
-        return "Bank account saved. Its Afriex receive-route refresh needs attention: \(note)."
+        return "Bank account saved. Its receive-route refresh needs attention: \(note)."
     }
 
     private func isUsBank(_ method: PaymentMethodRecord) -> Bool {
@@ -1740,9 +1740,9 @@ final class PaymentMethodsViewModel: ObservableObject {
 
     private func topUpOnlyOverviewMessage(count: Int) -> String {
         if let payoutStatus, payoutStatus.hasAccount || payoutStatus.detailsSubmitted {
-            return "\(count) saved \(count == 1 ? "method is" : "methods are") ready for checkout or Afriex routes, but seller setup still needs a payout destination before commerce earnings can go live."
+            return "\(count) saved \(count == 1 ? "method is" : "methods are") ready for checkout or receive routes, but seller setup still needs a payout destination before commerce earnings can go live."
         }
-        return "\(count) saved \(count == 1 ? "method is" : "methods are") ready for Stripe checkout or Afriex bank/mobile-money routes. Finish seller setup only if you want to receive Stripe commerce earnings."
+        return "\(count) saved \(count == 1 ? "method is" : "methods are") ready for Stripe checkout or bank/mobile-money routes. Finish seller setup only if you want to receive Stripe commerce earnings."
     }
 
     private func topUpOnlyPayoutMessage(for method: PaymentMethodRecord, payoutsEnabled: Bool) -> String {
@@ -1762,12 +1762,12 @@ final class PaymentMethodsViewModel: ObservableObject {
             return "This \(methodLabel) is saved. Seller payout linking still needs attention: \(sanitizedPayoutLinkingNote(attachNote))"
         }
         if payoutsEnabled {
-            return "This \(methodLabel) is saved for Afriex routes. Add a seller payout destination separately before receiving commerce earnings."
+            return "This \(methodLabel) is saved for receive routes. Add a seller payout destination separately before receiving commerce earnings."
         }
         if isSwiftBankMethod(method) {
-            return "This SWIFT bank is saved for Afriex payout and withdraw only. Seller setup is only needed for commerce earnings."
+            return "This SWIFT bank is saved for payout and withdraw only. Seller setup is only needed for commerce earnings."
         }
-        return "This \(methodLabel) is saved for Afriex local funding and payout. Seller setup is only needed for commerce earnings."
+        return "This \(methodLabel) is saved for local funding and payout. Seller setup is only needed for commerce earnings."
     }
 
     private func isAfriexSupportedBankCountryCode(_ countryCode: String) -> Bool {

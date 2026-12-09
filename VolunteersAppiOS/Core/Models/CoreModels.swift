@@ -2835,10 +2835,29 @@ struct BeneficiaryRecord: Codable, Identifiable {
     }
 
     /// True when the sender confirmed details while Afriex resolve was down
-    /// (non-NG/GH). Still sendable; the number is checked again at payout.
+    /// (non-NG/GH). Still sendable; the number must be re-checked at TRANSFER.
     var isResolveOutageCustomerConfirmed: Bool {
         let routeValidation = (providerRouteValidation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         return routeValidation == "AFRIEX_RESOLVE_UNAVAILABLE_CUSTOMER_CONFIRMED"
+    }
+
+    /// Route-only corridors (no name enquiry) must re-resolve at send time.
+    var isRouteOnlyMobileMoneyVerification: Bool {
+        let routeValidation = (providerRouteValidation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return routeValidation == "AFRIEX_NAME_LOOKUP_UNAVAILABLE"
+    }
+
+    /// Align with server `canReuseSavedMobileMoneyVerification`: only name-
+    /// confirmed / AFRIEX_RESOLVED routes may skip live Afriex resolve at send.
+    var canReuseSavedMobileMoneyVerificationAtSend: Bool {
+        guard isMobileMoneyRecipientReadyToSend else { return false }
+        if isResolveOutageCustomerConfirmed || isRouteOnlyMobileMoneyVerification { return false }
+        let routeValidation = (providerRouteValidation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let status = (verificationStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if status == "VERIFIED_AFRIEX_NAME_CONFIRMED" { return true }
+        if routeValidation == "AFRIEX_RESOLVED" { return true }
+        if status == "VERIFIED", routeValidation.isEmpty { return true }
+        return false
     }
 
     /// A saved draft left pending while Afriex resolve was unavailable.

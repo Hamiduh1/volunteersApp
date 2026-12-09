@@ -6,11 +6,13 @@ const fs = require("node:fs");
 const path = require("node:path");
 const {
   buildAfriexBankQuoteParams,
+  buildAfriexSwiftQuoteParams,
+  buildAfriexPayoutQuoteParams,
   parseAfriexQuoteFeeUsd,
 } = require("../lib/afriexBankQuoteFee.js");
 
-describe("Afriex bank quote fee lookup", () => {
-  it("builds the documented indicative bank quote request", () => {
+describe("Afriex payout quote fee lookup", () => {
+  it("builds UG and KE local-bank quote requests with corridor currencies", () => {
     assert.deepEqual(buildAfriexBankQuoteParams({
       amountUsd: 100,
       destinationCurrency: "ugx",
@@ -21,6 +23,58 @@ describe("Afriex bank quote fee lookup", () => {
       destinationCurrency: "UGX",
       destinationChannel: "BANK_ACCOUNT",
       destinationCountry: "UG",
+    });
+    assert.deepEqual(buildAfriexBankQuoteParams({
+      amountUsd: 75,
+      destinationCurrency: "KES",
+      countryIso2: "KE",
+    }), {
+      sourceCurrency: "USD",
+      sourceAmount: "75.00",
+      destinationCurrency: "KES",
+      destinationChannel: "BANK_ACCOUNT",
+      destinationCountry: "KE",
+    });
+  });
+
+  it("builds US local-bank quote requests in USD", () => {
+    assert.deepEqual(buildAfriexBankQuoteParams({
+      amountUsd: 200,
+      destinationCurrency: "USD",
+      countryIso2: "US",
+    }), {
+      sourceCurrency: "USD",
+      sourceAmount: "200.00",
+      destinationCurrency: "USD",
+      destinationChannel: "BANK_ACCOUNT",
+      destinationCountry: "US",
+    });
+  });
+
+  it("builds the documented indicative SWIFT quote request", () => {
+    assert.deepEqual(buildAfriexSwiftQuoteParams({
+      amountUsd: 250.5,
+      countryIso2: "de",
+    }), {
+      sourceCurrency: "USD",
+      sourceAmount: "250.50",
+      destinationCurrency: "USD",
+      destinationChannel: "SWIFT",
+      destinationCountry: "DE",
+    });
+  });
+
+  it("allows omitting SWIFT destinationCountry when country is blank", () => {
+    assert.deepEqual(buildAfriexPayoutQuoteParams({
+      amountUsd: 50,
+      destinationCurrency: "USD",
+      countryIso2: " ",
+      destinationChannel: "SWIFT",
+    }), {
+      sourceCurrency: "USD",
+      sourceAmount: "50.00",
+      destinationCurrency: "USD",
+      destinationChannel: "SWIFT",
     });
   });
 
@@ -52,16 +106,59 @@ describe("Afriex bank quote fee lookup", () => {
     }
   });
 
-  it("is wired only for bank routes and keeps mobile money fail-closed", () => {
+  it("prefers live Quote for bank/SWIFT corridors over Schedule 1", () => {
     const source = fs.readFileSync(
       path.join(__dirname, "../src/index.ts"), "utf8");
     const start = source.indexOf("let afriexQuotedProviderFeeUsd");
-    const end = source.indexOf("const providerFeeUsd = destinationRoute", start);
-    assert.ok(start >= 0 && end > start);
+    const end = source.indexOf("const providerFeeUsd = override", start);
+    assert.ok(start >= 0 && end > start, "fee resolution block not found");
     const block = source.slice(start, end);
-    assert.match(block, /destinationRoute !== "BANK"/);
-    assert.match(block, /AFRIEX_BANK_QUOTE_FEE_LOOKUP_DISABLED/);
-    assert.match(block, /throw new functions\.https\.HttpsError/);
-    assert.match(block, /fetchAfriexBankQuoteProviderFeeUsd/);
+    assert.match(block, /destinationRoute === "BANK"/);
+    assert.match(block, /destinationRoute === "SWIFT"/);
+    assert.match(block, /destinationChannel: "BANK_ACCOUNT"/);
+    assert.match(block, /destinationChannel: "SWIFT"/);
+    assert.match(block, /Schedule 1 fallback/);
+    assert.match(source, /resolveAfriexBankPayoutCurrencyOrThrow/);
+    assert.doesNotMatch(source, /AFRIEX_USD_SWIFT_PAYOUT_FEE_RATE/);
+    assert.doesNotMatch(source, /amountUsd \* 0\.0025/);
+    // Live bank catalog countries used in cross-corridor sends must have currencies.
+    for (const [iso2, currency] of Object.entries({
+      UG: "UGX", KE: "KES", US: "USD", NG: "NGN", GH: "GHS",
+    })) {
+      assert.match(
+        source,
+        new RegExp(`${iso2}:\\s*"${currency}"`)
+      );
+    }
+  });
+
+  it("keeps US→US quote fee stack complete for card and ACH", () => {
+    const source = fs.readFileSync(
+      path.join(__dirname, "../src/index.ts"), "utf8");
+    // Same-currency FX must short-circuit (USD→USD = 1).
+    assert.match(source, /if \(fromCurrency === toCurrency\) \{\s*return \{rate: 1, realRate: 1\};/s);
+    // US local bank is live and priced in USD (not SWIFT).
+    assert.match(source, /"US"/);
+    assert.match(source, /US:\s*"USD"/);
+    assert.doesNotMatch(source, /"US_BANK":\s*\{providerFeeUsd/);
+    // Quote response exposes transfer vs funding so clients can show both.
+    assert.match(source, /transferFeeAmount:\s*corridorFee/);
+    assert.match(source, /fundingFeeAmount:\s*topUpFeeUsd/);
+    assert.match(source, /providerFeeUsd:\s*corridorFees\.providerFeeUsd/);
+    assert.match(source, /ownerFeeUsd:\s*corridorFees\.ownerFeeUsd/);
+    assert.match(source, /topUpFeeUsd/);
+    // ACH (EXTERNAL_BANK) gets the same default owner-rate fallback as card.
+    const ownerStart = source.indexOf("const fundingTypeForOwner");
+    const ownerEnd = source.indexOf("const transferFeeUsd = roundMoney(providerFeeUsd + ownerFeeUsd)", ownerStart);
+    assert.ok(ownerStart >= 0 && ownerEnd > ownerStart, "owner fee block not found");
+    const ownerBlock = source.slice(ownerStart, ownerEnd);
+    assert.match(ownerBlock, /\["EXTERNAL_CARD", "EXTERNAL_BANK"\]/);
+    assert.match(ownerBlock, /defaultOwnerFeeRate/);
+    // Card/ACH top-up applies for bank delivery funding.
+    const topUpStart = source.indexOf("const resolveTransferTopUpFee");
+    const topUpEnd = source.indexOf("const resolveQuoteRecipientCurrency", topUpStart);
+    assert.ok(topUpStart >= 0 && topUpEnd > topUpStart, "top-up fee block not found");
+    const topUpBlock = source.slice(topUpStart, topUpEnd);
+    assert.match(topUpBlock, /\["EXTERNAL_CARD", "EXTERNAL_BANK"\]/);
   });
 });

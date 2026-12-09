@@ -1854,7 +1854,7 @@ final class WalletTransactViewModel: ObservableObject {
             }
             let latest = beneficiaries.first(where: { $0.id == refreshed.id }) ?? refreshed
             if latest.isResolveOutageCustomerConfirmed {
-                statusMessage = "Recipient details confirmed. The number will be checked when you send."
+                statusMessage = "Recipient details confirmed. The number will be re-checked with the provider when you send."
             } else if latest.isProviderRouteVerificationPending {
                 // Outside NG/GH the server may still leave a pending draft; keep Send locked.
                 statusMessage = "The provider could not check this number right now. The recipient stays saved as pending. Try Confirm again later."
@@ -2528,13 +2528,24 @@ final class WalletTransactViewModel: ObservableObject {
     }
 
     private func transferCorridorFeeBreakdown(using quote: WalletQuoteRecord) -> (label: String, value: String)? {
-        let resolvedFeeAmount = quote.corridorFeeAmount ?? {
-            guard let totalDebitAmount = quote.totalDebitAmount else {
-                return nil
+        let transferOnly = quote.transferFeeAmount
+        let fundingOnly = quote.fundingFeeAmount
+        let showsSplit = (transferOnly ?? 0) > 0.000001 && (fundingOnly ?? 0) > 0.000001
+        let resolvedFeeAmount: Double? = {
+            // When funding top-up is present, show transfer-only on this row and
+            // funding on a second row (important for US→US card/ACH recovery).
+            if showsSplit { return transferOnly }
+            if let corridor = quote.corridorFeeAmount { return corridor }
+            if transferOnly != nil || fundingOnly != nil {
+                return (transferOnly ?? 0) + (fundingOnly ?? 0)
             }
+            guard let totalDebitAmount = quote.totalDebitAmount else { return nil }
             return max(0, totalDebitAmount - quote.sourceAmount)
         }()
-        let hasPricingGuide = quote.corridorFeeAmount != nil || quote.totalDebitAmount != nil
+        let hasPricingGuide = quote.corridorFeeAmount != nil ||
+            quote.totalDebitAmount != nil ||
+            transferOnly != nil ||
+            fundingOnly != nil
         guard let feeAmount = resolvedFeeAmount, hasPricingGuide else { return nil }
         let currency = quote.corridorFeeCurrency?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2542,11 +2553,36 @@ final class WalletTransactViewModel: ObservableObject {
             .trimmedNonEmpty ??
             quote.totalDebitCurrency?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased().trimmedNonEmpty ??
             walletLedgerCurrency
-        let label = quote.corridorFeeLabel?.trimmedNonEmpty ?? "Transfer fee"
-        let resolvedLabel = AppErrorMapper.neutralizingPartnerNames(label) != label ? "Transfer fee" : label
+        let raw = quote.corridorFeeLabel?.trimmedNonEmpty ?? "Transfer fee"
+        let resolvedLabel = AppErrorMapper.neutralizingPartnerNames(raw) != raw ? "Transfer fee" : raw
         return (
             label: resolvedLabel,
             value: "\(currency) \(String(format: "%.2f", feeAmount))"
+        )
+    }
+
+    /// Second fee line when quote includes a non-zero card/ACH funding top-up.
+    var transferFundingFeeBreakdown: (label: String, value: String)? {
+        guard let quote = activeConversionQuote else { return nil }
+        return transferFundingFeeBreakdown(using: quote)
+    }
+
+    func transferFundingFeeBreakdown(forDisplayQuote quote: WalletQuoteRecord) -> (label: String, value: String)? {
+        transferFundingFeeBreakdown(using: quote)
+    }
+
+    private func transferFundingFeeBreakdown(using quote: WalletQuoteRecord) -> (label: String, value: String)? {
+        guard let fundingFee = quote.fundingFeeAmount, fundingFee > 0.000001 else { return nil }
+        guard let transferFee = quote.transferFeeAmount, transferFee > 0.000001 else { return nil }
+        let currency = quote.corridorFeeCurrency?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+            .trimmedNonEmpty ??
+            quote.totalDebitCurrency?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased().trimmedNonEmpty ??
+            walletLedgerCurrency
+        return (
+            label: "Funding fee",
+            value: "\(currency) \(String(format: "%.2f", fundingFee))"
         )
     }
 

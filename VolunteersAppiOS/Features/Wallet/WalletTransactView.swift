@@ -2001,7 +2001,7 @@ struct WalletTransactView: View {
                         Image(systemName: "checkmark.shield.fill")
                             .foregroundStyle(.teal)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Recipient details confirmed. The number will be checked when you send.")
+                            Text("Recipient details confirmed. The number will be re-checked with the provider when you send.")
                                 .font(.footnote.weight(.semibold))
                             Text("Provider name lookup was unavailable; your confirmation is enough to quote and send.")
                                 .font(.caption)
@@ -2555,7 +2555,22 @@ struct WalletTransactView: View {
         let recipientGets = viewModel.recipientGetsLabel(forDisplayQuote: quote)
         let fxLine = viewModel.transferFxRateBreakdownLabel(forDisplayQuote: quote)
             ?? "1 \(quote.sourceCurrency) = \(String(format: "%.4f", quote.rate)) \(quote.targetCurrency)"
-        let feeLine = viewModel.transferCorridorFeeBreakdown(forDisplayQuote: quote)?.value
+        // Compact preview has one fee row — always show the combined customer fee.
+        let feeLine: String? = {
+            if let amount = quote.corridorFeeAmount {
+                let currency = quote.corridorFeeCurrency?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .uppercased()
+                    .trimmedNonEmpty ??
+                    quote.totalDebitCurrency?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .uppercased()
+                    .trimmedNonEmpty ??
+                    quote.sourceCurrency
+                return "\(currency) \(String(format: "%.2f", amount))"
+            }
+            return viewModel.transferCorridorFeeBreakdown(forDisplayQuote: quote)?.value
+        }()
         let totalDebit = viewModel.transferTotalDebitBreakdownLabel(forDisplayQuote: quote)
         let estimate = viewModel.fundingEstimateLabel(forDisplayQuote: quote)
         VStack(alignment: .leading, spacing: 6) {
@@ -3322,6 +3337,9 @@ private struct AppUserTransferReviewSheet: View {
                         TransferReviewRow(label: "Transfer amount", value: viewModel.transferAmountBreakdownLabel)
                         if let corridorFee = viewModel.transferCorridorFeeBreakdown {
                             TransferReviewRow(label: corridorFee.label, value: corridorFee.value)
+                        }
+                        if let fundingFee = viewModel.transferFundingFeeBreakdown {
+                            TransferReviewRow(label: fundingFee.label, value: fundingFee.value)
                         }
                         TransferReviewRow(label: "Total debit", value: viewModel.transferTotalDebitBreakdownLabel)
                         if let estimate = viewModel.fundingEstimateLabel {
@@ -4107,6 +4125,9 @@ private struct MobileMoneyTransferReviewSheet: View {
                         TransferReviewRow(label: "Transfer amount", value: viewModel.transferAmountBreakdownLabel)
                         if let corridorFee = viewModel.transferCorridorFeeBreakdown {
                             TransferReviewRow(label: corridorFee.label, value: corridorFee.value)
+                        }
+                        if let fundingFee = viewModel.transferFundingFeeBreakdown {
+                            TransferReviewRow(label: fundingFee.label, value: fundingFee.value)
                         }
                         TransferReviewRow(label: "Total debit", value: viewModel.transferTotalDebitBreakdownLabel)
                         if let estimate = viewModel.fundingEstimateLabel {
@@ -4981,6 +5002,9 @@ private struct AddBeneficiarySheet: View {
     @State private var bankCodeResolutionMessage: String?
     @State private var addressLookupTarget: AddressLookupTarget?
     @State private var showBankInstitutionPicker = false
+    /// SWIFT only: use typed BIC when the catalog is empty or the sender opts out of the list.
+    @State private var usesManualSwiftBic = false
+    @State private var showBankRouteHelp = false
 
     @State private var localErrorMessage: String?
     @State private var didLoadEditingValues = false
@@ -5116,14 +5140,45 @@ private struct AddBeneficiarySheet: View {
         if bankCountryCode == "US" {
             return "Routing number"
         }
-        return bankRail == .internationalSwift ? "SWIFT/BIC code" : "Bank code or SWIFT/BIC"
+        return "SWIFT/BIC code"
     }
 
     private var bankCodePlaceholder: String {
         if bankCountryCode == "US" {
             return "e.g. 021000021"
         }
-        return bankRail == .internationalSwift ? "e.g. BARCGB22" : "e.g. 000013 or BARCGB22"
+        return "e.g. BARCGB22XXX"
+    }
+
+    /// Local corridors use the partner bank catalog only — no free-text bank code.
+    private var usesLocalBankCatalog: Bool {
+        payoutKind == .bankAccount && bankRail == .local && !isUSRoutingBankRoute
+    }
+
+    private var showsSwiftBankCatalog: Bool {
+        payoutKind == .bankAccount &&
+            bankRail == .internationalSwift &&
+            !isUSRoutingBankRoute &&
+            !codedBankInstitutions.isEmpty &&
+            !usesManualSwiftBic
+    }
+
+    private var showsManualInstitutionCodeField: Bool {
+        if isUSRoutingBankRoute { return true }
+        if usesLocalBankCatalog { return false }
+        if bankRail == .internationalSwift {
+            return codedBankInstitutions.isEmpty || usesManualSwiftBic
+        }
+        return true
+    }
+
+    private var showsEditableBankNameField: Bool {
+        isUSRoutingBankRoute ||
+            (bankRail == .internationalSwift && (codedBankInstitutions.isEmpty || usesManualSwiftBic))
+    }
+
+    private var showsResolveBankNameAction: Bool {
+        showsManualInstitutionCodeField
     }
 
     private var sanitizedBankInstitutionCode: String {
@@ -5217,16 +5272,40 @@ private struct AddBeneficiarySheet: View {
             !normalizedCorrespondentBankAccountNumber.isEmpty
     }
 
-    private var bankRouteGuidanceText: String {
+    private var bankRouteHelpTitle: String {
+        if isUSRoutingBankRoute { return "U.S. bank recipient" }
+        return bankRail == .internationalSwift ? "SWIFT bank recipient" : "Local bank recipient"
+    }
+
+    private var bankRouteHelpItems: [(title: String, detail: String)] {
+        var items: [(String, String)] = [
+            ("Full name", "Must match the account holder name."),
+            ("Country", "Where the bank account is held."),
+            ("Recipient phone", "Required for payout delivery — not the account number.")
+        ]
         if isUSRoutingBankRoute {
-            return "U.S. bank recipients use a routing number and account number. No bank list or branch address is required."
+            items.append(contentsOf: [
+                ("Routing number", "9-digit ABA routing number."),
+                ("Bank name", "Resolve from the routing number or enter it."),
+                ("Account number", "Full account number, no spaces or dashes.")
+            ])
+        } else if bankRail == .internationalSwift {
+            items.append(contentsOf: [
+                ("Bank / SWIFT", "Choose from the list or enter the SWIFT/BIC."),
+                ("Account number / IBAN", "Exact account number or IBAN."),
+                ("Recipient email", "Required for international wires."),
+                ("Recipient address", "Street, city, and country."),
+                ("Bank official address", "Published head-office / mailing address."),
+                ("Correspondent bank", "Name and account from USD wire instructions.")
+            ])
+        } else {
+            items.append(contentsOf: [
+                ("Bank", "Choose a supported bank from the list."),
+                ("Account number", "Full account number, no spaces or dashes.")
+            ])
         }
-        switch bankRail {
-        case .local:
-            return "Use this where a local bank list is available. Choose SWIFT bank for wider international coverage."
-        case .internationalSwift:
-            return "Use this for USD international bank payouts. The app will fill the routing or SWIFT/BIC code when a listed institution is available."
-        }
+        items.append(("Verify", "Confirm the account with the payment partner before saving."))
+        return items
     }
 
     private var codedBankInstitutions: [AfriexInstitutionRecord] {
@@ -5445,35 +5524,33 @@ private struct AddBeneficiarySheet: View {
 
     private var bankRecipientProfileStepSummary: String {
         let name = fullName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return "Add name, country, and phone" }
+        guard !name.isEmpty else { return "Required" }
         return "\(name) · \(country)"
     }
 
     private var bankAccountDetailsStepSummary: String {
-        guard !normalizedAccountNumber.isEmpty else {
-            return isUSRoutingBankRoute ? "Add routing and account numbers" : "Add bank and account details"
-        }
+        guard !normalizedAccountNumber.isEmpty else { return "Required" }
         let bank = bankName.trimmingCharacters(in: .whitespacesAndNewlines)
         let suffix = String(normalizedAccountNumber.suffix(4))
         if bank.isEmpty {
-            return "Account ending \(suffix)"
+            return "••\(suffix)"
         }
         return "\(bank) · ••\(suffix)"
     }
 
     private var swiftDetailsStepSummary: String {
-        isSwiftDetailsStepComplete ? normalizedRecipientEmail : "Email and addresses required"
+        isSwiftDetailsStepComplete ? "Ready" : "Required"
     }
 
     private var bankVerificationStepSummary: String {
-        if bankRecipientVerificationReady { return "Ready to save" }
-        if bankRecipientVerification != nil { return "Confirm account details" }
-        return "Verify before saving"
+        if bankRecipientVerificationReady { return "Ready" }
+        if bankRecipientVerification != nil { return "Confirm" }
+        return "Required"
     }
 
     private var bankVerificationStepTitle: String {
         let index = requiresSwiftRecipientDetails ? 4 : 3
-        return "\(index). Verify account"
+        return "\(index). Verify"
     }
 
     private var bankCodeLengthAccessory: String? {
@@ -5672,7 +5749,42 @@ private struct AddBeneficiarySheet: View {
                     invalidateBankRecipientVerification()
                 }
             }
+            .sheet(isPresented: $showBankRouteHelp) {
+                bankRouteHelpSheet
+            }
         }
+    }
+
+    private var bankRouteHelpSheet: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(Array(bankRouteHelpItems.enumerated()), id: \.offset) { _, item in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.title)
+                                .font(.subheadline.weight(.semibold))
+                            Text(item.detail)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                } header: {
+                    Text("Required details")
+                } footer: {
+                    Text("Fill only these fields for the selected bank route, then verify before saving.")
+                }
+            }
+            .navigationTitle(bankRouteHelpTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { showBankRouteHelp = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     private var selectedListedBankInstitution: AfriexInstitutionRecord? {
@@ -5731,17 +5843,38 @@ private struct AddBeneficiarySheet: View {
                     )
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(heroTitle)
-                        .font(.headline.weight(.semibold))
-                    Text(heroSubtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .center, spacing: 8) {
+                        Text(heroTitle)
+                            .font(.headline.weight(.semibold))
+                        if payoutKind == .bankAccount {
+                            bankRouteHelpButton
+                        }
+                    }
+                    if payoutKind != .bankAccount {
+                        Text(heroSubtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Spacer(minLength: 0)
                 CountryFlagBadge(country: country, size: 40)
             }
         }
+    }
+
+    private var bankRouteHelpButton: some View {
+        Button {
+            showBankRouteHelp = true
+        } label: {
+            Image(systemName: "info.circle")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(bankAccentColor)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Required bank recipient details")
     }
 
     private var heroIconName: String {
@@ -5781,9 +5914,9 @@ private struct AddBeneficiarySheet: View {
             return "Save mobile money details so you can send again without retyping them."
         case .bankAccount:
             if requiresSwiftRecipientDetails || bankRail == .internationalSwift {
-                return "International wires need the recipient's contact details and the bank's official address."
+                return "Only the fields required for an international wire."
             }
-            return "Save bank account details for faster payouts to this beneficiary."
+            return "Only the fields required for a local bank payout."
         }
     }
 
@@ -5810,8 +5943,12 @@ private struct AddBeneficiarySheet: View {
 
         card(tint: bankAccentColor) {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Transfer route")
-                    .font(.headline.weight(.semibold))
+                HStack(spacing: 8) {
+                    Text("Transfer route")
+                        .font(.headline.weight(.semibold))
+                    bankRouteHelpButton
+                    Spacer(minLength: 0)
+                }
                 bankRailSelector
             }
         }
@@ -5824,7 +5961,7 @@ private struct AddBeneficiarySheet: View {
 
         TransferCollapsibleStepView(
             step: BankBeneficiaryFormStep.recipient,
-            title: "1. Who receives this?",
+            title: "1. Recipient",
             icon: "person.fill",
             summary: bankRecipientProfileStepSummary,
             isComplete: isBankRecipientProfileStepComplete,
@@ -5836,7 +5973,7 @@ private struct AddBeneficiarySheet: View {
 
         TransferCollapsibleStepView(
             step: BankBeneficiaryFormStep.bankDetails,
-            title: "2. Bank account",
+            title: "2. Bank",
             icon: "building.columns.fill",
             summary: bankAccountDetailsStepSummary,
             isComplete: isBankAccountDetailsStepComplete,
@@ -5849,7 +5986,7 @@ private struct AddBeneficiarySheet: View {
         if requiresSwiftRecipientDetails {
             TransferCollapsibleStepView(
                 step: BankBeneficiaryFormStep.swiftDetails,
-                title: "3. SWIFT details",
+                title: "3. Wire details",
                 icon: "globe.americas.fill",
                 summary: swiftDetailsStepSummary,
                 isComplete: isSwiftDetailsStepComplete,
@@ -5870,14 +6007,6 @@ private struct AddBeneficiarySheet: View {
             expandedSteps: $expandedBankFormSteps
         ) {
             bankRecipientVerificationSection
-
-            Text(requiresSwiftRecipientDetails ?
-                "SWIFT payouts require the recipient's details and the bank's official address; a branch address is not required." :
-                (isUSRoutingBankRoute ?
-                    "U.S. bank payouts use the recipient's routing number and account number. Confirm the details directly with the recipient before saving." :
-                    "Bank payouts use the configured supported bank corridors. Some routes require an exact supported bank and an alphanumeric account or IBAN."))
-                .font(.footnote)
-                .foregroundStyle(.secondary)
         }
     }
 
@@ -5889,7 +6018,6 @@ private struct AddBeneficiarySheet: View {
                 icon: "person.fill",
                 placeholder: "Account holder full name",
                 text: $fullName,
-                hint: "Must match the bank account holder name.",
                 isRequired: true,
                 accent: bankAccentColor,
                 textInputAutocapitalization: .words
@@ -5909,9 +6037,7 @@ private struct AddBeneficiarySheet: View {
                     title: "Country",
                     selection: $country,
                     options: availableCountries,
-                    searchPrompt: bankRail == .internationalSwift ?
-                        "Search SWIFT payout countries" :
-                        "Search bank payout countries"
+                    searchPrompt: "Search countries"
                 )
             }
             .onChange(of: country) { _, _ in
@@ -5923,7 +6049,6 @@ private struct AddBeneficiarySheet: View {
                 title: "Recipient phone",
                 dialCode: bankDialCode,
                 localNumber: $phone,
-                hint: "Required by the payout partner. This is separate from the bank account number.",
                 validationMessage: bankRecipientPhoneValidationMessage,
                 accent: bankAccentColor
             ) { newValue in
@@ -5946,9 +6071,6 @@ private struct AddBeneficiarySheet: View {
                 icon: "number",
                 placeholder: requiresSwiftRecipientDetails ? "Account number or IBAN" : "Full account number",
                 text: $accountNumber,
-                hint: requiresSwiftRecipientDetails ?
-                    "Enter the full account number or IBAN exactly as it appears on bank records." :
-                    "Enter the full account number without spaces or dashes.",
                 isRequired: true,
                 accent: bankAccentColor,
                 keyboardType: .asciiCapable,
@@ -5963,10 +6085,6 @@ private struct AddBeneficiarySheet: View {
                 } else {
                     invalidateBankRecipientVerification()
                 }
-            }
-
-            if isUSRoutingBankRoute {
-                usRecipientAddressSection
             }
         }
     }
@@ -6188,7 +6306,7 @@ private struct AddBeneficiarySheet: View {
                         viewModel.errorMessage = nil
                     } else if let message = verification?.reasonMessage?.trimmedNonEmpty,
                               verification?.canProceed == false {
-                        localErrorMessage = message
+                        localErrorMessage = AppErrorMapper.neutralizingPartnerNames(message)
                     }
                 }
             } label: {
@@ -6252,7 +6370,7 @@ private struct AddBeneficiarySheet: View {
                         )
                         .font(.footnote)
                     } else if let message = verification.reasonMessage?.trimmedNonEmpty {
-                        Text(message)
+                        Text(AppErrorMapper.neutralizingPartnerNames(message))
                             .font(.footnote)
                             .foregroundStyle(.red)
 
@@ -6272,8 +6390,10 @@ private struct AddBeneficiarySheet: View {
                             Text(
                                 isPendingRoute
                                     ? "You can save this recipient now as pending until the provider can confirm the number. Quote and Send stay locked."
-                                    : (verification.reasonMessage?.trimmedNonEmpty
-                                        ?? "Confirm the recipient's name with them before saving. Provider name lookup is only available for Nigeria and Ghana.")
+                                    : AppErrorMapper.neutralizingPartnerNames(
+                                        verification.reasonMessage?.trimmedNonEmpty
+                                            ?? "Confirm the recipient's name with them before saving. Provider name lookup is only available for Nigeria and Ghana."
+                                    )
                             )
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
@@ -6293,7 +6413,12 @@ private struct AddBeneficiarySheet: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(verification.isTemporaryRouteCheckUnavailable ? "Verification temporarily unavailable" : "Number not verified")
                                 .font(.footnote.weight(.semibold))
-                            Text(verification.reasonMessage?.trimmedNonEmpty ?? "Check the number and mobile-money network, then try again.")
+                            Text(
+                                AppErrorMapper.neutralizingPartnerNames(
+                                    verification.reasonMessage?.trimmedNonEmpty
+                                        ?? "Check the number and mobile-money network, then try again."
+                                )
+                            )
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
@@ -6362,10 +6487,6 @@ private struct AddBeneficiarySheet: View {
     @ViewBuilder
     private var bankRecipientVerificationSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Confirm with payment partner")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
             Button {
                 localErrorMessage = nil
                 let requestedCountry = country
@@ -6374,7 +6495,7 @@ private struct AddBeneficiarySheet: View {
                 let requestedChannel = effectiveBankProviderChannel
                 let requestedPhone = bankRecipientPhoneE164
                 let requestedEmail = requiresSwiftRecipientDetails ? normalizedRecipientEmail : nil
-                let requestedAddress = (requiresSwiftRecipientDetails || isUSRoutingBankRoute) ? normalizedRecipientAddress : nil
+                let requestedAddress = requiresSwiftRecipientDetails ? normalizedRecipientAddress : nil
                 let requestedInstitutionAddress = requiresSwiftRecipientDetails ? normalizedInstitutionAddress : nil
                 let requestGeneration = bankRecipientVerificationGeneration
                 Task {
@@ -6407,7 +6528,7 @@ private struct AddBeneficiarySheet: View {
                     didConfirmBankRecipient = false
                     if let message = verification?.reasonMessage?.trimmedNonEmpty,
                        verification?.canProceed == false {
-                        localErrorMessage = message
+                        localErrorMessage = AppErrorMapper.neutralizingPartnerNames(message)
                     }
                 }
             } label: {
@@ -6461,7 +6582,7 @@ private struct AddBeneficiarySheet: View {
                         )
                         .font(.footnote)
                     } else if let message = verification.reasonMessage?.trimmedNonEmpty {
-                        Text(message)
+                        Text(AppErrorMapper.neutralizingPartnerNames(message))
                             .font(.footnote)
                             .foregroundStyle(.red)
 
@@ -6474,21 +6595,13 @@ private struct AddBeneficiarySheet: View {
                 } else if verification.canProceed {
                     let hasRoutingDetailsOnly = verification.matchLevel?.trimmedNonEmpty == "ROUTING_DETAILS_CONFIRMED"
                     let hasSwiftInstitutionValidation = verification.matchLevel?.trimmedNonEmpty == "SWIFT_INSTITUTION_VALIDATED"
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "checkmark.seal.fill")
-                            .foregroundStyle(.green)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(
-                                hasRoutingDetailsOnly ? "Bank institution confirmed" :
-                                (hasSwiftInstitutionValidation ? "SWIFT institution confirmed" : "Bank details received")
-                            )
-                                .font(.footnote.weight(.semibold))
-                            Text("The account and account holder were not verified. Confirm the details directly with the recipient before saving.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                    }
+                    Label(
+                        hasRoutingDetailsOnly ? "Bank institution confirmed" :
+                        (hasSwiftInstitutionValidation ? "SWIFT institution confirmed" : "Bank details received"),
+                        systemImage: "checkmark.seal.fill"
+                    )
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.green)
 
                     Toggle(
                         "I confirmed these bank details with the recipient.",
@@ -6496,14 +6609,10 @@ private struct AddBeneficiarySheet: View {
                     )
                     .font(.footnote)
                 } else if let message = verification.reasonMessage?.trimmedNonEmpty {
-                    Text(message)
+                    Text(AppErrorMapper.neutralizingPartnerNames(message))
                         .font(.footnote)
                         .foregroundStyle(.red)
                 }
-            } else {
-                Text("Verify the account before saving. The payment partner will check it again before any transfer is funded.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
             }
         }
         .padding(12)
@@ -6515,16 +6624,9 @@ private struct AddBeneficiarySheet: View {
 
     @ViewBuilder
     private var bankRailSelector: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                bankRailOptionCard(.local)
-                bankRailOptionCard(.internationalSwift)
-            }
-
-            Text(bankRouteGuidanceText)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 10) {
+            bankRailOptionCard(.local)
+            bankRailOptionCard(.internationalSwift)
         }
     }
 
@@ -6534,29 +6636,21 @@ private struct AddBeneficiarySheet: View {
         Button {
             bankRail = rail
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Image(systemName: rail == .local ? "building.columns.fill" : "globe.americas.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(isSelected ? bankAccentColor : .secondary)
-                    Spacer(minLength: 0)
-                    if isSelected {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(bankAccentColor)
-                    }
-                }
-
+            HStack(spacing: 8) {
+                Image(systemName: rail == .local ? "building.columns.fill" : "globe.americas.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(isSelected ? bankAccentColor : .secondary)
                 Text(rail.title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
-
-                Text(rail == .local ? "Supported local bank corridors" : "USD international wire / SWIFT")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(bankAccentColor)
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(isSelected ? bankAccentColor.opacity(0.10) : Color(.tertiarySystemGroupedBackground))
@@ -6573,33 +6667,11 @@ private struct AddBeneficiarySheet: View {
     @ViewBuilder
     private var swiftRecipientDetailsSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "info.circle.fill")
-                    .foregroundStyle(bankAccentColor)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Required for international wires")
-                        .font(.subheadline.weight(.semibold))
-                    Text("SWIFT payouts need the recipient's contact details and the bank's official mailing address.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(bankAccentColor.opacity(0.08))
-            )
-
-            swiftRequirementChecklist
-
             WalletFormField(
                 title: "Recipient email",
                 icon: "envelope.fill",
                 placeholder: "recipient@example.com",
                 text: $recipientEmail,
-                hint: "Used for payout notifications and compliance checks.",
                 validationMessage: recipientEmailValidationMessage,
                 validationTone: .warning,
                 isRequired: true,
@@ -6615,7 +6687,6 @@ private struct AddBeneficiarySheet: View {
                 icon: "mappin.and.ellipse",
                 placeholder: "Street, city, country",
                 text: $recipientAddress,
-                hint: "Street, city, and country where the account holder receives mail.",
                 isRequired: true,
                 accent: bankAccentColor
             ) { _ in
@@ -6627,9 +6698,8 @@ private struct AddBeneficiarySheet: View {
             WalletFormTextArea(
                 title: "Bank official address",
                 icon: "building.2.fill",
-                placeholder: "Official mailing address from the bank website",
+                placeholder: "Head-office / published mailing address",
                 text: $institutionAddress,
-                hint: "Use the bank's published head-office or official mailing address.",
                 isRequired: true,
                 accent: bankAccentColor
             ) { _ in
@@ -6643,7 +6713,6 @@ private struct AddBeneficiarySheet: View {
                 icon: "arrow.left.arrow.right",
                 placeholder: "e.g. Citibank N.A. New York",
                 text: $correspondentBankName,
-                hint: "The intermediary bank in the recipient bank's USD wire instructions.",
                 isRequired: true,
                 accent: bankAccentColor
             ) { _ in
@@ -6651,11 +6720,10 @@ private struct AddBeneficiarySheet: View {
             }
 
             WalletFormField(
-                title: "Correspondent bank account number",
+                title: "Correspondent account number",
                 icon: "number",
-                placeholder: "Account the recipient bank holds there",
+                placeholder: "Correspondent account number",
                 text: $correspondentBankAccountNumber,
-                hint: "Ask the recipient's bank for its USD correspondent account if it is not published.",
                 isRequired: true,
                 accent: bankAccentColor,
                 keyboardType: .asciiCapable,
@@ -6663,83 +6731,7 @@ private struct AddBeneficiarySheet: View {
             ) { _ in
                 invalidateBankRecipientVerification()
             }
-
-            Label(
-                "Do not use a branch address unless it is the bank's official published address.",
-                systemImage: "exclamationmark.triangle.fill"
-            )
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-
-            Label(
-                "Your transaction invoice is created securely after the transfer is submitted and emailed to your account.",
-                systemImage: "checkmark.seal.fill"
-            )
-            .font(.footnote)
-            .foregroundStyle(.secondary)
         }
-    }
-
-    @ViewBuilder
-    private var swiftRequirementChecklist: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("What's needed")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            swiftRequirementRow(
-                "Recipient email",
-                isComplete: !normalizedRecipientEmail.isEmpty && recipientEmailValidationMessage == nil
-            )
-            swiftRequirementRow(
-                "Recipient address",
-                isComplete: !normalizedRecipientAddress.isEmpty
-            )
-            swiftRequirementRow(
-                "Bank official address",
-                isComplete: !normalizedInstitutionAddress.isEmpty
-            )
-            swiftRequirementRow(
-                "Correspondent bank",
-                isComplete: !normalizedCorrespondentBankName.isEmpty &&
-                    !normalizedCorrespondentBankAccountNumber.isEmpty
-            )
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color(.tertiarySystemGroupedBackground))
-        )
-    }
-
-    @ViewBuilder
-    private func swiftRequirementRow(_ title: String, isComplete: Bool) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: isComplete ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(isComplete ? .green : .secondary)
-            Text(title)
-                .font(.footnote)
-                .foregroundStyle(isComplete ? .primary : .secondary)
-            Spacer(minLength: 0)
-        }
-    }
-
-    @ViewBuilder
-    private var usRecipientAddressSection: some View {
-        WalletFormTextArea(
-            title: "Recipient address (optional)",
-            icon: "mappin.and.ellipse",
-            placeholder: "Street, city, state, ZIP",
-            text: $recipientAddress,
-            hint: "This is the recipient's address, not a bank branch address. Optional for the U.S. routing-number route.",
-            isRequired: false,
-            accent: bankAccentColor
-        ) { _ in
-            invalidateBankRecipientVerification()
-        }
-
-        addressLookupButton(for: .recipient)
     }
 
     @ViewBuilder
@@ -6768,42 +6760,13 @@ private struct AddBeneficiarySheet: View {
     @ViewBuilder
     private var bankInstitutionSection: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: bankRail == .internationalSwift ? "globe" : (bankCountryCode == "US" ? "number.square.fill" : "network"))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(bankAccentColor)
-                    .frame(width: 28, height: 28)
-                    .background(Circle().fill(bankAccentColor.opacity(0.12)))
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(bankRail == .internationalSwift ? "SWIFT institution" : "Bank details")
-                        .font(.subheadline.weight(.semibold))
-                    Text(bankInstitutionGuidanceText)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if isLoadingBankInstitutions {
-                    Spacer(minLength: 0)
-                    ProgressView()
-                }
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(bankAccentColor.opacity(0.07))
-            )
-
-            if !isUSRoutingBankRoute, !codedBankInstitutions.isEmpty {
+            if (usesLocalBankCatalog && !codedBankInstitutions.isEmpty) || showsSwiftBankCatalog {
                 WalletPickerFormField(
-                    title: "Bank list",
+                    title: usesLocalBankCatalog ? "Bank" : "Bank / institution",
                     icon: "building.columns.fill",
                     value: selectedBankInstitutionLabel,
-                    placeholder: "Select listed bank",
-                    hint: "Choose a supported bank when available.",
-                    isRequired: bankRail == .local && !codedBankInstitutions.isEmpty,
+                    placeholder: "Select bank",
+                    isRequired: true,
                     accent: bankAccentColor
                 ) {
                     showBankInstitutionPicker = true
@@ -6815,91 +6778,141 @@ private struct AddBeneficiarySheet: View {
                         institutions: codedBankInstitutions,
                         displayName: bankInstitutionDisplayName
                     ) { selectedCode in
+                        usesManualSwiftBic = false
                         syncSelectedBankInstitution(selectedCode)
                         invalidateBankRecipientVerification()
                     }
                 }
-            }
 
-            WalletFormField(
-                title: bankCodeFieldTitle,
-                icon: "number.square.fill",
-                placeholder: bankCodePlaceholder,
-                text: $institutionCode,
-                validationMessage: bankInstitutionCodeValidationMessage,
-                validationTone: .warning,
-                isRequired: true,
-                accent: bankAccentColor,
-                textInputAutocapitalization: .characters,
-                monospace: true,
-                trailingAccessory: bankCodeLengthAccessory
-            ) { newValue in
-                let sanitized = bankCountryCode == "US" ?
-                    newValue.filter(\.isNumber) :
-                    newValue.uppercased().filter { $0.isLetter || $0.isNumber }
-                if sanitized != newValue {
-                    institutionCode = sanitized
-                } else {
-                    bankCodeResolutionMessage = nil
-                }
-                invalidateBankRecipientVerification()
-            }
-
-            HStack(spacing: 10) {
-                Button {
-                    Task { await resolveBankCodeIfNeeded() }
-                } label: {
-                    Label(
-                        isResolvingBankCode ? "Resolving..." : "Resolve bank name",
-                        systemImage: "magnifyingglass.circle"
-                    )
+                if bankRail == .internationalSwift, !codedBankInstitutions.isEmpty {
+                    Button("Enter SWIFT/BIC manually") {
+                        usesManualSwiftBic = true
+                        institutionCode = ""
+                        bankName = ""
+                        bankCodeResolutionMessage = nil
+                        invalidateBankRecipientVerification()
+                    }
                     .font(.footnote.weight(.semibold))
-                    .frame(maxWidth: .infinity)
+                    .tint(bankAccentColor)
                 }
-                .buttonStyle(.bordered)
-                .tint(bankAccentColor)
-                .disabled(isResolvingBankCode || sanitizedBankInstitutionCode.isEmpty || bankInstitutionCodeValidationMessage != nil)
+            }
 
-                if !isUSRoutingBankRoute {
-                    Button {
-                        Task { await loadBankInstitutionsIfNeeded(forceRefresh: true) }
-                    } label: {
-                        Label("Refresh", systemImage: "arrow.clockwise")
+            if showsManualInstitutionCodeField {
+                WalletFormField(
+                    title: bankCodeFieldTitle,
+                    icon: "number.square.fill",
+                    placeholder: bankCodePlaceholder,
+                    text: $institutionCode,
+                    validationMessage: bankInstitutionCodeValidationMessage,
+                    validationTone: .warning,
+                    isRequired: true,
+                    accent: bankAccentColor,
+                    textInputAutocapitalization: .characters,
+                    monospace: true,
+                    trailingAccessory: bankCodeLengthAccessory
+                ) { newValue in
+                    let sanitized = bankCountryCode == "US" ?
+                        newValue.filter(\.isNumber) :
+                        newValue.uppercased().filter { $0.isLetter || $0.isNumber }
+                    if sanitized != newValue {
+                        institutionCode = sanitized
+                    } else {
+                        bankCodeResolutionMessage = nil
+                    }
+                    invalidateBankRecipientVerification()
+                }
+
+                if bankRail == .internationalSwift, !codedBankInstitutions.isEmpty, usesManualSwiftBic {
+                    Button("Choose from bank list") {
+                        usesManualSwiftBic = false
+                        bankCodeResolutionMessage = nil
+                        reconcileSelectedBankInstitution()
+                        invalidateBankRecipientVerification()
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .tint(bankAccentColor)
+                }
+            }
+
+            if showsResolveBankNameAction || (!isUSRoutingBankRoute && usesLocalBankCatalog) {
+                HStack(spacing: 10) {
+                    if showsResolveBankNameAction {
+                        Button {
+                            Task { await resolveBankCodeIfNeeded() }
+                        } label: {
+                            Label(
+                                isResolvingBankCode ? "Resolving..." : "Resolve bank name",
+                                systemImage: "magnifyingglass.circle"
+                            )
                             .font(.footnote.weight(.semibold))
                             .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(bankAccentColor)
+                        .disabled(
+                            isResolvingBankCode ||
+                                sanitizedBankInstitutionCode.isEmpty ||
+                                bankInstitutionCodeValidationMessage != nil
+                        )
                     }
-                    .buttonStyle(.bordered)
-                    .tint(bankAccentColor)
-                    .disabled(isLoadingBankInstitutions)
+
+                    if !isUSRoutingBankRoute {
+                        Button {
+                            Task { await loadBankInstitutionsIfNeeded(forceRefresh: true) }
+                        } label: {
+                            if showsResolveBankNameAction {
+                                Label("Refresh", systemImage: "arrow.clockwise")
+                                    .font(.footnote.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                            } else {
+                                Label(
+                                    isLoadingBankInstitutions ? "Loading..." : "Refresh",
+                                    systemImage: "arrow.clockwise"
+                                )
+                                .font(.footnote.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(bankAccentColor)
+                        .disabled(isLoadingBankInstitutions)
+                    }
                 }
+            }
+
+            if isLoadingBankInstitutions, usesLocalBankCatalog || bankRail == .internationalSwift {
+                ProgressView()
             }
 
             if let bankCodeResolutionMessage {
                 Label(
                     bankCodeResolutionMessage,
-                    systemImage: bankName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
+                    systemImage: bankName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?
+                        "exclamationmark.triangle.fill" : "checkmark.circle.fill"
                 )
                 .font(.footnote)
-                .foregroundStyle(bankName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .orange : .secondary)
-            } else if let bankInstitutionErrorMessage {
-                Label(bankInstitutionErrorMessage, systemImage: "info.circle.fill")
+                .foregroundStyle(
+                    bankName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .orange : .secondary
+                )
+            } else if let bankInstitutionErrorMessage,
+                      bankInstitutionCodeValidationMessage == nil {
+                Label(bankInstitutionErrorMessage, systemImage: "exclamationmark.circle")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
 
-            WalletFormField(
-                title: "Bank name",
-                icon: "building.columns.fill",
-                placeholder: "Resolved or enter manually",
-                text: $bankName,
-                hint: isUSRoutingBankRoute ?
-                    "Resolve from the routing number or enter the bank name manually." :
-                    "Auto-filled when you pick or resolve a supported institution.",
-                isRequired: isUSRoutingBankRoute,
-                accent: bankAccentColor,
-                textInputAutocapitalization: .words
-            ) { _ in
-                invalidateBankRecipientVerification()
+            if showsEditableBankNameField {
+                WalletFormField(
+                    title: "Bank name",
+                    icon: "building.columns.fill",
+                    placeholder: isUSRoutingBankRoute ? "Resolve or enter bank name" : "Bank name",
+                    text: $bankName,
+                    isRequired: isUSRoutingBankRoute,
+                    accent: bankAccentColor,
+                    textInputAutocapitalization: .words
+                ) { _ in
+                    invalidateBankRecipientVerification()
+                }
             }
         }
     }
@@ -6958,31 +6971,26 @@ private struct AddBeneficiarySheet: View {
                 $0.institutionCode?.trimmedNonEmpty != nil || $0.institutionName?.trimmedNonEmpty != nil
             }
             if bankInstitutions.isEmpty {
-                bankInstitutionErrorMessage = bankRail == .internationalSwift
-                    ? "No SWIFT institution list was returned for \(country). Enter a valid SWIFT/BIC code."
-                    : "The payment partner did not return a supported bank list for \(country). Refresh the list before saving this recipient."
+                if bankRail == .internationalSwift {
+                    usesManualSwiftBic = true
+                    bankInstitutionErrorMessage = "No SWIFT institution list for \(country). Enter the SWIFT/BIC code."
+                } else {
+                    bankInstitutionErrorMessage = "No supported bank list for \(country). Refresh and try again."
+                }
                 return
             }
-            if loadedChannel == "SWIFT" {
-                bankInstitutionErrorMessage = "Showing SWIFT/BIC institutions for \(country)."
-            }
             reconcileSelectedBankInstitution()
+            if bankRail == .internationalSwift,
+               !sanitizedBankInstitutionCode.isEmpty,
+               selectedListedBankInstitution == nil {
+                usesManualSwiftBic = true
+            }
         } catch {
             guard payoutKind == .bankAccount, bankInstitutionRequestKey == requestKey else { return }
             bankInstitutionCountryCode = requestKey
             bankInstitutions = []
             bankInstitutionErrorMessage = AppErrorMapper.message(from: error)
         }
-    }
-
-    private var bankInstitutionGuidanceText: String {
-        if isUSRoutingBankRoute {
-            return "Enter the recipient's 9-digit routing number, then resolve or enter the bank name. A bank list and branch address are not needed."
-        }
-        if bankRail == .internationalSwift {
-            return "Choose a listed SWIFT institution when available, or enter the SWIFT/BIC code."
-        }
-        return "Choose a supported local bank. The payment partner validates the selected bank code before this recipient can be saved."
     }
 
     @MainActor
@@ -7056,6 +7064,7 @@ private struct AddBeneficiarySheet: View {
         bankInstitutionCountryCode = ""
         bankInstitutionErrorMessage = nil
         bankCodeResolutionMessage = nil
+        usesManualSwiftBic = false
     }
 
     private static func resolvedBankRail(for beneficiary: BeneficiaryRecord) -> BankTransferRail {
@@ -7102,7 +7111,7 @@ private struct AddBeneficiarySheet: View {
                 localErrorMessage = nil
                 Task {
                     if payoutKind == .bankAccount {
-                        let savedRecipientAddress = (requiresSwiftRecipientDetails || isUSRoutingBankRoute) ?
+                        let savedRecipientAddress = requiresSwiftRecipientDetails ?
                             normalizedRecipientAddress :
                             nil
                         let verifiedName = bankRecipientVerification?.providerAccountName?.trimmedNonEmpty
@@ -7185,13 +7194,11 @@ private struct AddBeneficiarySheet: View {
             .tint(payoutKind == .bankAccount ? bankAccentColor : mobileMoneyAccentColor)
             .disabled(!canSubmit)
 
-            Text(
-                payoutKind == .mobileMoney ?
-                    "Verified recipients stay verified unless their details change. Transfer safety checks still apply." :
-                    (isEditing ? "Updates apply to future sends on this recipient." : "Next: select this recipient for a transfer.")
-            )
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+            if payoutKind == .mobileMoney {
+                Text("Verified recipients stay verified unless their details change. Transfer safety checks still apply.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(.horizontal, 16)
         .padding(.top, 10)

@@ -47,7 +47,7 @@ final class AfriexLiveModeRepository {
             throw NSError(
                 domain: "AfriexLiveModeRepository",
                 code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "Afriex customer id was not returned."]
+                userInfo: [NSLocalizedDescriptionKey: "Payment partner customer id was not returned."]
             )
         }
         return AfriexCustomerEnsureResult(
