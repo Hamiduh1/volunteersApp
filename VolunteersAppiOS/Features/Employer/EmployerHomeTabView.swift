@@ -234,6 +234,12 @@ struct EmployerHomeTabView: View {
             if path.last != .live {
                 path.append(.live)
             }
+        case .mindLoom:
+            showDrawer = false
+            if path.last != .mindLoom {
+                path.append(.mindLoom)
+            }
+            deepLinkManager.consume(requestId: request.id)
         case .stripeConnectOnboarding:
             break
         }

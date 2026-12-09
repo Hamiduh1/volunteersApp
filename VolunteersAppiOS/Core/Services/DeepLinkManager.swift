@@ -13,6 +13,7 @@ enum AppDeepLinkDestination: Equatable {
     case blindDate(referrerUid: String?)
     case stripeConnectOnboarding(outcome: StripeConnectRedirectOutcome)
     case liveSession(sessionId: String, hostId: String?, accessToken: String?)
+    case mindLoom(authorId: String?, postId: String?)
 }
 
 struct AppDeepLinkRequest: Equatable, Identifiable {
@@ -107,6 +108,35 @@ final class DeepLinkManager: ObservableObject {
         )
     }
 
+    /// Opens MindLoom for a creator post notification (non-live).
+    func openMindLoom(authorId: String? = nil, postId: String? = nil) {
+        let cleanAuthorId = (authorId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPostId = (postId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let validAuthor = Self.isValidDocumentId(cleanAuthorId) ? cleanAuthorId : ""
+        let validPost = Self.isValidDocumentId(cleanPostId) ? cleanPostId : ""
+
+        var components = URLComponents()
+        components.scheme = "volunteersapp"
+        components.host = "mindloom"
+        var queryItems: [URLQueryItem] = []
+        if !validAuthor.isEmpty {
+            queryItems.append(URLQueryItem(name: "authorId", value: validAuthor))
+        }
+        if !validPost.isEmpty {
+            queryItems.append(URLQueryItem(name: "postId", value: validPost))
+        }
+        components.queryItems = queryItems.isEmpty ? nil : queryItems
+
+        let sourceURL = components.url ?? URL(string: "volunteersapp://mindloom")!
+        pendingRequest = AppDeepLinkRequest(
+            destination: .mindLoom(
+                authorId: validAuthor.isEmpty ? nil : validAuthor,
+                postId: validPost.isEmpty ? nil : validPost
+            ),
+            sourceURL: sourceURL
+        )
+    }
+
     private func parse(url: URL) -> AppDeepLinkDestination? {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return nil
@@ -168,6 +198,13 @@ final class DeepLinkManager: ObservableObject {
                 || normalizedPath == "/dating-loop"
                 || normalizedPath == "/datingloop" {
                 return .datingLoop(referrerUid: ref)
+            }
+            if host == "mindloom"
+                || (host == "join" && normalizedPath == "/mindloom")
+                || normalizedPath == "/mindloom" {
+                let authorId = validDocumentIdQueryValue(named: "authorid")
+                let postId = validDocumentIdQueryValue(named: "postid")
+                return .mindLoom(authorId: authorId, postId: postId)
             }
         }
 

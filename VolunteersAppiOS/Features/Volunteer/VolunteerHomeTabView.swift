@@ -298,6 +298,13 @@ struct VolunteerHomeTabView: View {
             showDrawer = false
             selectedTab = .live
             path.removeAll()
+        case .mindLoom:
+            showDrawer = false
+            selectedTab = .community
+            if path.last != .mindLoom {
+                path.append(.mindLoom)
+            }
+            deepLinkManager.consume(requestId: request.id)
         case .stripeConnectOnboarding:
             break
         }

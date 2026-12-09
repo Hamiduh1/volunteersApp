@@ -10,6 +10,12 @@ private struct MindLoomCreatorItem: Identifiable {
     let id: String
     let name: String
     let profileUrl: String?
+    let isLive: Bool
+}
+
+private enum MindLoomBrand {
+    static let gold = Color(red: 1.00, green: 0.70, blue: 0.00)
+    static let ink = Color(red: 0.12, green: 0.12, blue: 0.14)
 }
 
 private struct MindLoomCreatorThreadRoute: Hashable, Identifiable {
@@ -61,7 +67,6 @@ struct MindLoomFeedView: View {
     @AppStorage("mindloom.feed.scope") private var storedFeedScopeRawValue = MindLoomFeedScope.forYou.rawValue
     @State private var showComposer = false
     @State private var showSearch = false
-    @State private var bookmarkedPostIds: Set<String> = []
     @State private var activeCommentsPost: MindLoomPostRecord?
     @State private var activeEditPost: MindLoomPostRecord?
     @State private var editPostText = ""
@@ -78,21 +83,40 @@ struct MindLoomFeedView: View {
 
     private var creatorItems: [MindLoomCreatorItem] {
         var seen = Set<String>()
+        var liveAuthors = Set<String>()
         var output: [MindLoomCreatorItem] = []
         for post in viewModel.displayedPosts {
             let authorId = (post.authorId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !authorId.isEmpty, !seen.contains(authorId) else { continue }
+            guard !authorId.isEmpty else { continue }
+            if post.isLiveSessionPost {
+                liveAuthors.insert(authorId)
+            }
+            guard !seen.contains(authorId) else { continue }
             seen.insert(authorId)
             let cleanName = (post.authorName ?? "User").trimmingCharacters(in: .whitespacesAndNewlines)
             output.append(
                 MindLoomCreatorItem(
                     id: authorId,
                     name: cleanName.isEmpty ? "User" : cleanName,
-                    profileUrl: post.authorProfileUrl
+                    profileUrl: post.authorProfileUrl,
+                    isLive: false
                 )
             )
         }
-        return output
+        return output.map { item in
+            MindLoomCreatorItem(
+                id: item.id,
+                name: item.name,
+                profileUrl: item.profileUrl,
+                isLive: liveAuthors.contains(item.id)
+            )
+        }
+    }
+
+    private var currentUserProfileUrl: String? {
+        viewModel.displayedPosts
+            .first(where: { ($0.authorId ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == user.uid })?
+            .authorProfileUrl
     }
 
     private var indexedDisplayedPosts: [MindLoomIndexedPost] {
@@ -488,9 +512,18 @@ struct MindLoomFeedView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Back")
 
-                Text("MindLoom")
-                    .font(.system(size: 27, weight: .black, design: .rounded))
-                    .foregroundStyle(.primary)
+                HStack(spacing: 8) {
+                    BrandSymbolView(
+                        assetName: BrandAsset.hubMindLoom,
+                        fallbackSystemName: "sparkles.tv",
+                        size: 22,
+                        useTemplate: true,
+                        tint: MindLoomBrand.gold
+                    )
+                    Text("MindLoom")
+                        .font(.system(size: 24, weight: .bold, design: .rounded))
+                        .foregroundStyle(.primary)
+                }
 
                 Spacer(minLength: 0)
 
@@ -503,6 +536,7 @@ struct MindLoomFeedView: View {
                             .foregroundStyle(.primary)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Create post")
 
                     Button {
                         showSearch = true
@@ -512,6 +546,7 @@ struct MindLoomFeedView: View {
                             .foregroundStyle(.primary)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Search creators")
 
                     Button {
                         showLiveDestination = true
@@ -521,6 +556,7 @@ struct MindLoomFeedView: View {
                             .foregroundStyle(.primary)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Open live sessions")
                 }
             }
             .padding(.horizontal, 16)
@@ -537,28 +573,14 @@ struct MindLoomFeedView: View {
     @ViewBuilder
     private var feedSection: some View {
         VStack(spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("MindLoom Today")
-                        .font(.headline.weight(.bold))
-                        .foregroundStyle(.primary)
-                    Text("Swipe through creators, then drop into the feed.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
+            instagramScopePicker
+                .padding(.top, 12)
 
             instagramStoriesRow
                 .padding(.top, 12)
 
-            instagramScopePicker
-                .padding(.top, 10)
-
             instagramComposerPrompt
-                .padding(.top, 10)
+                .padding(.top, 12)
 
             if viewModel.isLoading && viewModel.posts.isEmpty {
                 MindLoomSkeletonFeedView()
@@ -568,11 +590,11 @@ struct MindLoomFeedView: View {
                 VStack(spacing: 14) {
                     Image(systemName: "sparkles.tv")
                         .font(.title2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(MindLoomBrand.gold)
                     Text(
                         viewModel.selectedScope == .following
                             ? "No posts yet from people you follow."
-                            : "No posts yet."
+                            : "No posts yet. Be the first to share."
                     )
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -590,6 +612,29 @@ struct MindLoomFeedView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(.black)
+                    } else {
+                        HStack(spacing: 10) {
+                            Button {
+                                openComposer()
+                            } label: {
+                                Text("Create")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.black)
+
+                            Button {
+                                showSearch = true
+                            } label: {
+                                Text("Find creators")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                            }
+                            .buttonStyle(.bordered)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 220)
@@ -632,33 +677,31 @@ struct MindLoomFeedView: View {
                 } label: {
                     VStack(spacing: 8) {
                         ZStack(alignment: .bottomTrailing) {
-                            Circle()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [Color.orange.opacity(0.90), Color.pink.opacity(0.85)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                                .frame(width: 68, height: 68)
+                            creatorAvatar(
+                                urlString: currentUserProfileUrl,
+                                size: 68,
+                                ringColor: MindLoomBrand.gold.opacity(0.90),
+                                ringWidth: 2.5
+                            )
 
                             Circle()
-                                .fill(Color.white)
+                                .fill(MindLoomBrand.ink)
                                 .frame(width: 24, height: 24)
                                 .overlay(
                                     Image(systemName: "plus")
                                         .font(.caption.weight(.bold))
-                                        .foregroundStyle(.black)
+                                        .foregroundStyle(.white)
                                 )
                                 .offset(x: 2, y: 2)
                         }
 
-                        Text("Create")
+                        Text("You")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.primary)
                     }
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Create a MindLoom post")
 
                 ForEach(creatorItems) { creator in
                     NavigationLink {
@@ -669,14 +712,25 @@ struct MindLoomFeedView: View {
                         )
                     } label: {
                         VStack(spacing: 8) {
-                            creatorAvatar(
-                                urlString: creator.profileUrl,
-                                size: 68,
-                                ringColor: Color.orange.opacity(0.85),
-                                ringWidth: 2.5
-                            )
+                            ZStack(alignment: .bottom) {
+                                creatorAvatar(
+                                    urlString: creator.profileUrl,
+                                    size: 68,
+                                    ringColor: creator.isLive ? Color.red.opacity(0.95) : MindLoomBrand.gold.opacity(0.88),
+                                    ringWidth: 2.5
+                                )
+                                if creator.isLive {
+                                    Text("LIVE")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(Color.red))
+                                        .offset(y: 6)
+                                }
+                            }
 
-                            Text(creator.name)
+                            Text(creator.id == user.uid ? "Your post" : creator.name)
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
@@ -684,6 +738,7 @@ struct MindLoomFeedView: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(creator.isLive ? "\(creator.name), live now" : creator.name)
                 }
             }
             .padding(.horizontal, 16)
@@ -723,32 +778,33 @@ struct MindLoomFeedView: View {
     private var instagramComposerPrompt: some View {
         HStack(spacing: 12) {
             creatorAvatar(
-                urlString: nil,
+                urlString: currentUserProfileUrl,
                 size: 38,
-                ringColor: Color.black.opacity(0.10),
-                ringWidth: 1
+                ringColor: MindLoomBrand.gold.opacity(0.55),
+                ringWidth: 1.5
             )
 
             Button {
                 openComposer()
             } label: {
                 HStack {
-                    Text("Share a thought, clip, or photo...")
+                    Text("Share a thought, clip, or photo…")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 0)
                     Text("Post")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(MindLoomBrand.ink)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
                 .background(
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(Color.black.opacity(0.05))
+                        .fill(Color(uiColor: .secondarySystemFill))
                 )
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Compose a MindLoom post")
         }
         .padding(.horizontal, 16)
     }
@@ -763,13 +819,12 @@ struct MindLoomFeedView: View {
         let isFollowingAuthor = viewModel.isFollowing(authorId)
         let isFollowUpdating = viewModel.isFollowUpdating(authorId)
         let isLiked = (post.likes ?? []).contains(user.uid)
-        let isBookmarked = bookmarkedPostIds.contains(postId)
         let likeCount = (post.likes ?? []).count
         let commentCount = post.commentsCount ?? 0
         let mediaType = (post.mediaType ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let mediaUrlText = (post.mediaUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let mediaURL = URL(string: mediaUrlText)
-        let hasMedia = post.isLiveReplayPost || post.isLiveSessionPost || isMediaThreadPost(type: mediaType, mediaUrlText: mediaUrlText)
+        let hasMedia = post.isLiveReplayPost || post.isLiveSessionPost || isImmersiveMediaPost(type: mediaType, mediaUrlText: mediaUrlText)
         let inlineVideoPostId = hasStablePostId ? postId : post.mindLoomStableRowId
         let displayName: String = {
             let cleaned = (post.authorName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -919,6 +974,8 @@ struct MindLoomFeedView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!hasStablePostId || viewModel.likingPostIds.contains(postId))
+                .accessibilityLabel(isLiked ? "Unlike post" : "Like post")
+                .accessibilityValue("\(likeCount) likes")
 
                 Button {
                     activeCommentsPost = post
@@ -928,26 +985,12 @@ struct MindLoomFeedView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!hasStablePostId)
+                .accessibilityLabel("Comments")
+                .accessibilityValue("\(commentCount) comments")
 
                 feedShareButton(for: post, postKey: inlineVideoPostId, authorName: displayName)
 
                 Spacer(minLength: 0)
-
-                Button {
-                    guard !postId.isEmpty else { return }
-                    if isBookmarked {
-                        bookmarkedPostIds.remove(postId)
-                    } else {
-                        bookmarkedPostIds.insert(postId)
-                    }
-                } label: {
-                    instagramFeedActionIcon(
-                        systemImage: isBookmarked ? "bookmark.fill" : "bookmark",
-                        tint: isBookmarked ? .orange : .primary
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(!hasStablePostId)
             }
             .padding(.horizontal, 16)
 
@@ -980,7 +1023,10 @@ struct MindLoomFeedView: View {
                     Button {
                         openMediaViewer(for: post)
                     } label: {
-                        Label("Open full screen", systemImage: "arrow.up.left.and.arrow.down.right")
+                        Label(
+                            (post.isLiveSessionPost || post.isLiveReplayPost) ? "Watch full screen" : "Open full screen",
+                            systemImage: "arrow.up.left.and.arrow.down.right"
+                        )
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                     }
@@ -1136,27 +1182,27 @@ struct MindLoomFeedView: View {
         ZStack(alignment: .bottomLeading) {
             LinearGradient(
                 colors: [
-                    Color(red: 0.97, green: 0.78, blue: 0.54),
-                    Color(red: 0.96, green: 0.90, blue: 0.78)
+                    MindLoomBrand.gold.opacity(0.28),
+                    Color(uiColor: .secondarySystemFill)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
 
-            VStack(alignment: .leading, spacing: 12) {
-                Image(systemName: "quote.opening")
+            VStack(alignment: .leading, spacing: 10) {
+                Image(systemName: "text.quote")
                     .font(.title3.weight(.bold))
-                    .foregroundStyle(Color.black.opacity(0.55))
+                    .foregroundStyle(MindLoomBrand.gold)
                 Text(caption)
                     .font(.title3.weight(.semibold))
-                    .foregroundStyle(Color.black.opacity(0.82))
-                    .lineLimit(6)
+                    .foregroundStyle(MindLoomBrand.ink)
+                    .lineLimit(5)
             }
-            .padding(22)
+            .padding(20)
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 220)
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .frame(minHeight: 140, maxHeight: 200)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .padding(.horizontal, 16)
     }
 
@@ -1205,11 +1251,18 @@ struct MindLoomFeedView: View {
     }
 
     private func openMediaViewer(for post: MindLoomPostRecord) {
+        // Live/replay cards must open the live room — the immersive image/video
+        // viewer cannot play LIVE_* posts and used to show an empty gradient.
+        if post.isLiveSessionPost || post.isLiveReplayPost {
+            openLiveSession(for: post)
+            return
+        }
+
         activeInlineVideoPostId = nil
         let mediaPosts = viewModel.displayedPosts.filter { candidate in
             let type = (candidate.mediaType ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
             let mediaUrl = (candidate.mediaUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return isMediaThreadPost(type: type, mediaUrlText: mediaUrl)
+            return isImmersiveMediaPost(type: type, mediaUrlText: mediaUrl)
         }
 
         let selectedId = feedPostIdentity(post)
@@ -1261,10 +1314,8 @@ struct MindLoomFeedView: View {
         ]
     }
 
-    private func isMediaThreadPost(type: String, mediaUrlText: String) -> Bool {
+    private func isImmersiveMediaPost(type: String, mediaUrlText: String) -> Bool {
         let normalizedType = type.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        if normalizedType == "LIVE_REPLAY" { return true }
-        if normalizedType == "LIVE_SESSION" { return true }
         guard !mediaUrlText.isEmpty else { return false }
         return normalizedType == "IMAGE" || normalizedType == "VIDEO" || normalizedType == "DOCUMENT"
     }
@@ -1581,6 +1632,7 @@ struct MindLoomCommentsSheet: View {
     @State private var pendingBlock: MindLoomBlockCandidate?
     @State private var pendingDeleteComment: MindLoomCommentRecord?
     @State private var showTerms = false
+    @State private var pendingCommentAfterTerms: String?
 
     private var postAuthorId: String {
         (post.authorId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1686,7 +1738,22 @@ struct MindLoomCommentsSheet: View {
                 await onSubmitReport(target, reason, details, alsoBlock)
             }
         }
-        .sheet(isPresented: $showTerms) {
+        .sheet(isPresented: $showTerms, onDismiss: {
+            guard let text = pendingCommentAfterTerms?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty,
+                  CommunityTermsAcceptance.isAccepted(uid: currentUserId) else {
+                pendingCommentAfterTerms = nil
+                return
+            }
+            pendingCommentAfterTerms = nil
+            commentText = ""
+            Task {
+                isSubmittingComment = true
+                await onPostComment(text)
+                isSubmittingComment = false
+            }
+        }) {
             CommunityTermsSheet {
                 CommunityTermsAcceptance.accept(uid: currentUserId)
             }
@@ -1827,6 +1894,7 @@ struct MindLoomCommentsSheet: View {
                     let text = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !text.isEmpty else { return }
                     guard CommunityTermsAcceptance.isAccepted(uid: currentUserId) else {
+                        pendingCommentAfterTerms = text
                         showTerms = true
                         return
                     }
@@ -2335,15 +2403,15 @@ private struct MindLoomSkeletonFeedView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Circle()
-                    .fill(Color.white.opacity(0.10))
+                    .fill(Color(uiColor: .tertiarySystemFill))
                     .frame(width: 36, height: 36)
 
                 VStack(alignment: .leading, spacing: 6) {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color.white.opacity(0.10))
+                        .fill(Color(uiColor: .tertiarySystemFill))
                         .frame(width: 140, height: 12)
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color.white.opacity(0.08))
+                        .fill(Color(uiColor: .quaternarySystemFill))
                         .frame(width: 90, height: 10)
                 }
 
@@ -2351,26 +2419,22 @@ private struct MindLoomSkeletonFeedView: View {
             }
 
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.white.opacity(0.08))
+                .fill(Color(uiColor: .tertiarySystemFill))
                 .frame(height: 180)
 
             VStack(alignment: .leading, spacing: 8) {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.white.opacity(0.10))
+                    .fill(Color(uiColor: .tertiarySystemFill))
                     .frame(height: 12)
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.white.opacity(0.08))
+                    .fill(Color(uiColor: .quaternarySystemFill))
                     .frame(width: 220, height: 12)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .background(Color.white.opacity(0.07))
+        .background(Color(uiColor: .secondarySystemFill))
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(Color.white.opacity(0.14), lineWidth: 1)
-        )
         .overlay(shimmerOverlay.mask(RoundedRectangle(cornerRadius: 18, style: .continuous)))
     }
 
@@ -2380,7 +2444,7 @@ private struct MindLoomSkeletonFeedView: View {
             LinearGradient(
                 colors: [
                     Color.white.opacity(0.0),
-                    Color.white.opacity(0.18),
+                    Color.white.opacity(0.35),
                     Color.white.opacity(0.0)
                 ],
                 startPoint: .top,
@@ -2391,6 +2455,5 @@ private struct MindLoomSkeletonFeedView: View {
             .animation(.linear(duration: 1.2).repeatForever(autoreverses: false), value: isAnimating)
         }
         .allowsHitTesting(false)
-        .blendMode(.plusLighter)
     }
 }

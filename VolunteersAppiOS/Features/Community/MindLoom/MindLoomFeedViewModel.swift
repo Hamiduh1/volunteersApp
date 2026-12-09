@@ -246,7 +246,6 @@ final class MindLoomFeedViewModel: ObservableObject {
                 try await repository.toggleMindLoomLike(post: post, uid: uid)
                 await MainActor.run {
                     self.setLiking(postId, isActive: false)
-                    self.statusMessage = currentlyLiked ? "Like removed." : "Post liked."
                 }
             } catch {
                 await MainActor.run {
@@ -497,7 +496,6 @@ final class MindLoomFeedViewModel: ObservableObject {
                 targetUid: cleanAuthorId,
                 follow: !wasFollowing
             )
-            statusMessage = wasFollowing ? "Unfollowed." : "Following."
         } catch {
             if wasFollowing {
                 followingIds.insert(cleanAuthorId)

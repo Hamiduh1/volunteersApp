@@ -23,6 +23,7 @@ final class MindLoomProfileViewModel: ObservableObject {
     private var sentInvitationsListener: ListenerRegistration?
     private var currentUserId: String?
 
+    /// Photo/video/document posts that the immersive viewer can actually play.
     var mediaThreadPosts: [MindLoomPostRecord] {
         posts.filter { post in
             let mediaType = (post.mediaType ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
@@ -30,6 +31,11 @@ final class MindLoomProfileViewModel: ObservableObject {
             guard !mediaUrl.isEmpty else { return false }
             return mediaType == "IMAGE" || mediaType == "VIDEO" || mediaType == "DOCUMENT"
         }
+    }
+
+    /// All creator posts for the profile showcase (text, live, and media).
+    var showcasePosts: [MindLoomPostRecord] {
+        posts
     }
 
     func startObservers(currentUserId: String) {
@@ -121,7 +127,6 @@ final class MindLoomProfileViewModel: ObservableObject {
         do {
             try await repository.setFollow(currentUid: currentUserId, targetUid: authorId, follow: followTarget)
             await refresh(authorId: authorId, currentUserId: currentUserId)
-            statusMessage = followTarget ? "Following." : "Unfollowed."
         } catch {
             errorMessage = AppErrorMapper.message(from: error)
         }
@@ -171,7 +176,6 @@ final class MindLoomProfileViewModel: ObservableObject {
                 try await repository.toggleMindLoomLike(post: post, uid: uid)
                 await MainActor.run {
                     self.setLiking(postId, isActive: false)
-                    self.statusMessage = currentlyLiked ? "Like removed." : "Post liked."
                 }
             } catch {
                 await MainActor.run {

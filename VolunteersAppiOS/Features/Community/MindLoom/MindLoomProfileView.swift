@@ -77,9 +77,11 @@ struct MindLoomProfileView: View {
     let currentUserId: String
     let currentUser: AppSessionUser?
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var deepLinkManager: DeepLinkManager
     @StateObject private var viewModel = MindLoomProfileViewModel()
     @State private var activeMediaStartIndex: Int?
     @State private var activeProfileRoute: MindLoomProfileNavigationRoute?
+    @State private var activeShowcaseCommentsPost: MindLoomPostRecord?
     @State private var profileReportTarget: ContentReportTarget?
     @State private var confirmBlockProfile = false
     @AppStorage("mindloom.profile.thread_mode") private var storedThreadModeRawValue = MindLoomProfileThreadMode.grid.rawValue
@@ -102,6 +104,12 @@ struct MindLoomProfileView: View {
 
     private var indexedMediaPosts: [MindLoomProfileIndexedPost] {
         viewModel.mediaThreadPosts.enumerated().map { entry in
+            MindLoomProfileIndexedPost(index: entry.offset, post: entry.element)
+        }
+    }
+
+    private var indexedShowcasePosts: [MindLoomProfileIndexedPost] {
+        viewModel.showcasePosts.enumerated().map { entry in
             MindLoomProfileIndexedPost(index: entry.offset, post: entry.element)
         }
     }
@@ -306,6 +314,90 @@ struct MindLoomProfileView: View {
                 profileMediaViewer(startIndex: activeMediaStartIndex)
             }
         }
+        .sheet(item: $activeShowcaseCommentsPost) { post in
+            NavigationStack {
+                MindLoomCommentsSheet(
+                    post: post,
+                    comments: viewModel.visibleComments(forPostId: post.id ?? ""),
+                    isLoading: viewModel.commentingPostIds.contains(post.id ?? ""),
+                    currentUserId: currentUserId,
+                    isUserBlocked: { viewModel.isBlocked($0) },
+                    onReload: {
+                        Task { await viewModel.loadComments(for: post) }
+                    },
+                    onPostComment: { text in
+                        guard let currentUser else { return }
+                        await viewModel.postComment(user: currentUser, post: post, text: text)
+                    },
+                    onDeleteComment: { comment in
+                        await viewModel.deleteComment(post: post, comment: comment)
+                    },
+                    onSubmitReport: { target, reason, details, alsoBlock in
+                        guard let currentUser else { return false }
+                        return await viewModel.submitReport(
+                            user: currentUser,
+                            target: target,
+                            reason: reason,
+                            details: details,
+                            alsoBlock: alsoBlock
+                        )
+                    },
+                    onBlockUser: { candidate in
+                        guard let currentUser else { return }
+                        await viewModel.blockUser(
+                            user: currentUser,
+                            userId: candidate.userId,
+                            name: candidate.name,
+                            profileImageUrl: candidate.profileImageUrl
+                        )
+                    }
+                )
+            }
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+            .task {
+                await viewModel.loadComments(for: post)
+            }
+        }
+    }
+
+    private func showcaseAccessibilityLabel(for post: MindLoomPostRecord, index: Int) -> String {
+        if post.isLiveSessionPost { return "Post \(index + 1), open live stream" }
+        if post.isLiveReplayPost { return "Post \(index + 1), open live replay" }
+        let mediaType = (post.mediaType ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let mediaUrl = (post.mediaUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !mediaUrl.isEmpty, mediaType == "IMAGE" || mediaType == "VIDEO" || mediaType == "DOCUMENT" {
+            return "Post \(index + 1), open media viewer"
+        }
+        return "Post \(index + 1), open comments"
+    }
+
+    private func openShowcasePost(_ post: MindLoomPostRecord) {
+        if post.isLiveSessionPost || post.isLiveReplayPost {
+            guard let sessionId = post.liveSessionPostId else { return }
+            let hostId = (post.sourceLiveHostId ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            deepLinkManager.openLiveSession(
+                sessionId: sessionId,
+                hostId: hostId.isEmpty ? nil : hostId,
+                accessToken: nil
+            )
+            return
+        }
+
+        let mediaType = (post.mediaType ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let mediaUrl = (post.mediaUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let isImmersive = !mediaUrl.isEmpty &&
+            (mediaType == "IMAGE" || mediaType == "VIDEO" || mediaType == "DOCUMENT")
+        if isImmersive {
+            let selectedId = post.mindLoomStableRowId
+            if let mediaIndex = viewModel.mediaThreadPosts.firstIndex(where: { $0.mindLoomStableRowId == selectedId }) {
+                activeMediaStartIndex = mediaIndex
+            }
+            return
+        }
+
+        activeShowcaseCommentsPost = post
     }
 
     private func profileMediaViewer(startIndex: Int) -> some View {
@@ -439,13 +531,13 @@ struct MindLoomProfileView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center, spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Media Showcase")
+                        Text("Creator posts")
                             .font(.headline.weight(.semibold))
                             .foregroundStyle(.white)
                         Text(
-                            viewModel.mediaThreadPosts.count == 1
-                                ? "1 post ready for the immersive viewer."
-                                : "\(viewModel.mediaThreadPosts.count) posts ready for the immersive viewer."
+                            viewModel.showcasePosts.count == 1
+                                ? "1 post from this creator."
+                                : "\(viewModel.showcasePosts.count) posts from this creator."
                         )
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.68))
@@ -453,7 +545,7 @@ struct MindLoomProfileView: View {
 
                     Spacer(minLength: 0)
 
-                    Text("\(viewModel.mediaThreadPosts.count)")
+                    Text("\(viewModel.showcasePosts.count)")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.cyan)
                         .padding(.horizontal, 10)
@@ -473,15 +565,15 @@ struct MindLoomProfileView: View {
                 .pickerStyle(.segmented)
                 .tint(.cyan)
 
-                if viewModel.isLoading && viewModel.mediaThreadPosts.isEmpty {
+                if viewModel.isLoading && viewModel.showcasePosts.isEmpty {
                     HStack(spacing: 10) {
                         ProgressView()
                         Text("Loading posts...")
                             .font(.subheadline)
                             .foregroundStyle(.white.opacity(0.72))
                     }
-                } else if viewModel.mediaThreadPosts.isEmpty {
-                    Text("No photo/video thread content yet.")
+                } else if viewModel.showcasePosts.isEmpty {
+                    Text("No posts yet.")
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.72))
                         .frame(maxWidth: .infinity, minHeight: 120)
@@ -489,20 +581,20 @@ struct MindLoomProfileView: View {
                     if threadMode == .grid {
                         let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
                         LazyVGrid(columns: columns, spacing: 8) {
-                            ForEach(indexedMediaPosts) { item in
+                            ForEach(indexedShowcasePosts) { item in
                                 gridPostTile(item.post)
-                                    .accessibilityLabel("Post \(item.index + 1), open media viewer")
+                                    .accessibilityLabel(showcaseAccessibilityLabel(for: item.post, index: item.index))
                                     .onTapGesture {
-                                        activeMediaStartIndex = item.index
+                                        openShowcasePost(item.post)
                                     }
                             }
                         }
                     } else {
                         LazyVStack(spacing: 10) {
-                            ForEach(indexedMediaPosts) { item in
+                            ForEach(indexedShowcasePosts) { item in
                                 feedPostCard(item.post)
                                     .onTapGesture {
-                                        activeMediaStartIndex = item.index
+                                        openShowcasePost(item.post)
                                     }
                             }
                         }
@@ -562,9 +654,36 @@ struct MindLoomProfileView: View {
         let mediaType = (post.mediaType ?? "").uppercased()
         let mediaUrlText = (post.mediaUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let mediaURL = URL(string: mediaUrlText)
+        let caption = (post.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
         ZStack(alignment: .bottomLeading) {
-            if mediaType == "IMAGE", let mediaURL {
+            if post.isLiveSessionPost {
+                LinearGradient(
+                    colors: [Color.red.opacity(0.55), Color.black.opacity(0.85)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                .overlay(
+                    VStack(spacing: 6) {
+                        Image(systemName: "dot.radiowaves.left.and.right")
+                            .font(.title3)
+                        Text("LIVE")
+                            .font(.caption2.weight(.bold))
+                    }
+                    .foregroundStyle(.white)
+                )
+            } else if post.isLiveReplayPost {
+                LinearGradient(
+                    colors: [Color.orange.opacity(0.45), Color.black.opacity(0.85)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                .overlay(
+                    Image(systemName: "play.rectangle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.white.opacity(0.9))
+                )
+            } else if mediaType == "IMAGE", let mediaURL {
                 AsyncImage(url: mediaURL) { phase in
                     switch phase {
                     case .success(let image):
@@ -577,7 +696,7 @@ struct MindLoomProfileView: View {
                             )
                     }
                 }
-            } else {
+            } else if mediaType == "VIDEO" || mediaType == "DOCUMENT" {
                 LinearGradient(
                     colors: [Color.cyan.opacity(0.22), Color.indigo.opacity(0.35)],
                     startPoint: .topLeading,
@@ -587,6 +706,22 @@ struct MindLoomProfileView: View {
                     Image(systemName: mediaType == "VIDEO" ? "video.fill" : "doc.fill")
                         .font(.title3)
                         .foregroundStyle(.white.opacity(0.84))
+                )
+            } else {
+                LinearGradient(
+                    colors: [
+                        Color(red: 1.00, green: 0.70, blue: 0.00).opacity(0.35),
+                        Color.black.opacity(0.80)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                .overlay(
+                    Text(caption.isEmpty ? "Text" : caption)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(4)
+                        .padding(10)
                 )
             }
 

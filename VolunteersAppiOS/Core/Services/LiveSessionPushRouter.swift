@@ -97,18 +97,23 @@ final class LiveSessionPushRouter: ObservableObject {
         guard DeepLinkManager.isValidDocumentId(authorId),
               DeepLinkManager.isValidDocumentId(postId) else { return }
 
-        guard let post = try? await communityRepository.fetchMindLoomPost(authorId: authorId, postId: postId),
-              let sessionId = post.liveSessionPostId,
-              !sessionId.isEmpty else {
+        guard let post = try? await communityRepository.fetchMindLoomPost(authorId: authorId, postId: postId) else {
+            // Still open MindLoom so a new-post notification is not a dead tap.
+            deepLinkManager.openMindLoom(authorId: authorId, postId: postId)
             return
         }
 
-        let hostId = (post.sourceLiveHostId ?? authorId).trimmingCharacters(in: .whitespacesAndNewlines)
-        deepLinkManager.openLiveSession(
-            sessionId: sessionId,
-            hostId: hostId.isEmpty ? nil : hostId,
-            accessToken: nil
-        )
+        if let sessionId = post.liveSessionPostId, !sessionId.isEmpty {
+            let hostId = (post.sourceLiveHostId ?? authorId).trimmingCharacters(in: .whitespacesAndNewlines)
+            deepLinkManager.openLiveSession(
+                sessionId: sessionId,
+                hostId: hostId.isEmpty ? nil : hostId,
+                accessToken: nil
+            )
+            return
+        }
+
+        deepLinkManager.openMindLoom(authorId: authorId, postId: postId)
     }
 
     private func resolvedLiveSessionId(from flat: [String: String], includeReferenceId: Bool = true) -> String? {

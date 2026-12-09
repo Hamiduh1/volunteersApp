@@ -505,6 +505,8 @@ struct DateHubView: View {
             deepLinkManager.consume(requestId: request.id)
         case .liveSession:
             break
+        case .mindLoom:
+            break
         case .stripeConnectOnboarding:
             break
         }
