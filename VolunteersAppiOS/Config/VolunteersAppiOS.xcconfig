@@ -7,6 +7,12 @@
 // Keys exposed to the app (each key is set twice: `StripeClientInfo.plist` + target `INFOPLIST_KEY_*` so merges stay redundant).
 // - MAPS_API_KEY, GMSApiKey (Google Maps SDK), GEMINI_API_KEY, AGORA_APP_ID
 // - STRIPE_PUBLISHABLE_KEY, stripe_publishable_key (Android parity)
+//
+// Device reach: keep iOS 17+ so SwiftUI Observation / ContentUnavailableView /
+// sensoryFeedback / defaultScrollAnchor compile without availability rewrites.
+// Covers iPhone XS/XR and newer, plus iPad models that can run iOS 17.
+
+IPHONEOS_DEPLOYMENT_TARGET = 17.0
 
 MAPS_API_KEY =
 GEMINI_API_KEY =
