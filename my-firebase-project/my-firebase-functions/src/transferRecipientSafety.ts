@@ -24,16 +24,38 @@ export const isAfriexNameLookupUnavailable = (
 ): boolean => {
   if (status !== 400) return false;
   const token = message.toLowerCase().replace(/[^a-z0-9]+/g, "");
-  return [
-    "namelookupisnotavailable",
-    "namelookupisntavailable",
-    "namelookupisunavailable",
-    "accountnamelookup",
+  // An invalid account/number is a destination reject, even if the provider
+  // also mentions name lookup or name enquiry in the same 400 body.
+  if ([
+    "invalidaccount",
+    "invalidnumber",
+    "invalidphone",
+    "invaliddestination",
+    "accountinvalid",
+    "numberinvalid",
+    "phoneinvalid",
+    "notfound",
+    "doesnotexist",
+    "couldnotfind",
+    "unknownaccount",
+    "wrongaccount",
+  ].some((phrase) => token.includes(phrase))) {
+    return false;
+  }
+  const mentionsNameLookup = [
+    "namelookup",
     "nameenquiry",
     "recipientnameenquiry",
-    "namenotavailablefor",
-    "lookupisnotavailablefor",
+    "accountnamelookup",
   ].some((phrase) => token.includes(phrase));
+  const saysUnavailable = [
+    "notavailable",
+    "isntavailable",
+    "unavailable",
+    "notsupported",
+    "unsupported",
+  ].some((phrase) => token.includes(phrase));
+  return mentionsNameLookup && saysUnavailable;
 };
 
 /**
@@ -70,9 +92,9 @@ export const mobileMoneyResolutionFallback = (params: {
   "PENDING" | "REJECT" => {
   const country = params.countryCode.trim().toUpperCase();
   const failure = String(params.failureCode || "").trim().toUpperCase();
-  // Corridors without name enquiry only get a route check from Afriex. When
-  // that check is down and the sender explicitly confirmed the details, accept
-  // the confirmation; the payout is still validated by Afriex when created.
+  // Outage confirmation is retained as a named fallback for callers, but a
+  // provider outage never becomes route proof. Resolve handlers persist the
+  // recipient or receive route as pending until a live check succeeds.
   if (
     params.allowOutageCustomerConfirmation === true &&
     /^[A-Z]{2}$/.test(country) &&
@@ -200,4 +222,43 @@ export const shouldRejectMobileMoneyTransferOnResolveOutage = (params: {
 }): boolean => {
   if (params.accountRouteVerified) return false;
   return !params.isRecipientRegistration;
+};
+
+/**
+ * Saved-recipient reuse at TRANSFER time may skip Afriex resolve when the
+ * stored proof already came from a live route check. Unchanged Uganda and
+ * other no-name corridor recipients keep that proof until the route changes.
+ * Outage-confirmed records stay pending and must re-resolve.
+ * @param {object} stored Saved beneficiary or verification provider fields.
+ * @return {boolean} Whether AML/corridor-only reuse is allowed.
+ */
+export const canReuseSavedMobileMoneyVerification = (stored: {
+  type?: unknown;
+  recipientType?: unknown;
+  deliveryRoute?: unknown;
+  providerRouteValidation?: unknown;
+  verificationStatus?: unknown;
+  isVerified?: unknown;
+  accountRouteVerified?: unknown;
+}): boolean => {
+  if (hasPendingMobileMoneyRoute(stored)) return false;
+  const routeValidation = String(stored.providerRouteValidation || "")
+    .trim()
+    .toUpperCase();
+  if (routeValidation === MM_RESOLVE_UNAVAILABLE_CUSTOMER_CONFIRMED) {
+    return false;
+  }
+  const status = String(stored.verificationStatus || "").trim().toUpperCase();
+  // Full name enquiry confirmation (NG/GH) or a live route-only resolve.
+  if (status === "VERIFIED_AFRIEX_NAME_CONFIRMED") return true;
+  if (routeValidation === "AFRIEX_RESOLVED") return true;
+  if (
+    routeValidation === MM_NAME_LOOKUP_UNAVAILABLE &&
+    status === "VERIFIED_AFRIEX_ROUTE_CUSTOMER_CONFIRMED"
+  ) {
+    return true;
+  }
+  // Legacy exact VERIFIED with no outage marker.
+  if (status === "VERIFIED" && !routeValidation) return true;
+  return false;
 };

@@ -726,29 +726,34 @@ class OwnerFeeSettingsViewModel : ViewModel() {
             val corridorPayload = state.corridorFees
                 .filterNot { it.providerFeeRequired }
                 .associate { row ->
-                row.key to mapOf(
+                val corridor = linkedMapOf<String, Any>(
                     "iso2" to row.iso2,
                     "country" to row.country,
                     "route" to row.route,
                     "networks" to row.networks,
-                    "providerFeeUsd" to row.providerFeeUsd,
                     "ownerFeeUsd" to row.ownerFeeUsd,
                     "fromSchedule1" to row.fromSchedule1
                 )
+                // SWIFT provider commercial stays on live Afriex Quote / 0.25%.
+                // A stored 0 would otherwise freeze the customer provider fee at zero.
+                if (!row.route.equals("SWIFT", ignoreCase = true)) {
+                    corridor["providerFeeUsd"] = row.providerFeeUsd
+                }
+                row.key to corridor
             }
 
             _uiState.update { it.copy(isSaving = true, error = null, message = null) }
             try {
                 val payload = mapOf(
-                    "blindDateFeeUsd" to blindDateFee,
-                    "agentAuthorizationFeeUsd" to agentFee,
-                    "adPostFeeUsd" to adFee,
-                    "forexProfitMargin" to forex,
-                    "stripeForexDepositProfitMargin" to stripeForex,
-                    "mobileMoneyHiddenFeeRate" to hidden,
-                    "eventTicketOwnerFeeRate" to eventOwnerFeeRate,
-                    "marketplacePlatinumFeeRate" to marketplaceFeeRate,
-                    "garageSaleFeeRate" to garageFeeRate,
+                        "blindDateFeeUsd" to blindDateFee,
+                        "agentAuthorizationFeeUsd" to agentFee,
+                        "adPostFeeUsd" to adFee,
+                        "forexProfitMargin" to forex,
+                        "stripeForexDepositProfitMargin" to stripeForex,
+                        "mobileMoneyHiddenFeeRate" to hidden,
+                        "eventTicketOwnerFeeRate" to eventOwnerFeeRate,
+                        "marketplacePlatinumFeeRate" to marketplaceFeeRate,
+                        "garageSaleFeeRate" to garageFeeRate,
                     "defaultTransferOwnerFeeUsd" to defaultOwnerFee,
                     "transferCorridorFees" to corridorPayload
                 )
@@ -808,76 +813,76 @@ fun OwnerFeeSettingsScreen(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 16.dp)
         ) {
             item {
-                ConfigurableRoleResponsibilitiesSection(
-                    screenKey = RoleResponsibilitiesScreenKey.FEE_SETTINGS,
-                    fallbackGuide = RoleResponsibilityGuide(
-                        roleTitle = "Pricing Configuration Admin",
-                        mission = "Set fee controls that balance growth, trust, and margin.",
-                        responsibilities = listOf(
-                            "Update fees only after policy and financial impact review.",
-                            "Keep values non-negative and within approved ranges.",
-                            "Coordinate fee changes with support and release notes.",
-                            "Monitor post-change effects on disputes and conversion."
-                        ),
-                        escalationRule = "Escalate any emergency pricing rollback request to owner."
-                    )
+            ConfigurableRoleResponsibilitiesSection(
+                screenKey = RoleResponsibilitiesScreenKey.FEE_SETTINGS,
+                fallbackGuide = RoleResponsibilityGuide(
+                    roleTitle = "Pricing Configuration Admin",
+                    mission = "Set fee controls that balance growth, trust, and margin.",
+                    responsibilities = listOf(
+                        "Update fees only after policy and financial impact review.",
+                        "Keep values non-negative and within approved ranges.",
+                        "Coordinate fee changes with support and release notes.",
+                        "Monitor post-change effects on disputes and conversion."
+                    ),
+                    escalationRule = "Escalate any emergency pricing rollback request to owner."
                 )
+            )
             }
 
             item {
                 Text("Platform fees", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
             }
             item {
-                ConfigNumberField("Blind Date Fee (USD)", uiState.blindDateFeeUsd) {
-                    viewModel.updateField("blindDateFeeUsd", it)
-                }
+            ConfigNumberField("Blind Date Fee (USD)", uiState.blindDateFeeUsd) {
+                viewModel.updateField("blindDateFeeUsd", it)
+            }
             }
             item {
-                ConfigNumberField("Agent Authorization Fee (USD)", uiState.agentAuthorizationFeeUsd) {
-                    viewModel.updateField("agentAuthorizationFeeUsd", it)
-                }
+            ConfigNumberField("Agent Authorization Fee (USD)", uiState.agentAuthorizationFeeUsd) {
+                viewModel.updateField("agentAuthorizationFeeUsd", it)
+            }
             }
             item {
-                ConfigNumberField("Sponsored Ad Fee (USD)", uiState.adPostFeeUsd) {
-                    viewModel.updateField("adPostFeeUsd", it)
-                }
+            ConfigNumberField("Sponsored Ad Fee (USD)", uiState.adPostFeeUsd) {
+                viewModel.updateField("adPostFeeUsd", it)
+            }
             }
             item {
-                ConfigNumberField("Forex Profit Margin", uiState.forexProfitMargin) {
-                    viewModel.updateField("forexProfitMargin", it)
-                }
+            ConfigNumberField("Forex Profit Margin", uiState.forexProfitMargin) {
+                viewModel.updateField("forexProfitMargin", it)
+            }
             }
             item {
-                ConfigNumberField("Stripe Forex Deposit Margin", uiState.stripeForexDepositProfitMargin) {
-                    viewModel.updateField("stripeForexDepositProfitMargin", it)
-                }
+            ConfigNumberField("Stripe Forex Deposit Margin", uiState.stripeForexDepositProfitMargin) {
+                viewModel.updateField("stripeForexDepositProfitMargin", it)
+            }
             }
             item {
                 ConfigNumberField("Mobile Money Hidden Fee Rate (legacy)", uiState.mobileMoneyHiddenFeeRate) {
-                    viewModel.updateField("mobileMoneyHiddenFeeRate", it)
-                }
+                viewModel.updateField("mobileMoneyHiddenFeeRate", it)
+            }
             }
             item {
-                ConfigNumberField("Event Ticket Owner Fee Rate", uiState.eventTicketOwnerFeeRate) {
-                    viewModel.updateField("eventTicketOwnerFeeRate", it)
-                }
+            ConfigNumberField("Event Ticket Owner Fee Rate", uiState.eventTicketOwnerFeeRate) {
+                viewModel.updateField("eventTicketOwnerFeeRate", it)
+            }
             }
             item {
-                ConfigNumberField("Marketplace Platinum Fee Rate", uiState.marketplacePlatinumFeeRate) {
-                    viewModel.updateField("marketplacePlatinumFeeRate", it)
-                }
+            ConfigNumberField("Marketplace Platinum Fee Rate", uiState.marketplacePlatinumFeeRate) {
+                viewModel.updateField("marketplacePlatinumFeeRate", it)
+            }
             }
             item {
-                ConfigNumberField("Garage Sale Fee Rate", uiState.garageSaleFeeRate) {
-                    viewModel.updateField("garageSaleFeeRate", it)
-                }
+            ConfigNumberField("Garage Sale Fee Rate", uiState.garageSaleFeeRate) {
+                viewModel.updateField("garageSaleFeeRate", it)
+            }
             }
             item {
-                Text(
-                    "Rate fields should be between 0 and 1 (for example, 0.05 = 5%).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Text(
+                "Rate fields should be between 0 and 1 (for example, 0.05 = 5%).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             }
 
             item {
@@ -943,12 +948,12 @@ fun OwnerFeeSettingsScreen(
             }
 
             item {
-                Button(
-                    onClick = { viewModel.save() },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !uiState.isSaving
-                ) {
-                    Text(if (uiState.isSaving) "Saving..." else "Save Fee Settings")
+            Button(
+                onClick = { viewModel.save() },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !uiState.isSaving
+            ) {
+                Text(if (uiState.isSaving) "Saving..." else "Save Fee Settings")
                 }
             }
             item {
@@ -1126,10 +1131,10 @@ class OwnerSystemConfigViewModel : ViewModel() {
             _uiState.update { it.copy(isSaving = true, message = null, error = null) }
             try {
                 val payload = mapOf(
-                    "maintenanceMode" to _uiState.value.maintenanceMode,
-                    "allowNewSignups" to _uiState.value.allowNewSignups,
-                    "enableBlindDate" to _uiState.value.enableBlindDate,
-                    "enableLiveStreams" to _uiState.value.enableLiveStreams,
+                        "maintenanceMode" to _uiState.value.maintenanceMode,
+                        "allowNewSignups" to _uiState.value.allowNewSignups,
+                        "enableBlindDate" to _uiState.value.enableBlindDate,
+                        "enableLiveStreams" to _uiState.value.enableLiveStreams,
                     "maxUploadMb" to maxUpload
                 )
                 try {
@@ -1138,8 +1143,8 @@ class OwnerSystemConfigViewModel : ViewModel() {
                     if (!isCallableMissing(e)) throw e
                     docRef.set(
                         payload + mapOf("updatedAt" to FieldValue.serverTimestamp()),
-                        com.google.firebase.firestore.SetOptions.merge()
-                    ).await()
+                    com.google.firebase.firestore.SetOptions.merge()
+                ).await()
                 }
                 _uiState.update { it.copy(isSaving = false, message = "System config saved.") }
             } catch (e: Exception) {

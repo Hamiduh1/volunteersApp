@@ -35,25 +35,40 @@ describe("App User receive-route loop wiring", () => {
     assert.match(helper, /assertAfriexBankSwiftProductionScope/);
   });
 
-  it("accepts OTP-proven ownership during an Afriex route-check outage", () => {
+  it("accepts no-name corridor resolve and fail-closes send-time outages", () => {
     const send = sliceBetween(
       index,
       "const assertReadyAppUserReceiveRoute",
       "const assertAppUserTransferAllowed");
-    assert.match(
+    // Uganda and the other corridors without name enquiry must keep the
+    // documented name-lookup-unavailable response as a live route check.
+    assert.match(send, /allowNameLookupCustomerConfirmation: true/);
+    // Quote/send still require a live Afriex resolve. OTP ownership is not
+    // proof that the destination is valid during an outage.
+    assert.match(send, /allowUpstreamOutageFallback: false/);
+    assert.match(send, /allowOutageCustomerConfirmation: false/);
+    assert.doesNotMatch(
       send,
       /allowOutageCustomerConfirmation: params\.methodData\.phoneOwnershipVerified === true/);
-    // NG/GH still require a live name enquiry at send time.
-    assert.match(
-      send,
-      /allowUpstreamOutageFallback: !afriexMobileMoneySupportsNameEnquiry/);
 
     const save = sliceBetween(
       index,
       "const receiveInstitution = await resolveCurrentAfriexMobileMoneyInstitution",
       "const enteredName = asNonEmptyString(payload.registeredName)");
-    assert.match(save, /allowOutageCustomerConfirmation: true/);
+    assert.match(save, /allowOutageCustomerConfirmation: false/);
     assert.match(save, /allowNameLookupCustomerConfirmation: true/);
+  });
+
+  it("keeps saved-recipient refresh pending during a resolve outage", () => {
+    const refresh = sliceBetween(
+      index,
+      "export const refreshSavedBeneficiaryVerification",
+      "const fetchAfriexInstitutions");
+    assert.match(refresh, /allowOutageCustomerConfirmation: false/);
+    assert.match(refresh, /allowNameLookupCustomerConfirmation: true/);
+    assert.match(
+      index,
+      /const confirmed = fallback === "CUSTOMER_CONFIRMATION"/);
   });
 
   it("lets provider activation complete an outage-pending route", () => {

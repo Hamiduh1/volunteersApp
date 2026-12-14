@@ -43,7 +43,7 @@ enum class DestinationType {
 private const val SEND_MONEY_CHARGE_CURRENCY = "USD"
 
 private const val SAVED_RECIPIENT_PENDING_MESSAGE =
-    "Afriex could not check this mobile money number right now. The recipient stays saved as pending and was not changed. Try Confirm again later."
+    "The provider could not check this mobile money number right now. The recipient stays saved as pending and was not changed. Try Confirm again later."
 
 private const val TRANSFER_OUTCOME_UNKNOWN_MESSAGE =
     "We couldn't confirm this transfer. Do not send again; check Activity and contact support if no status appears."
@@ -1207,7 +1207,7 @@ class TransactViewModel : ViewModel() {
             }
             val recent = snapshot?.documents?.mapNotNull { doc ->
                 runCatching {
-                    doc.toObject(Transaction::class.java)?.copy(id = doc.id)
+                doc.toObject(Transaction::class.java)?.copy(id = doc.id)
                 }.onFailure { parseError ->
                     // One legacy row must not close the wallet when Firestore delivers it.
                     Log.w("TransactVM", "Skipping unreadable transaction ${doc.id}", parseError)
@@ -1401,8 +1401,8 @@ class TransactViewModel : ViewModel() {
                     ).ifBlank { null },
                     last4 = doc.sharedString("last4").ifBlank { sharedLast4(doc.sharedString("cardNumber")) },
                 )
-                else -> doc.toObject(PaymentMethod.Unknown::class.java)?.copy(id = doc.id)
-            }
+            else -> doc.toObject(PaymentMethod.Unknown::class.java)?.copy(id = doc.id)
+        }
         }.onFailure { parseError ->
             // Ignore a malformed legacy funding method instead of crashing the screen.
             Log.w("TransactVM", "Skipping unreadable payment method ${doc.id}", parseError)
@@ -1468,9 +1468,13 @@ class TransactViewModel : ViewModel() {
     /** Same wording as iOS for a recipient that cannot be quoted or paid yet. */
     fun unverifiedBeneficiaryMessage(beneficiary: Beneficiary): String =
         if (afriexBeneficiaryDestinationRoute(beneficiary.type) == "MOBILE_MONEY") {
-            "This mobile money recipient needs verification. Review and verify the number and network before requesting a quote or sending money."
+            if (hasPendingMobileMoneyRoute(beneficiary)) {
+                PENDING_MOBILE_MONEY_RECIPIENT_MESSAGE
+            } else {
+                "This mobile money recipient needs verification. Review and verify the number and network before requesting a quote or sending money."
+            }
         } else {
-            "This bank recipient needs verification. Review and verify the account and network before requesting a quote or sending money."
+            "This bank recipient needs verification. Review and verify the account before requesting a quote or sending money."
         }
 
     /**
@@ -1551,7 +1555,7 @@ class TransactViewModel : ViewModel() {
         recipientSelectionVersion += 1
         clearTransferQuote()
         Log.d("TransactVM", "👤 Beneficiary Selected: ${beneficiary.name}, country=${beneficiary.country}, network=${beneficiary.network}")
-
+        
         val destinationRoute = afriexBeneficiaryDestinationRoute(beneficiary.type)
         when (destinationRoute) {
             "MOBILE_MONEY" -> {
@@ -1894,7 +1898,7 @@ class TransactViewModel : ViewModel() {
                 _uiState.update {
                     it.copy(
                         mobileMoneyInstitutions = institutions,
-                        availableNetworks = networks,
+                availableNetworks = networks,
                         selectedNetwork = networks.firstOrNull().orEmpty(),
                         isMobileMoneyInstitutionsLoading = false,
                         mobileMoneyProviderLoadError = if (institutions.isEmpty()) {
@@ -2360,29 +2364,29 @@ class TransactViewModel : ViewModel() {
                     afriexBankPayoutAvailability(recipient.country)
                 }
                 if (availability != AfriexRailAvailability.LIVE) {
-                    onComplete(
-                        TransferCompletion(
-                            false,
+            onComplete(
+                TransferCompletion(
+                    false,
                             if (isSwift) {
                                 "SWIFT payouts for ${recipient.country} are not available yet."
                             } else {
                                 "Bank payouts for ${recipient.country} are not available yet."
                             }
-                        )
-                    )
-                    return
-                }
+                )
+            )
+            return
+        }
             } else {
                 when (afriexMobileMoneyPayoutAvailability(recipient.country)) {
                     AfriexRailAvailability.LIVE -> Unit
                     AfriexRailAvailability.COMING_SOON -> {
-                        onComplete(
-                            TransferCompletion(
-                                false,
+            onComplete(
+                TransferCompletion(
+                    false,
                                 "Mobile money payouts for ${recipient.country} are Coming soon."
-                            )
-                        )
-                        return
+                )
+            )
+            return
                     }
                     AfriexRailAvailability.UNSUPPORTED -> {
                         onComplete(
@@ -2412,8 +2416,8 @@ class TransactViewModel : ViewModel() {
                 fundingSource is PaymentMethod.BankAccount -> "EXTERNAL_BANK"
                 fundingSource is PaymentMethod.CreditCard -> "EXTERNAL_CARD"
                 WalletProductReleasePolicy.isTransactionOnlyRelease -> null
-                recipient is Beneficiary -> "MOBILE_MONEY"
-                else -> "WALLET"
+            recipient is Beneficiary -> "MOBILE_MONEY"
+            else -> "WALLET"
             }
         }
 

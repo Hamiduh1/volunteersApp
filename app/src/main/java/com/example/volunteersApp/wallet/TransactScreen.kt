@@ -5463,7 +5463,12 @@ private fun TransferReviewSheet(
         }
         if (activeQuote != null) {
             ReviewDetailRow("You send", senderMoney.format(activeQuote.sendAmountBeforeFee(amountValue)))
-            ReviewDetailRow("Transfer fee", senderMoney.format(totalFee ?: 0.0))
+            if (activeQuote.hasCustomerFeeSplit()) {
+                ReviewDetailRow("Transfer fee", senderMoney.format(activeQuote.customerTransferFee()))
+                ReviewDetailRow("Funding fee", senderMoney.format(activeQuote.customerTopUpFee()))
+            } else {
+                ReviewDetailRow("Transfer fee", senderMoney.format(totalFee ?: 0.0))
+            }
             beneficiaryFxRateLabel(activeQuote)?.let { ReviewDetailRow("Exchange rate", it) }
         }
         if (selectedSource is PaymentMethod.MobileMoney &&
@@ -7143,7 +7148,12 @@ private fun BankQuotePreviewCard(
             }
             HorizontalDivider(color = SendMoneyCardBorder)
             QuoteAmountRow("You pay", senderMoney.format(quote.sendAmountBeforeFee(amount)), emphasized = true)
-            QuoteAmountRow("Transfer fee", senderMoney.format(quote.customerTotalFee()))
+            if (quote.hasCustomerFeeSplit()) {
+                QuoteAmountRow("Transfer fee", senderMoney.format(quote.customerTransferFee()))
+                QuoteAmountRow("Funding fee", senderMoney.format(quote.customerTopUpFee()))
+            } else {
+                QuoteAmountRow("Transfer fee", senderMoney.format(quote.customerTotalFee()))
+            }
             beneficiaryFxRateLabel(quote)?.let { QuoteAmountRow("Exchange rate", it) }
             if (selectedSource is PaymentMethod.MobileMoney &&
                 quote.fundingCollectionAmount != null &&
@@ -7233,7 +7243,12 @@ private fun MobileMoneyQuotePreviewCard(
             }
             HorizontalDivider(color = SendMoneyCardBorder)
             QuoteAmountRow("You pay", senderMoney.format(quote.sendAmountBeforeFee(amount)), emphasized = true)
-            QuoteAmountRow("Transfer fee", senderMoney.format(quote.customerTotalFee()))
+            if (quote.hasCustomerFeeSplit()) {
+                QuoteAmountRow("Transfer fee", senderMoney.format(quote.customerTransferFee()))
+                QuoteAmountRow("Funding fee", senderMoney.format(quote.customerTopUpFee()))
+            } else {
+                QuoteAmountRow("Transfer fee", senderMoney.format(quote.customerTotalFee()))
+            }
             beneficiaryFxRateLabel(quote)?.let { QuoteAmountRow("Exchange rate", it) }
             if (selectedSource is PaymentMethod.MobileMoney &&
                 quote.fundingCollectionAmount != null &&
@@ -8279,7 +8294,12 @@ fun TransferQuotePreviewCard(
                 color = SendMoneyTextSecondary,
             )
             QuoteAmountRow("You pay", senderMoney.format(quote.sendAmountBeforeFee(amount)), emphasized = true)
-            QuoteAmountRow("Transfer fee", senderMoney.format(quote.customerTotalFee()))
+            if (quote.hasCustomerFeeSplit()) {
+                QuoteAmountRow("Transfer fee", senderMoney.format(quote.customerTransferFee()))
+                QuoteAmountRow("Funding fee", senderMoney.format(quote.customerTopUpFee()))
+            } else {
+                QuoteAmountRow("Transfer fee", senderMoney.format(quote.customerTotalFee()))
+            }
             beneficiaryFxRateLabel(quote)?.let { QuoteAmountRow("Exchange rate", it) }
             if (selectedSource is PaymentMethod.MobileMoney &&
                 quote.fundingCollectionAmount != null &&

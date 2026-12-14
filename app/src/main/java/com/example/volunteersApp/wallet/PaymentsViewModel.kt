@@ -1258,6 +1258,29 @@ class PaymentsViewModel : ViewModel() {
                 ?.filterIsInstance<String>()?.toSet().orEmpty()
         )
     }
+
+    /**
+     * Clears stale Stripe Connect seller ids so Marketplace earnings can recreate
+     * a Managed Risk account with the required card_payments + transfers pair.
+     */
+    suspend fun resetPayoutSetup(resetStripeCustomer: Boolean = true): PaymentMethodActionResult {
+        return try {
+            val rawMap = FunctionsClient.callMap(
+                CallableFunction.RESET_PAYOUT_SETUP,
+                mapOf("resetStripeCustomer" to resetStripeCustomer)
+            ) ?: throw IllegalStateException("No response from server.")
+            val resultMap = unwrapCallableData(rawMap) ?: rawMap
+            val message = readString(resultMap, listOf("message"))
+                ?: "Payout setup was reset. Tap Set Up Business Payouts to create a fresh Stripe Connect account."
+            PaymentMethodActionResult(success = true, message = message)
+        } catch (e: Exception) {
+            Log.e("PaymentsVM", "Reset payout setup failed", e)
+            PaymentMethodActionResult(
+                success = false,
+                message = toUserMessage(e, "Failed to reset seller setup.")
+            )
+        }
+    }
     // Remember to clean up the listener when the ViewModel is destroyed
     override fun onCleared() {
         super.onCleared()

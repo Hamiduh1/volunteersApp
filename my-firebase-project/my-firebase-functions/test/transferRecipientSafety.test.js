@@ -7,6 +7,7 @@ const path = require("node:path");
 const {
   mobileMoneyRecipientVerificationFields,
   hasPendingMobileMoneyRoute,
+  canReuseSavedMobileMoneyVerification,
   shouldRejectMobileMoneyTransferOnResolveOutage,
   mobileMoneyResolutionFallback,
   isAfriexNameLookupUnavailable,
@@ -14,6 +15,7 @@ const {
   MM_NAME_LOOKUP_UNAVAILABLE,
   MM_PENDING_ROUTE_VALIDATION,
   MM_PENDING_VERIFICATION_STATUS,
+  MM_RESOLVE_UNAVAILABLE_CUSTOMER_CONFIRMED,
 } = require("../lib/transferRecipientSafety.js");
 
 describe("Outage customer confirmation for no-name-enquiry corridors", () => {
@@ -61,26 +63,25 @@ describe("Outage customer confirmation for no-name-enquiry corridors", () => {
     }
   });
 
-  it("stores a distinct marker and stays sendable", () => {
+  it("keeps an outage confirmation pending instead of verified", () => {
     const fields = mobileMoneyRecipientVerificationFields({
-      accountRouteVerified: true,
+      accountRouteVerified: false,
       accountNameVerified: false,
-      nameLookupUnavailable: true,
-      resolveOutageConfirmed: true,
+      nameLookupUnavailable: false,
+      resolveOutageConfirmed: false,
       nowMs: 1,
     });
-    assert.equal(fields.providerRouteValidation,
-      "AFRIEX_RESOLVE_UNAVAILABLE_CUSTOMER_CONFIRMED");
-    assert.equal(fields.verificationStatus,
-      "VERIFIED_AFRIEX_ROUTE_CUSTOMER_CONFIRMED");
-    assert.equal(fields.isVerified, true);
+    assert.equal(fields.isVerified, false);
+    assert.equal(fields.accountRouteVerified, false);
+    assert.equal(fields.verificationStatus, MM_PENDING_VERIFICATION_STATUS);
+    assert.equal(fields.providerRouteValidation, MM_PENDING_ROUTE_VALIDATION);
     assert.equal(hasPendingMobileMoneyRoute({
       type: "MOBILE_MONEY",
       isVerified: fields.isVerified,
       accountRouteVerified: fields.accountRouteVerified,
       providerRouteValidation: fields.providerRouteValidation,
       verificationStatus: fields.verificationStatus,
-    }), false);
+    }), true);
   });
 });
 
@@ -119,6 +120,18 @@ describe("Afriex name lookup response classification", () => {
       isAfriexNameLookupUnavailable(400, "We are unable to validate the beneficiary, please try again"),
       false
     );
+  });
+
+  it("does not treat invalid-destination wording as a no-name success", () => {
+    for (const text of [
+      "Account name lookup failed because the account number is invalid",
+      "The account name lookup could not find this invalid account",
+      "account name lookup: invalid phone number",
+      "Recipient name enquiry failed: invalid account",
+      "Account name lookup returned an invalid destination",
+    ]) {
+      assert.equal(isAfriexNameLookupUnavailable(400, text), false);
+    }
   });
 });
 
@@ -260,6 +273,23 @@ describe("mobileMoneyResolutionFallback", () => {
       allowOutageFallback: true, allowCustomerConfirmation: false,
     }), "PENDING");
   });
+
+  it("accepts a live no-name resolve for App User send without treating an outage as valid", () => {
+    assert.equal(mobileMoneyResolutionFallback({
+      countryCode: "UG",
+      failureCode: "AFRIEX_NAME_LOOKUP_UNAVAILABLE",
+      allowOutageFallback: false,
+      allowCustomerConfirmation: true,
+      allowOutageCustomerConfirmation: false,
+    }), "CUSTOMER_CONFIRMATION");
+    assert.equal(mobileMoneyResolutionFallback({
+      countryCode: "UG",
+      failureCode: "AFRIEX_RESOLUTION_UPSTREAM_UNAVAILABLE",
+      allowOutageFallback: false,
+      allowCustomerConfirmation: true,
+      allowOutageCustomerConfirmation: false,
+    }), "REJECT");
+  });
 });
 
 describe("shouldRejectMobileMoneyTransferOnResolveOutage", () => {
@@ -278,6 +308,65 @@ describe("shouldRejectMobileMoneyTransferOnResolveOutage", () => {
       shouldRejectMobileMoneyTransferOnResolveOutage({
         accountRouteVerified: false,
         isRecipientRegistration: true,
+      }),
+      false
+    );
+  });
+});
+
+describe("canReuseSavedMobileMoneyVerification", () => {
+  const ready = {
+    type: "MOBILE_MONEY",
+    isVerified: true,
+    accountRouteVerified: true,
+  };
+
+  it("allows reuse only for name-confirmed or AFRIEX_RESOLVED routes", () => {
+    assert.equal(
+      canReuseSavedMobileMoneyVerification({
+        ...ready,
+        verificationStatus: "VERIFIED_AFRIEX_NAME_CONFIRMED",
+        providerRouteValidation: "AFRIEX_RESOLVED",
+      }),
+      true
+    );
+    assert.equal(
+      canReuseSavedMobileMoneyVerification({
+        ...ready,
+        verificationStatus: "VERIFIED_AFRIEX_ROUTE_CUSTOMER_CONFIRMED",
+        providerRouteValidation: "AFRIEX_RESOLVED",
+      }),
+      true
+    );
+  });
+
+  it("reuses unchanged verified route-only recipients and re-resolves outage records", () => {
+    assert.equal(
+      canReuseSavedMobileMoneyVerification({
+        ...ready,
+        verificationStatus: "VERIFIED_AFRIEX_ROUTE_CUSTOMER_CONFIRMED",
+        providerRouteValidation: MM_NAME_LOOKUP_UNAVAILABLE,
+      }),
+      true
+    );
+    assert.equal(
+      canReuseSavedMobileMoneyVerification({
+        ...ready,
+        verificationStatus: "VERIFIED_AFRIEX_ROUTE_CUSTOMER_CONFIRMED",
+        providerRouteValidation: MM_RESOLVE_UNAVAILABLE_CUSTOMER_CONFIRMED,
+      }),
+      false
+    );
+  });
+
+  it("never reuses pending drafts", () => {
+    assert.equal(
+      canReuseSavedMobileMoneyVerification({
+        type: "MOBILE_MONEY",
+        isVerified: false,
+        accountRouteVerified: false,
+        verificationStatus: MM_PENDING_VERIFICATION_STATUS,
+        providerRouteValidation: MM_PENDING_ROUTE_VALIDATION,
       }),
       false
     );

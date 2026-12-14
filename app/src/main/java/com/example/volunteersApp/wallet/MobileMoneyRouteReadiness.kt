@@ -15,7 +15,7 @@ const val MM_PENDING_ROUTE_RESOLUTION_STATUS = "PENDING_AFRIEX_ROUTE_RESOLUTION"
 const val MM_PENDING_PROVIDER_VERIFICATION_STATUS = "PENDING_PROVIDER_VERIFICATION"
 
 const val PENDING_MOBILE_MONEY_RECIPIENT_MESSAGE =
-    "This mobile money recipient is pending provider confirmation. Try again when verification is available."
+    "This mobile money recipient is saved as pending until the provider can confirm the number. Quote and Send stay locked — tap Check again to re-check."
 
 /** Registration approval alone can mean that the provider route is pending. */
 fun isMobileMoneyRegistrationRouteVerified(canProceed: Boolean, routeVerified: Boolean?): Boolean =

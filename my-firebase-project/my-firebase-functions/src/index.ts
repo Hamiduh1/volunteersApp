@@ -14,16 +14,29 @@ import {defineSecret} from "firebase-functions/params";
 import jwt from "jsonwebtoken";
 import Stripe from "stripe";
 import {reconcileStaleLiveSessions} from "./liveSessions.js";
-import {transferQuoteRatesMatch} from "./transferQuoteSafety.js";
+import {transferQuoteMoneyMatch, transferQuoteRatesMatch} from "./transferQuoteSafety.js";
 import {isStripeCardDestinationInScope} from "./stripeRemittanceScope.js";
 import {hasActiveStripeTransferCapability} from "./stripeConnectReadiness.js";
+import {
+  bankRecipientQuoteFingerprint,
+  fundingMethodQuoteFingerprint,
+} from "./bankRecipientIntegrity.js";
+import {
+  isStripeTransfersWithoutCardPaymentsError,
+  sellerCapabilitiesToRequest,
+  sellerCapabilityPair,
+} from "./stripeConnectCapabilities.js";
 import {resolveAfriexPayoutCustomer} from "./afriexCustomerReuse.js";
 import {formatAfriexMobileMoneyPhone} from "./afriexMobileMoneyPhone.js";
 import {afriexRequestIdFromError} from "./afriexRequestId.js";
 import {
   AFRIEX_BANK_QUOTE_FEE_SOURCE,
+  AFRIEX_SWIFT_QUOTE_FEE_SOURCE,
   buildAfriexBankQuoteParams,
+  buildAfriexSwiftQuoteParams,
   parseAfriexQuoteFeeUsd,
+  hasExplicitTransferCorridorProviderFeeOverride,
+  isSwiftTransferCorridorKey,
 } from "./afriexBankQuoteFee.js";
 import {
   AfriexCustomerIdentityMismatchError,
@@ -37,6 +50,7 @@ import {
   sendSwiftTransferInvoiceEmailOnce,
 } from "./legacyDeployedFunctions/index.js";
 import {
+  canReuseSavedMobileMoneyVerification,
   hasPendingMobileMoneyRoute,
   isAfriexNameLookupUnavailable,
   isAfriexUpstreamOutageError,
@@ -1189,24 +1203,102 @@ export const claimAccountDeviceSession = functions.runWith({enforceAppCheck: tru
       throw new functions.https.HttpsError("invalid-argument", "A valid device platform is required.");
     }
 
-    const deviceRef = db.collection("users").doc(userId)
-      .collection("account_security").doc("active_device");
+    const userRef = db.collection("users").doc(userId);
+    const deviceRef = userRef.collection("account_security").doc("active_device");
     const result = await db.runTransaction(async (transaction) => {
       const existing = await transaction.get(deviceRef);
       const existingDeviceId = typeof existing.get("deviceId") === "string" ?
         existing.get("deviceId").trim() : "";
       const replacedExistingDevice = existing.exists && existingDeviceId !== deviceId;
+      const now = admin.firestore.FieldValue.serverTimestamp();
       transaction.set(deviceRef, {
         deviceId,
         platform: platform || "unknown",
-        createdAt: existing.exists ? existing.get("createdAt") || admin.firestore.FieldValue.serverTimestamp() :
-          admin.firestore.FieldValue.serverTimestamp(),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        createdAt: existing.exists ? existing.get("createdAt") || now : now,
+        updatedAt: now,
       }, {merge: true});
+
+      // Keep the login lease and call/push routing on the same active phone.
+      // A takeover must stop the previous Android/iOS install from receiving private traffic.
+      const userPatch: Record<string, unknown> = {
+        activeDeviceId: deviceId,
+        activeDevicePlatform: platform || "unknown",
+        activeDeviceClaimedAt: now,
+        activeDeviceUpdatedAt: now,
+        updatedAt: now,
+      };
+      if (replacedExistingDevice) {
+        userPatch.fcmToken = admin.firestore.FieldValue.delete();
+        userPatch.apnsVoipToken = admin.firestore.FieldValue.delete();
+        userPatch.activeDeviceFcmToken = admin.firestore.FieldValue.delete();
+        userPatch.activeDeviceApnsVoipToken = admin.firestore.FieldValue.delete();
+        userPatch.fcmTokens = [];
+        userPatch.deviceTokens = [];
+      }
+      transaction.set(userRef, userPatch, {merge: true});
       return {replacedExistingDevice};
     });
 
     return {active: true, replacedExistingDevice: result.replacedExistingDevice};
+  });
+
+/** Releases this phone's login lease only. It cannot clear another phone's session. */
+export const releaseAccountDeviceSession = functions.runWith({enforceAppCheck: true})
+  .https.onCall(async (data, context) => {
+    const userId = context.auth?.uid;
+    if (!userId) {
+      throw new functions.https.HttpsError("unauthenticated", "You must be signed in to release this device.");
+    }
+
+    const request = (data || {}) as {deviceId?: unknown};
+    const deviceId = typeof request.deviceId === "string" ? request.deviceId.trim() : "";
+    if (!/^[a-zA-Z0-9_-]{16,128}$/.test(deviceId)) {
+      throw new functions.https.HttpsError("invalid-argument", "A valid device session id is required.");
+    }
+
+    const userRef = db.collection("users").doc(userId);
+    const deviceRef = userRef.collection("account_security").doc("active_device");
+    return await db.runTransaction(async (transaction) => {
+      const [leaseSnap, userSnap] = await Promise.all([
+        transaction.get(deviceRef),
+        transaction.get(userRef),
+      ]);
+      const leaseDeviceId = typeof leaseSnap.get("deviceId") === "string" ?
+        leaseSnap.get("deviceId").trim() : "";
+      const userData = userSnap.exists ? userSnap.data() || {} : {};
+      const routingDeviceId = typeof userData.activeDeviceId === "string" ?
+        userData.activeDeviceId.trim() : "";
+
+      if (leaseDeviceId && leaseDeviceId !== deviceId && routingDeviceId !== deviceId) {
+        return {released: false};
+      }
+
+      const now = admin.firestore.FieldValue.serverTimestamp();
+      if (!leaseDeviceId || leaseDeviceId === deviceId) {
+        transaction.set(deviceRef, {
+          deviceId: admin.firestore.FieldValue.delete(),
+          platform: admin.firestore.FieldValue.delete(),
+          updatedAt: now,
+        }, {merge: true});
+      }
+
+      if (!routingDeviceId || routingDeviceId === deviceId) {
+        transaction.set(userRef, {
+          activeDeviceId: admin.firestore.FieldValue.delete(),
+          activeDevicePlatform: admin.firestore.FieldValue.delete(),
+          activeDeviceFcmToken: admin.firestore.FieldValue.delete(),
+          activeDeviceApnsVoipToken: admin.firestore.FieldValue.delete(),
+          fcmToken: admin.firestore.FieldValue.delete(),
+          apnsVoipToken: admin.firestore.FieldValue.delete(),
+          fcmTokens: [],
+          deviceTokens: [],
+          activeDeviceUpdatedAt: now,
+          updatedAt: now,
+        }, {merge: true});
+      }
+
+      return {released: true};
+    });
   });
 
 // Reports whether this chat can start a new call, or should reopen its current session.
@@ -2371,13 +2463,33 @@ const stripeConnectDestinationAccountCreateParams = (params: {
     requirement_collection: "stripe",
     stripe_dashboard: {type: "full"},
   },
-  // Destination charges need transfers. card_payments is not required for MoR
-  // checkout and can fail account creation on some platform configurations.
-  capabilities: {
-    transfers: {requested: true},
-  },
+  // Managed Risk / controller-property / Start accounts require card_payments
+  // whenever transfers is requested. Destination charges still use transfers.
+  capabilities: sellerCapabilityPair(),
   metadata: params.metadata,
 });
+
+const ensureSellerConnectCapabilities = async (
+  accountId: string,
+  account: Stripe.Account
+): Promise<Stripe.Account> => {
+  const capabilities = sellerCapabilitiesToRequest(account.capabilities);
+  if (!capabilities) return account;
+  try {
+    return await getStripe().accounts.update(accountId, {capabilities}) as Stripe.Account;
+  } catch (error) {
+    const stripeError = error as Stripe.errors.StripeError | undefined;
+    if (isStripeTransfersWithoutCardPaymentsError(stripeError?.message)) {
+      // Account was created under an older transfers-only config. Caller should
+      // replace it rather than surface Stripe's raw controller error.
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "This seller account needs to be recreated for current Stripe payout rules. Tap Reset seller setup, then set up Marketplace earnings again."
+      );
+    }
+    throw error;
+  }
+};
 
 // Business-commerce settlement only. Remittance funding and provider delivery
 // routes must never call this helper or require recipient Connect onboarding.
@@ -6996,25 +7108,43 @@ export const ownerSaveFeeSettings = functions.runWith({enforceAppCheck: true})
         const value = rawValue as Record<string, unknown>;
         const providerFeeUsd = parseOptionalNumber(value.providerFeeUsd);
         const ownerFeeUsd = parseOptionalNumber(value.ownerFeeUsd);
-        if (
-          providerFeeUsd === undefined || ownerFeeUsd === undefined ||
-          providerFeeUsd < 0 || providerFeeUsd > 100_000 || ownerFeeUsd < 0 || ownerFeeUsd > 100_000
+        const route = asNonEmptyString(value.route)?.slice(0, 50) || "";
+        const isSwiftCorridor = isSwiftTransferCorridorKey(key) ||
+          route.trim().toUpperCase() === "SWIFT";
+        if (ownerFeeUsd === undefined || ownerFeeUsd < 0 || ownerFeeUsd > 100_000) {
+          throw new functions.https.HttpsError("invalid-argument", "Corridor fees must be between 0 and 100,000.");
+        }
+        if (isSwiftCorridor) {
+          if (providerFeeUsd !== undefined && (providerFeeUsd < 0 || providerFeeUsd > 100_000)) {
+            throw new functions.https.HttpsError("invalid-argument", "Corridor fees must be between 0 and 100,000.");
+          }
+        } else if (
+          providerFeeUsd === undefined ||
+          providerFeeUsd < 0 || providerFeeUsd > 100_000
         ) {
           throw new functions.https.HttpsError("invalid-argument", "Corridor fees must be between 0 and 100,000.");
         }
-        corridors[key] = {
+        const corridorEntry: Record<string, unknown> = {
           iso2: asNonEmptyString(value.iso2)?.slice(0, 2).toUpperCase() || "",
           country: asNonEmptyString(value.country)?.slice(0, 100) || "",
-          route: asNonEmptyString(value.route)?.slice(0, 50) || "",
+          route,
           networks: Array.isArray(value.networks) ? value.networks
             .filter((network): network is string => typeof network === "string")
             .map((network) => network.trim().slice(0, 60))
             .filter(Boolean)
             .slice(0, 20) : [],
-          providerFeeUsd: roundMoney(providerFeeUsd),
           ownerFeeUsd: roundMoney(ownerFeeUsd),
           fromSchedule1: value.fromSchedule1 === true,
         };
+        // SWIFT `$0` is not an agreed provider commercial. Leave the field
+        // absent so quotes keep using live Afriex Quote.
+        if (providerFeeUsd !== undefined &&
+          hasExplicitTransferCorridorProviderFeeOverride(key, providerFeeUsd)) {
+          corridorEntry.providerFeeUsd = roundMoney(providerFeeUsd);
+        } else if (!isSwiftCorridor && providerFeeUsd !== undefined) {
+          corridorEntry.providerFeeUsd = roundMoney(providerFeeUsd);
+        }
+        corridors[key] = corridorEntry;
       }
       update.transferCorridorFees = corridors;
     }
@@ -10010,6 +10140,8 @@ interface RecipientBeneficiary {
   name: string;
   accountNumber: string;
   bankCode?: string;
+  // Clients may send the Afriex catalog code separately from bankCode / network label.
+  institutionCode?: string;
   country: string;
   mobileNumber?: string;
   network?: string; // Network is important for some gateways
@@ -10353,6 +10485,57 @@ const resolveMobileMoneyCurrency = (data: Record<string, unknown>): string | nul
     ((data.currency as string | undefined)?.length === 3 ? (data.currency as string) : undefined) ||
     (canonicalCountry ? mobileMoneyCurrencyMap[canonicalCountry] : undefined) ||
     null;
+};
+
+/**
+ * MM funding FX must never silently price as USD when currency/country map is missing.
+ * @param {Record<string, unknown>} method Funding payment method document.
+ * @return {string} ISO currency code for local collection pricing.
+ */
+const resolveExternalMobileMoneyFundingCurrencyOrThrow = (
+  method: Record<string, unknown>
+): string => {
+  const currency = asNonEmptyString(
+    method.currency,
+    resolveMobileMoneyCurrency(method)
+  )?.toUpperCase() || "";
+  if (!/^[A-Z]{3}$/.test(currency)) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "The mobile money funding currency is not configured for this method. Re-verify the number in Payment Methods."
+    );
+  }
+  return currency;
+};
+
+/**
+ * Fail closed when a quote-bound funding/recipient fingerprint no longer matches.
+ * @param {object} params Quote ownership and fingerprint field to verify.
+ * @return {Promise<void>} Resolves when the fingerprint matches.
+ */
+const assertQuoteFingerprint = async (params: {
+  quoteId: string | null | undefined;
+  senderId: string;
+  field: string;
+  fingerprint: string;
+}): Promise<void> => {
+  if (!params.quoteId) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "Refresh and review the transfer quote before sending."
+    );
+  }
+  const quote = await db.collection("wallet_transfer_quotes").doc(params.quoteId).get();
+  if (
+    !quote.exists ||
+    quote.get("senderId") !== params.senderId ||
+    quote.get(params.field) !== params.fingerprint
+  ) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "The funding or recipient details changed. Refresh the quote and review it before sending."
+    );
+  }
 };
 
 type BeneficiaryVerificationProviderInfo = {
@@ -12103,7 +12286,10 @@ const buildRecipientPayoutMethodPublicPayload = (
     last4: asNonEmptyString(data.last4, data.accountLast4, data.maskedLast4) || "",
     status: asNonEmptyString(data.status) || null,
     payoutReady: true,
+    // Both flags were required to list this method; echo them so iOS/Android
+    // clients can fail closed without inventing readiness from omission.
     appUserReceiveRouteVerified: true,
+    accountRouteVerified: true,
   };
 
   if (deliveryRoute === "BANK" || deliveryRoute === "SWIFT") {
@@ -12911,6 +13097,15 @@ const buildMobileMoneyProviderPayload = (
         payoutData.network
       ) || null,
       country: canonicalCountry || asNonEmptyString(recipientInfo["country"]) || null,
+      institutionCode: asNonEmptyString(
+        payoutData.institutionCode,
+        recipientInfo["institutionCode"],
+        recipientInfo["bankCode"],
+        recipientInfo["providerInstitutionCode"],
+        recipientInfo["afriexInstitutionCode"],
+        recipientInfo["mobileMoneyInstitutionCode"],
+        payoutData.bankCode
+      ) || null,
     },
     metadata: {
       senderTransactionIds: Array.isArray(payoutData.senderTransactionIds) ? payoutData.senderTransactionIds : [],
@@ -12920,6 +13115,11 @@ const buildMobileMoneyProviderPayload = (
       walletCurrency: asNonEmptyString(payoutData.currency)?.toUpperCase() || null,
       localAmount: Number.isFinite(localAmountRaw) ? localAmountRaw : null,
       localCurrency: asNonEmptyString(payoutData.localCurrency)?.toUpperCase() || null,
+      institutionCode: asNonEmptyString(
+        payoutData.institutionCode,
+        recipientInfo["institutionCode"],
+        recipientInfo["bankCode"]
+      ) || null,
     },
   };
 };
@@ -13069,6 +13269,23 @@ const AFRIEX_BANK_PAYOUT_CURRENCY_BY_ISO2: Record<string, string> = {
   IT: "EUR", LV: "EUR", LT: "EUR", LU: "EUR", MT: "EUR", NL: "EUR", NO: "EUR",
   PL: "EUR", PT: "EUR", RO: "EUR", SK: "EUR", SI: "EUR", ES: "EUR", SE: "EUR",
   UA: "EUR", GB: "GBP", CN: "CNY", IN: "INR", PK: "PKR",
+};
+
+/**
+ * Local-bank Quote and FX require a mapped settlement currency for the
+ * recipient country (e.g. UG→UGX, KE→KES, US→USD). Fail closed when missing.
+ * @param {string} iso2 Recipient ISO2 country.
+ * @return {string} Settlement currency.
+ */
+const resolveAfriexBankPayoutCurrencyOrThrow = (iso2: string): string => {
+  const code = String(iso2 || "").trim().toUpperCase();
+  const currency = AFRIEX_BANK_PAYOUT_CURRENCY_BY_ISO2[code];
+  if (currency && /^[A-Z]{3}$/.test(currency)) return currency;
+  throw new functions.https.HttpsError(
+    "failed-precondition",
+    `Local-bank payout pricing is not configured for country ${code || "UNKNOWN"}. ` +
+      "Choose a supported bank corridor or contact support."
+  );
 };
 
 /** USD international-bank delivery corridors. Kept separate from local bank rails. */
@@ -14120,7 +14337,7 @@ const resolveAfriexMobileMoneyAccount = async (params: {
       params.allowOutageCustomerConfirmation === true &&
       !afriexMobileMoneySupportsNameEnquiry(countryCode)
     ) {
-      functions.logger.warn("Afriex provider list unavailable; accepting sender confirmation", {
+      functions.logger.warn("Afriex provider list unavailable; keeping route pending", {
         countryCode,
       });
       return {
@@ -14130,9 +14347,9 @@ const resolveAfriexMobileMoneyAccount = async (params: {
         institutionName: requestedInstitutionCode,
         countryCode,
         accountNameVerified: false,
-        accountRouteVerified: true,
-        nameLookupUnavailable: true,
-        resolveOutageConfirmed: true,
+        accountRouteVerified: false,
+        nameLookupUnavailable: false,
+        resolveOutageConfirmed: false,
       };
     }
     if (params.allowUpstreamOutageFallback === false) {
@@ -14190,7 +14407,9 @@ const resolveAfriexMobileMoneyAccount = async (params: {
       fallback === "OUTAGE_CUSTOMER_CONFIRMATION" ||
       fallback === "PENDING"
     ) {
-      const confirmed = fallback !== "PENDING";
+      // Documented no-name 400 is a live route check. An outage stays pending
+      // until Afriex can resolve the destination again.
+      const confirmed = fallback === "CUSTOMER_CONFIRMATION";
       return {
         recipientName: null,
         recipientPhone: null,
@@ -14198,10 +14417,9 @@ const resolveAfriexMobileMoneyAccount = async (params: {
         institutionName: institution.institutionName,
         countryCode,
         accountNameVerified: false,
-        // Listed institution and customer confirmation are not proof of ownership.
         accountRouteVerified: confirmed,
         nameLookupUnavailable: confirmed,
-        resolveOutageConfirmed: fallback === "OUTAGE_CUSTOMER_CONFIRMATION",
+        resolveOutageConfirmed: false,
       };
     }
     throw error;
@@ -15586,7 +15804,11 @@ export const applyApprovedBankRecipientVerification = functions.runWith({enforce
         ...((verification.recipient || {}) as Record<string, unknown>),
       };
       const type = String(verifiedRecipient.type || "").trim().toUpperCase();
-      if ((type !== "BANK_ACCOUNT" && type !== "SWIFT_BANK") || verifiedRecipient.isVerified !== true) {
+      if (
+        (type !== "BANK_ACCOUNT" && type !== "SWIFT_BANK") ||
+        verifiedRecipient.isVerified !== true ||
+        verifiedRecipient.accountRouteVerified !== true
+      ) {
         throw new functions.https.HttpsError("failed-precondition", "The approved bank recipient is incomplete.");
       }
       const recipientIdentityKey = buildVerifiedBeneficiaryIdentityKey(verifiedRecipient);
@@ -15735,10 +15957,7 @@ export const refreshSavedBeneficiaryVerification = functions.runWith({enforceApp
           // matching Add recipient. Transfers still validate the route at payout.
           allowUpstreamOutageFallback: true,
           allowNameLookupCustomerConfirmation: true,
-          // The sender explicitly confirmed these details (required above). For
-          // corridors without name enquiry, accept that confirmation while the
-          // route check is down; Afriex validates again when the payout is made.
-          allowOutageCustomerConfirmation: true,
+          allowOutageCustomerConfirmation: false,
         });
         const recipientPhone = resolved.recipientPhone || accountNumber;
         if (
@@ -16873,7 +17092,6 @@ const isAfriexProductionRailEnabled = (flagName: string, countryListName: string
   isAfriexRuntimeFlagEnabled(flagName) || configuredAfriexCountryAllowlist(countryListName).size > 0;
 const AFRIEX_PRODUCTION_PAYOUT_TRANSACTION_LIMIT_USD = 2000;
 const AFRIEX_PRODUCTION_PAYOUT_DAILY_LIMIT_USD = 5000;
-const AFRIEX_USD_SWIFT_PAYOUT_FEE_RATE = 0.0025;
 const assertAfriexPayoutCountryPolicy = (
   config: AfriexBusinessApiConfig,
   countryCode: string,
@@ -18510,11 +18728,19 @@ const settleMobileMoneyCashInToWallet = async (
           transferIntent?.recipientPaymentMethodId,
           latestData.recipientPaymentMethodId
         );
+        const recipientInstitutionCode = asNonEmptyString(
+          transferIntent?.recipientInstitutionCode,
+          recipientInfo["institutionCode"],
+          recipientInfo["bankCode"]
+        );
         if (
           !recipientName || !recipientNetwork || !recipientPhone || !recipientCountryRaw ||
           !recipientUserId || !recipientPaymentMethodId
         ) {
           throw new Error("App User transfer intent is missing a verified receive route.");
+        }
+        if (!recipientInstitutionCode) {
+          throw new Error("App User transfer intent is missing the verified provider institution code.");
         }
 
         const canonicalRecipientCountry = assertCountrySupportedForConfiguredProvider(recipientCountryRaw);
@@ -18525,6 +18751,8 @@ const settleMobileMoneyCashInToWallet = async (
           mobileNumber: recipientPhone,
           accountNumber: recipientPhone,
           country: canonicalRecipientCountry || recipientCountryRaw,
+          bankCode: recipientInstitutionCode,
+          institutionCode: recipientInstitutionCode,
         };
         const payoutCurrency = resolveMobileMoneyCurrency(normalizedRecipient);
         const sourceAmount = Number(transferIntent?.sourceAmount ?? 0);
@@ -18567,6 +18795,8 @@ const settleMobileMoneyCashInToWallet = async (
           recipientInfo: normalizedRecipient,
           recipientNetwork,
           recipientPhone,
+          institutionCode: recipientInstitutionCode,
+          bankCode: recipientInstitutionCode,
           destinationRoute: "MOBILE_MONEY",
           destinationType: "MOBILE_MONEY",
           sendLane: "APP_USER",
@@ -18636,9 +18866,17 @@ const settleMobileMoneyCashInToWallet = async (
           recipientInfo["country"],
           transferIntent?.recipientCountry
         );
+        const recipientInstitutionCode = asNonEmptyString(
+          transferIntent?.recipientInstitutionCode,
+          recipientInfo["institutionCode"],
+          recipientInfo["bankCode"]
+        );
 
         if (!recipientName || !recipientNetwork || !recipientPhone || !recipientCountryRaw) {
           throw new Error("Transfer intent recipient is missing required details.");
+        }
+        if (!recipientInstitutionCode) {
+          throw new Error("Transfer intent recipient is missing the verified provider institution code.");
         }
 
         const canonicalRecipientCountry = assertCountrySupportedForConfiguredProvider(recipientCountryRaw);
@@ -18649,6 +18887,8 @@ const settleMobileMoneyCashInToWallet = async (
           mobileNumber: recipientPhone,
           accountNumber: recipientPhone,
           country: canonicalRecipientCountry || recipientCountryRaw,
+          bankCode: recipientInstitutionCode,
+          institutionCode: recipientInstitutionCode,
         };
         const payoutCurrency = resolveMobileMoneyCurrency(normalizedRecipient);
         if (!payoutCurrency) {
@@ -18678,7 +18918,7 @@ const settleMobileMoneyCashInToWallet = async (
           name: recipientName,
           phone: recipientPhone,
           network: recipientNetwork,
-          institutionCode: recipientInfo["bankCode"],
+          institutionCode: recipientInstitutionCode,
           country: String(normalizedRecipient.country || recipientCountryRaw),
           currency: payoutCurrency,
         });
@@ -18746,6 +18986,8 @@ const settleMobileMoneyCashInToWallet = async (
           recipientName,
           recipientNetwork,
           recipientPhone,
+          institutionCode: recipientInstitutionCode,
+          bankCode: recipientInstitutionCode,
           amount: sourceAmount,
           amountInLocalCurrency: destinationAmount,
           currency: destinationCurrency,
@@ -19035,8 +19277,8 @@ export const createBeneficiaryVerification = functions.runWith({enforceAppCheck:
       await ensureAfriexCustomerForUser(senderId);
       await reserveRecipientLookupQuota(senderId, "MOBILE_RECIPIENT_VERIFICATION");
     }
-    const reuseSavedRecipientVerification = payload.reuseSavedRecipientVerification === true;
-    if (reuseSavedRecipientVerification && isRecipientRegistration) {
+    const requestedReuse = payload.reuseSavedRecipientVerification === true;
+    if (requestedReuse && isRecipientRegistration) {
       throw new functions.https.HttpsError(
         "invalid-argument",
         "Only an existing verified recipient can reuse a saved verification."
@@ -19103,6 +19345,12 @@ export const createBeneficiaryVerification = functions.runWith({enforceAppCheck:
       );
     }
 
+    // Server owns reuse eligibility. Unchanged verified recipients, including
+    // Uganda route-only proofs, may skip a second resolve. Outage-pending
+    // records still re-resolve before collection.
+    const reuseSavedRecipientVerification = requestedReuse &&
+      !isRecipientRegistration &&
+      canReuseSavedMobileMoneyVerification(beneficiary as unknown as Record<string, unknown>);
     const decision = reuseSavedRecipientVerification ?
       await runSavedBeneficiaryReuseDecision({prepared, beneficiary}) :
       await runBeneficiaryVerificationDecision({
@@ -20315,21 +20563,20 @@ const assertReadyAppUserReceiveRoute = async (params: {
 
   const config = resolveAfriexBusinessApiConfig();
   if (route === "MOBILE_MONEY") {
-    // NG/GH support name enquiry — require a live resolve before sending to a
-    // saved App User MM route. Other corridors may use catalog proof during an
-    // Afriex resolve outage; payout creation still talks to Afriex.
+    // Quote/send always ask Afriex to resolve the saved receive route before
+    // the sender is charged. An outage is not proof that the destination is
+    // valid, so OTP ownership cannot replace that live check.
+    // Uganda and the other corridors without name enquiry still need the
+    // documented no-name response accepted: Afriex validates the number and
+    // provider, then asks the business to keep the stored recipient name.
     const resolved = await resolveAfriexMobileMoneyAccount({
       config,
       countryCode: country.iso2,
       accountNumber,
       institutionCode,
-      allowUpstreamOutageFallback: !afriexMobileMoneySupportsNameEnquiry(country.iso2),
-      // The member's number was OTP-verified when the route was saved. Where
-      // Afriex offers no name enquiry (everything except NG/GH), keep sends
-      // working while its route check is down, matching saved-recipient
-      // sends. Afriex validates the destination again when the payout is made.
-      allowNameLookupCustomerConfirmation: params.methodData.phoneOwnershipVerified === true,
-      allowOutageCustomerConfirmation: params.methodData.phoneOwnershipVerified === true,
+      allowUpstreamOutageFallback: false,
+      allowNameLookupCustomerConfirmation: true,
+      allowOutageCustomerConfirmation: false,
     });
     if (!resolved.accountRouteVerified) {
       throw new functions.https.HttpsError(
@@ -20453,6 +20700,7 @@ const resolveAppUserPayoutDestination = async (params: {
   senderId: string;
   recipientId: unknown;
   recipientPaymentMethodId: unknown;
+  quoteId?: string | null;
 }): Promise<AppUserPayoutDestination> => {
   const recipientId = asNonEmptyString(params.recipientId);
   const paymentMethodId = asNonEmptyString(params.recipientPaymentMethodId);
@@ -20515,6 +20763,18 @@ const resolveAppUserPayoutDestination = async (params: {
     methodData,
     recipientCountry,
   });
+  if (params.quoteId) {
+    await assertQuoteFingerprint({
+      quoteId: params.quoteId,
+      senderId: params.senderId,
+      field: "appUserRecipientFingerprint",
+      fingerprint: bankRecipientQuoteFingerprint(
+        params.quoteId,
+        verifiedRoute.route,
+        verifiedRoute.recipient as unknown as Record<string, unknown>
+      ),
+    });
+  }
   return {
     recipientId,
     recipientName: asNonEmptyString(recipientData.name, recipientData.username) || "Recipient",
@@ -20644,6 +20904,7 @@ const initiateMobileMoneyFundedAppUserTransfer = async (params: {
     senderId: params.senderId,
     recipientId: params.request.recipientId,
     recipientPaymentMethodId: params.request.recipientPaymentMethodId,
+    quoteId: params.quoteId,
   });
   if (destination.destinationRoute !== "MOBILE_MONEY") {
     throw new functions.https.HttpsError(
@@ -20664,6 +20925,16 @@ const initiateMobileMoneyFundedAppUserTransfer = async (params: {
     throw new functions.https.HttpsError("not-found", "Selected mobile money funding source was not found.");
   }
   const fundingData = (fundingMethodSnap.data() || {}) as Record<string, unknown>;
+  await assertQuoteFingerprint({
+    quoteId: params.quoteId,
+    senderId: params.senderId,
+    field: "fundingMethodFingerprint",
+    fingerprint: fundingMethodQuoteFingerprint(
+      params.quoteId || "",
+      "EXTERNAL_MOBILE_MONEY",
+      fundingData
+    ),
+  });
   if (normalizeMethodType(fundingData.type || fundingData.methodType) !== "MOBILE_MONEY") {
     throw new functions.https.HttpsError("failed-precondition", "Selected funding source is not mobile money.");
   }
@@ -20686,11 +20957,34 @@ const initiateMobileMoneyFundedAppUserTransfer = async (params: {
   const fundingPhone = asNonEmptyString(fundingData.phoneNumber);
   const fundingNetwork = asNonEmptyString(fundingData.network);
   const fundingCountry = asNonEmptyString(fundingData.country);
-  const fundingCurrency = asNonEmptyString(fundingData.currency)?.toUpperCase() || "USD";
+  const fundingCurrency = resolveExternalMobileMoneyFundingCurrencyOrThrow(fundingData);
+  const fundingInstitutionCode = asNonEmptyString(
+    fundingData.institutionCode,
+    fundingData.providerInstitutionCode,
+    fundingData.afriexInstitutionCode,
+    fundingData.mobileMoneyInstitutionCode,
+    fundingData.bankCode
+  );
   if (!fundingPhone || !fundingNetwork || !fundingCountry) {
     throw new functions.https.HttpsError(
       "failed-precondition",
       "Selected mobile money funding source is missing its phone, network, or country."
+    );
+  }
+  if (!fundingInstitutionCode) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "Selected mobile money funding source is missing its provider institution code. Re-verify the number in Payment Methods."
+    );
+  }
+  const recipientInstitutionCode = asNonEmptyString(
+    destination.recipient.institutionCode,
+    destination.recipient.bankCode
+  );
+  if (!recipientInstitutionCode) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "The member's mobile money receive route is missing its provider institution code. Ask them to update it."
     );
   }
   await ensureAfriexBusinessApiAccessForTransfers();
@@ -20758,6 +21052,7 @@ const initiateMobileMoneyFundedAppUserTransfer = async (params: {
         phone: fundingPhone,
         network: fundingNetwork,
         country: fundingCountry,
+        institutionCode: fundingInstitutionCode,
         dialCode: asNonEmptyString(fundingData.dialCode) || null,
         localCurrency: fundingCurrency,
         localAmount: collectionLocalAmount,
@@ -20773,10 +21068,15 @@ const initiateMobileMoneyFundedAppUserTransfer = async (params: {
         ...params.transferFeeMeta,
         transferIntent: {
           mode: "APP_USER_MOBILE_MONEY",
-          recipientInfo: destination.recipient,
+          recipientInfo: {
+            ...destination.recipient,
+            bankCode: recipientInstitutionCode,
+            institutionCode: recipientInstitutionCode,
+          },
           recipientName: destination.recipientName,
           recipientNetwork: destination.recipient.network || null,
           recipientPhone: destination.recipient.mobileNumber || null,
+          recipientInstitutionCode,
           recipientCountry: destination.recipientCountry,
           recipientUserId: destination.recipientId,
           recipientPaymentMethodId: destination.paymentMethodId,
@@ -20848,6 +21148,7 @@ const initiateExternallyFundedAppUserTransfer = async (params: {
       senderId,
       recipientId: request.recipientId,
       recipientPaymentMethodId: request.recipientPaymentMethodId,
+      quoteId: params.quoteId,
     }),
     Promise.resolve(asNonEmptyString(request.fundingPaymentMethodId)),
   ]);
@@ -20859,6 +21160,7 @@ const initiateExternallyFundedAppUserTransfer = async (params: {
     senderId,
     fundingSourceType: request.fundingSourceType,
     fundingPaymentMethodId: fundingMethodId,
+    quoteId: params.quoteId,
   });
   const payoutRef = db.collection("payout_requests").doc();
   const now = admin.firestore.Timestamp.now();
@@ -21323,6 +21625,7 @@ const initiateAfriexBankSwiftTransfer = async (params: {
     senderId: params.senderId,
     fundingSourceType: params.request.fundingSourceType,
     fundingPaymentMethodId: fundingMethodId,
+    quoteId: params.quoteId,
   });
   const amountInCents = Math.round(params.totalDeduction * 100);
   if (!Number.isSafeInteger(amountInCents) || amountInCents <= 0) {
@@ -21832,6 +22135,8 @@ const initiateTransferHandlerWithQuoteHold = async (
     requestData.recipientBeneficiary?.bankCode || requestData.recipientBeneficiary?.network
   );
   let providerDestinationRoute = requestedDestinationRoute;
+  let bankQuoteRecipient: RecipientBeneficiary | null = null;
+  let mobileQuoteRecipient: RecipientBeneficiary | null = null;
   if (
     requestData.recipientBeneficiary &&
       (requestedDestinationRoute === "BANK" || requestedDestinationRoute === "SWIFT")
@@ -21850,6 +22155,7 @@ const initiateTransferHandlerWithQuoteHold = async (
       requestedDestinationRoute
     );
     requestData.recipientBeneficiary = savedBeneficiary;
+    bankQuoteRecipient = savedBeneficiary;
     requestedRecipientCountry = savedBeneficiary.country;
     requestedRecipientId = savedBeneficiary.id || "";
     requestedRecipientNetwork = normalizeTransferRecipientNetworkForComparison(
@@ -21870,6 +22176,7 @@ const initiateTransferHandlerWithQuoteHold = async (
       embeddedBeneficiaryId || topLevelRecipientId
     );
     requestData.recipientBeneficiary = savedBeneficiary;
+    mobileQuoteRecipient = savedBeneficiary;
     requestedRecipientCountry = savedBeneficiary.country;
     requestedRecipientId = savedBeneficiary.id || "";
     requestedRecipientNetwork = normalizeTransferRecipientNetworkForComparison(
@@ -21893,6 +22200,7 @@ const initiateTransferHandlerWithQuoteHold = async (
     // Prefer the verified receive-route country (local bank / SWIFT / MM).
     // Profile country is only used inside resolveAppUserPayoutDestination when
     // the selected route has no country of its own.
+    // Quote fingerprint is checked after quoteId is confirmed below.
     const destination = await resolveAppUserPayoutDestination({
       senderId,
       recipientId: requestData.recipientId,
@@ -22024,6 +22332,24 @@ const initiateTransferHandlerWithQuoteHold = async (
       }
 
       const quotedRecipientId = asNonEmptyString(data.recipientId);
+      if (bankQuoteRecipient && (!asNonEmptyString(data.bankRecipientFingerprint) ||
+        data.bankRecipientFingerprint !== bankRecipientQuoteFingerprint(
+          quoteId, requestedDestinationRoute, bankQuoteRecipient as unknown as Record<string, unknown>
+        ))) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          "The bank recipient details changed. Refresh the quote and review the recipient before sending."
+        );
+      }
+      if (mobileQuoteRecipient && (!asNonEmptyString(data.mobileRecipientFingerprint) ||
+        data.mobileRecipientFingerprint !== bankRecipientQuoteFingerprint(
+          quoteId, requestedDestinationRoute, mobileQuoteRecipient as unknown as Record<string, unknown>
+        ))) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          "The funding or recipient details changed. Refresh the quote and review it before sending."
+        );
+      }
       if (quotedRecipientId || requestedRecipientId) {
         if (quotedRecipientId !== requestedRecipientId) {
           throw new functions.https.HttpsError(
@@ -22119,8 +22445,9 @@ const initiateTransferHandlerWithQuoteHold = async (
         senderId,
         fundingSourceType: requestData.fundingSourceType,
         fundingPaymentMethodId: asNonEmptyString(requestData.fundingPaymentMethodId),
+        quoteId,
       });
-      const fundingCurrency = asNonEmptyString(fundingMethod.currency)?.toUpperCase() || "USD";
+      const fundingCurrency = resolveExternalMobileMoneyFundingCurrencyOrThrow(fundingMethod);
       if (fundingCurrency !== asNonEmptyString(quoteData.fundingCollectionCurrency)?.toUpperCase()) {
         throw new functions.https.HttpsError(
           "failed-precondition",
@@ -22135,6 +22462,44 @@ const initiateTransferHandlerWithQuoteHold = async (
           "The funding exchange rate changed. Refresh the quote and review it before sending."
         );
       }
+    }
+    if (
+      requestedDestinationRoute === "APP_USER" &&
+      asNonEmptyString(requestData.recipientId) &&
+      asNonEmptyString(requestData.recipientPaymentMethodId)
+    ) {
+      await resolveAppUserPayoutDestination({
+        senderId,
+        recipientId: requestData.recipientId,
+        recipientPaymentMethodId: requestData.recipientPaymentMethodId,
+        quoteId,
+      });
+    }
+    // Re-price fees at send so a stale quote cannot under/over-charge after
+    // Quote/admin fee drift inside the quote window (same fail-closed pattern as FX).
+    const liveFees = await resolveTransferCorridorFees({
+      destinationRoute: providerDestinationRoute,
+      fundingSourceType: requestData.fundingSourceType,
+      recipientCountry: requestedRecipientCountry,
+      amountUsd: requestData.amount,
+      staffFeeExempt,
+    });
+    const liveTopUpFeeUsd = await resolveTransferTopUpFee({
+      amount: requestData.amount,
+      fundingSourceType: requestData.fundingSourceType,
+      recipientCountry: requestedRecipientCountry,
+      staffFeeExempt,
+    });
+    if (
+      !transferQuoteMoneyMatch(transferFeeUsd, liveFees.transferFeeUsd) ||
+      !transferQuoteMoneyMatch(providerFeeUsd, liveFees.providerFeeUsd) ||
+      !transferQuoteMoneyMatch(ownerFeeUsd, liveFees.ownerFeeUsd) ||
+      !transferQuoteMoneyMatch(topUpFeeUsd, liveTopUpFeeUsd)
+    ) {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "Transfer fees changed. Refresh the quote and review it before sending."
+      );
     }
     quotedRecipientAmount = roundMoney(recipientAmount);
     quotedRecipientCurrency = recipientCurrency;
@@ -22605,11 +22970,21 @@ const initiateTransferHandlerWithQuoteHold = async (
       if (!currency) {
         throw new functions.https.HttpsError("invalid-argument", `Mobile money transfers are not supported for ${normalizedRecipient.country}.`);
       }
+      const recipientInstitutionCode = asNonEmptyString(
+        normalizedRecipient.institutionCode,
+        normalizedRecipient.bankCode
+      );
+      if (!recipientInstitutionCode) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          "The saved mobile money recipient is missing its provider institution code. Verify it again before sending."
+        );
+      }
       const expectedFingerprint = buildBeneficiaryVerificationFingerprint({
         name: normalizedRecipient.name,
         phone: normalizedRecipientPhone,
         network: normalizedRecipient.network,
-        institutionCode: normalizedRecipient.bankCode,
+        institutionCode: recipientInstitutionCode,
         country: normalizedRecipient.country,
         currency,
       });
@@ -22825,11 +23200,21 @@ const initiateTransferHandlerWithQuoteHold = async (
       );
     }
 
+    const recipientInstitutionCode = asNonEmptyString(
+      normalizedRecipient.institutionCode,
+      normalizedRecipient.bankCode
+    );
+    if (!recipientInstitutionCode) {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "The saved mobile money recipient is missing its provider institution code. Verify it again before sending."
+      );
+    }
     const expectedVerificationFingerprint = buildBeneficiaryVerificationFingerprint({
       name: normalizedRecipient.name,
       phone: normalizedRecipientPhone,
       network: normalizedRecipient.network,
-      institutionCode: normalizedRecipient.bankCode,
+      institutionCode: recipientInstitutionCode,
       country: normalizedRecipient.country,
       currency: recipientCurrency,
     });
@@ -22844,11 +23229,24 @@ const initiateTransferHandlerWithQuoteHold = async (
     const fundingPhone = asNonEmptyString(fundingData.phoneNumber);
     const fundingNetwork = asNonEmptyString(fundingData.network);
     const fundingCountry = asNonEmptyString(fundingData.country);
-    const fundingCurrency = asNonEmptyString(fundingData.currency)?.toUpperCase() || "USD";
+    const fundingCurrency = resolveExternalMobileMoneyFundingCurrencyOrThrow(fundingData);
+    const fundingInstitutionCode = asNonEmptyString(
+      fundingData.institutionCode,
+      fundingData.providerInstitutionCode,
+      fundingData.afriexInstitutionCode,
+      fundingData.mobileMoneyInstitutionCode,
+      fundingData.bankCode
+    );
     if (!fundingPhone || !fundingNetwork || !fundingCountry) {
       throw new functions.https.HttpsError(
         "failed-precondition",
         "Selected mobile money funding source is missing required phone/network/country details."
+      );
+    }
+    if (!fundingInstitutionCode) {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "Selected mobile money funding source is missing its provider institution code. Re-verify the number in Payment Methods."
       );
     }
     if (getMobileMoneyProviderName() === "AFRIEX") {
@@ -22857,6 +23255,16 @@ const initiateTransferHandlerWithQuoteHold = async (
     }
 
     const collectionQuoteId = consumedQuoteId;
+    await assertQuoteFingerprint({
+      quoteId: collectionQuoteId,
+      senderId,
+      field: "fundingMethodFingerprint",
+      fingerprint: fundingMethodQuoteFingerprint(
+        collectionQuoteId || "",
+        "EXTERNAL_MOBILE_MONEY",
+        fundingData
+      ),
+    });
     const quoteSnap = collectionQuoteId ?
       await db.collection("wallet_transfer_quotes").doc(collectionQuoteId).get() : null;
     if (!quoteSnap?.exists) {
@@ -22909,6 +23317,11 @@ const initiateTransferHandlerWithQuoteHold = async (
           payoutRequestId: collectionRequestRef.id,
           expectedTransferAmount: requestData.amount,
         });
+        const transferRecipientInfo = {
+          ...normalizedRecipient,
+          bankCode: recipientInstitutionCode,
+          institutionCode: recipientInstitutionCode,
+        };
         transaction.set(collectionRequestRef, {
           senderId,
           amount: requestData.amount,
@@ -22916,6 +23329,7 @@ const initiateTransferHandlerWithQuoteHold = async (
           phone: fundingPhone,
           network: fundingNetwork,
           country: fundingCountry,
+          institutionCode: fundingInstitutionCode,
           dialCode: asNonEmptyString(fundingData.dialCode) || null,
           localCurrency: fundingCurrency,
           localAmount: collectionLocalAmount,
@@ -22939,10 +23353,11 @@ const initiateTransferHandlerWithQuoteHold = async (
           beneficiaryVerificationCheckedAt: verificationUsage.checkedAt,
           transferIntent: {
             mode: "MM_TO_MM",
-            recipientInfo: normalizedRecipient,
+            recipientInfo: transferRecipientInfo,
             recipientName: normalizedRecipient.name,
             recipientNetwork: normalizedRecipient.network || null,
             recipientPhone: normalizedRecipientPhone,
+            recipientInstitutionCode,
             beneficiaryVerificationId: verificationUsage.verificationId,
             beneficiaryVerificationFingerprint: verificationUsage.fingerprint,
             requestedAmount: requestData.amount,
@@ -23039,11 +23454,21 @@ const initiateTransferHandlerWithQuoteHold = async (
     if (!verificationCurrency) {
       throw new functions.https.HttpsError("invalid-argument", `Mobile money transfers are not supported for ${normalizedRecipient.country}.`);
     }
+    const recipientInstitutionCode = asNonEmptyString(
+      normalizedRecipient.institutionCode,
+      normalizedRecipient.bankCode
+    );
+    if (!recipientInstitutionCode) {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "The saved mobile money recipient is missing its provider institution code. Verify it again before sending."
+      );
+    }
     const expectedVerificationFingerprint = buildBeneficiaryVerificationFingerprint({
       name: normalizedRecipient.name,
       phone: normalizedRecipientPhone,
       network: normalizedRecipient.network,
-      institutionCode: normalizedRecipient.bankCode,
+      institutionCode: recipientInstitutionCode,
       country: normalizedRecipient.country,
       currency: verificationCurrency,
     });
@@ -23078,6 +23503,7 @@ const initiateTransferHandlerWithQuoteHold = async (
           senderId,
           fundingSourceType: "EXTERNAL_CARD",
           fundingPaymentMethodId: fundingMethodId,
+          quoteId: consumedQuoteId,
         });
       } catch (error) {
         functions.logger.error(`Payment method ${fundingMethodId} not ready for user ${senderId}`, error);
@@ -23511,11 +23937,21 @@ const initiateTransferHandlerWithQuoteHold = async (
     if (!verificationCurrency) {
       throw new functions.https.HttpsError("invalid-argument", `Mobile money transfers are not supported for ${normalizedRecipient.country}.`);
     }
+    const recipientInstitutionCode = asNonEmptyString(
+      normalizedRecipient.institutionCode,
+      normalizedRecipient.bankCode
+    );
+    if (!recipientInstitutionCode) {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "The saved mobile money recipient is missing its provider institution code. Verify it again before sending."
+      );
+    }
     const expectedVerificationFingerprint = buildBeneficiaryVerificationFingerprint({
       name: normalizedRecipient.name,
       phone: normalizedRecipientPhone,
       network: normalizedRecipient.network,
-      institutionCode: normalizedRecipient.bankCode,
+      institutionCode: recipientInstitutionCode,
       country: normalizedRecipient.country,
       currency: verificationCurrency,
     });
@@ -23537,6 +23973,7 @@ const initiateTransferHandlerWithQuoteHold = async (
       senderId,
       fundingSourceType: "EXTERNAL_BANK",
       fundingPaymentMethodId: fundingMethodId,
+      quoteId: consumedQuoteId,
     });
 
     const chargeSourceId = asNonEmptyString(fundingData.chargeSourceId);
@@ -24193,17 +24630,13 @@ export const createConnectAccount = functions.runWith({enforceAppCheck: true})
         const isUsableAccount = isUsableStripeConnectDestinationAccount(existingAccount, expectedLiveMode);
 
         if (isUsableAccount) {
-          // These accounts only receive platform destination charges/transfers;
-          // they never create direct charges or act as settlement merchant through
-          // `on_behalf_of`. Requesting card_payments is unnecessary and can make
-          // account creation fail when Stripe cannot pair it with transfers.
-          if (!existingAccount.capabilities?.transfers && !hasActiveStripeTransferCapability(existingAccount.capabilities)) {
-            existingAccount = await getStripe().accounts.update(existingAccountId, {
-              capabilities: {
-                transfers: {requested: true},
-              },
-            }) as Stripe.Account;
-          }
+          // Stripe rejects transfers without card_payments on Managed Risk accounts.
+          // `inactive` is present but has not been requested, so a truthiness check
+          // would incorrectly skip the paired request and reproduce Stripe's error.
+          existingAccount = await ensureSellerConnectCapabilities(
+            existingAccountId,
+            existingAccount
+          );
           if (!userData.payoutAccountId && !userData.stripeAccountId) {
             await userRef.set({payoutAccountId: existingAccountId, stripeAccountId: existingAccountId}, {merge: true});
           } else if (!userData.payoutAccountId && userData.stripeAccountId) {
@@ -24342,6 +24775,13 @@ export const createConnectAccount = functions.runWith({enforceAppCheck: true})
         );
       }
 
+      if (isStripeTransfersWithoutCardPaymentsError(stripeMessage)) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          "Seller setup could not request payout transfers without card payments on this Stripe account type. Tap Reset seller setup, then try Marketplace earnings again."
+        );
+      }
+
       if (stripeMessage) {
         throw new functions.https.HttpsError("failed-precondition", stripeMessage);
       }
@@ -24378,6 +24818,11 @@ export const createConnectOnboardingLink = functions.runWith({enforceAppCheck: t
     });
 
     try {
+      // Ensure capability pairing before Stripe's hosted onboarding, which can
+      // otherwise fail with the transfers-without-card_payments controller error.
+      const account = await getStripe().accounts.retrieve(accountId) as Stripe.Account;
+      await ensureSellerConnectCapabilities(accountId, account);
+
       const link = await getStripe().accountLinks.create({
         account: accountId,
         refresh_url: callbackUrls.refreshUrl,
@@ -24386,7 +24831,23 @@ export const createConnectOnboardingLink = functions.runWith({enforceAppCheck: t
       });
       return {url: link.url, callbackPlatform: callbackUrls.platform, commerceService};
     } catch (error) {
-      functions.logger.error("Failed to create setup link", error);
+      if (error instanceof functions.https.HttpsError) throw error;
+      const stripeError = error as Stripe.errors.StripeError | undefined;
+      functions.logger.error("Failed to create setup link", {
+        userId,
+        accountId,
+        stripeMessage: stripeError?.message,
+        error,
+      });
+      if (isStripeTransfersWithoutCardPaymentsError(stripeError?.message)) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          "This seller account needs to be recreated for current Stripe payout rules. Tap Reset seller setup, then set up Marketplace earnings again."
+        );
+      }
+      if (stripeError?.message) {
+        throw new functions.https.HttpsError("failed-precondition", stripeError.message);
+      }
       throw new functions.https.HttpsError("internal", "Could not create setup link.");
     }
   });
@@ -29576,12 +30037,11 @@ export const addPaymentMethod = functions.runWith({enforceAppCheck: true})
           // OTP ownership already passed. Afriex resolve outages (HTTP 500 /
           // INTERNAL_SERVER_ERROR) must not block saving the method.
           allowUpstreamOutageFallback: true,
-          // The member proved ownership of this exact number by OTP, which is
-          // stronger than a sender's confirmation. For corridors without name
-          // enquiry (everything except NG/GH) accept it while Afriex's route
-          // check is unavailable; Afriex validates again when a payout is made.
+          // OTP proves ownership. A documented no-name resolve can still mark
+          // the receive route live. An Afriex outage keeps the destination
+          // pending until a later resolve succeeds.
           allowNameLookupCustomerConfirmation: true,
-          allowOutageCustomerConfirmation: true,
+          allowOutageCustomerConfirmation: false,
         });
         const enteredName = asNonEmptyString(payload.registeredName);
         if (
@@ -32957,14 +33417,27 @@ const resolveQuoteRecipientCurrency = (
   if (route === "SWIFT") return "USD";
   if (route === "APP_USER") return "USD";
   const iso2 = resolveStripeConnectCountryCode(recipientCountryRaw);
-  if (route === "BANK" && iso2 && AFRIEX_BANK_PAYOUT_CURRENCY_BY_ISO2[iso2]) {
-    return AFRIEX_BANK_PAYOUT_CURRENCY_BY_ISO2[iso2];
+  if (route === "BANK") {
+    if (!iso2) {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "The bank recipient country is missing, so payout pricing cannot be quoted."
+      );
+    }
+    return resolveAfriexBankPayoutCurrencyOrThrow(iso2);
   }
   const currencyFromCountry = resolveMobileMoneyCurrency({
     country: recipientCountryRaw,
   } as Record<string, unknown>);
   if (currencyFromCountry) return currencyFromCountry.toUpperCase();
-  if (route === "BANK" || route === "CARD" || route === "WALLET") return "USD";
+  // Mobile money must never silently price FX as USD when the corridor map misses.
+  if (route === "MOBILE_MONEY" || route === "MOMO") {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "The mobile money recipient currency is not configured for this country, so payout pricing cannot be quoted."
+    );
+  }
+  if (route === "CARD" || route === "WALLET") return "USD";
   return "USD";
 };
 
@@ -33274,7 +33747,12 @@ const normalizeTransferRecipientNetworkForComparison = (network: unknown): strin
 const loadTransferCorridorFeeOverrides = async (): Promise<{
   defaultOwnerFeeRate: number;
   defaultOwnerFeeUsd: number;
-  corridors: Record<string, {providerFeeUsd: number; ownerFeeUsd: number; hasProviderFeeUsd: boolean}>;
+  corridors: Record<string, {
+    providerFeeUsd: number;
+    ownerFeeUsd: number;
+    hasProviderFeeUsd: boolean;
+    hasOwnerFeeUsd: boolean;
+  }>;
 }> => {
   try {
     const snap = await db.doc(FEE_SETTINGS_DOC_PATH).get();
@@ -33288,17 +33766,27 @@ const loadTransferCorridorFeeOverrides = async (): Promise<{
       configuredDefaultOwnerFeeRate :
       getDefaultRuntimeFeeSettings().stripeTransactionOwnerFeeRate;
     const raw = data["transferCorridorFees"];
-    const corridors: Record<string, {providerFeeUsd: number; ownerFeeUsd: number; hasProviderFeeUsd: boolean}> = {};
+    const corridors: Record<string, {
+      providerFeeUsd: number;
+      ownerFeeUsd: number;
+      hasProviderFeeUsd: boolean;
+      hasOwnerFeeUsd: boolean;
+    }> = {};
     if (raw && typeof raw === "object") {
       for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
         const entry = value && typeof value === "object" ? value as Record<string, unknown> : {};
         corridors[String(key).trim().toUpperCase()] = {
           providerFeeUsd: sanitizeNonNegativeNumber(entry["providerFeeUsd"], 0),
           ownerFeeUsd: sanitizeNonNegativeNumber(entry["ownerFeeUsd"], defaultOwnerFeeUsd),
-          hasProviderFeeUsd: entry["providerFeeUsd"] !== null &&
-            entry["providerFeeUsd"] !== undefined &&
-            Number.isFinite(Number(entry["providerFeeUsd"])) &&
-            Number(entry["providerFeeUsd"]) >= 0,
+          hasProviderFeeUsd: hasExplicitTransferCorridorProviderFeeOverride(
+            String(key).trim().toUpperCase(),
+            entry["providerFeeUsd"]
+          ),
+          // Provider-only admin rows must not wipe the default card/ACH owner rate.
+          hasOwnerFeeUsd: entry["ownerFeeUsd"] !== null &&
+            entry["ownerFeeUsd"] !== undefined &&
+            Number.isFinite(Number(entry["ownerFeeUsd"])) &&
+            Number(entry["ownerFeeUsd"]) >= 0,
         };
       }
     }
@@ -33310,38 +33798,48 @@ const loadTransferCorridorFeeOverrides = async (): Promise<{
 };
 
 /**
- * Prices a local-bank corridor that has no Schedule 1 or admin-entered fee by
- * asking Afriex's documented Quote endpoint. Only reached for corridors that
- * already passed the production bank allowlist. Fails closed on any problem.
- * @param {object} args Corridor, ISO2 country and USD amount to price.
+ * Prices a bank or SWIFT corridor from Afriex's documented Quote endpoint
+ * (`GET /api/v1/transaction/quote`). Afriex does not publish a static public
+ * fee table; the Quote response is what a create with the same inputs charges.
+ * Fails closed on any unusable response.
+ * @param {object} args Corridor, ISO2 country, USD amount and payout channel.
  * @return {Promise<number>} Provider fee in USD.
+ * @see https://docs.afriex.com/api-reference/endpoint/transactions/quote
  */
-const fetchAfriexBankQuoteProviderFeeUsd = async (args: {
+const fetchAfriexPayoutQuoteProviderFeeUsd = async (args: {
   corridorKey: string;
   iso2: string;
   amountUsd: number;
+  destinationChannel: "BANK_ACCOUNT" | "SWIFT";
 }): Promise<number> => {
+  const railLabel = args.destinationChannel === "SWIFT" ? "SWIFT" : "bank";
   const notConfigured = () => new functions.https.HttpsError(
     "failed-precondition",
-    `The agreed Afriex bank provider fee for ${args.corridorKey} is not configured. Contact support before quoting this corridor.`
+    `The agreed Afriex ${railLabel} provider fee for ${args.corridorKey} is not configured. Contact support before quoting this corridor.`
   );
-  const destinationCurrency = AFRIEX_BANK_PAYOUT_CURRENCY_BY_ISO2[args.iso2];
-  if (!destinationCurrency || args.amountUsd <= 0) throw notConfigured();
+  if (args.amountUsd <= 0) throw notConfigured();
+  const params = args.destinationChannel === "SWIFT" ?
+    buildAfriexSwiftQuoteParams({
+      amountUsd: args.amountUsd,
+      countryIso2: args.iso2,
+    }) :
+    buildAfriexBankQuoteParams({
+      amountUsd: args.amountUsd,
+      destinationCurrency: resolveAfriexBankPayoutCurrencyOrThrow(args.iso2),
+      countryIso2: args.iso2,
+    });
   const config = resolveAfriexBusinessApiConfig();
   try {
     const response = await axios.get(`${config.baseUrl}/transaction/quote`, {
       headers: config.headers,
-      params: buildAfriexBankQuoteParams({
-        amountUsd: args.amountUsd,
-        destinationCurrency,
-        countryIso2: args.iso2,
-      }),
+      params,
       timeout: config.timeoutMs,
     });
     const fee = parseAfriexQuoteFeeUsd(response.data, args.amountUsd);
     if (fee === null) {
-      functions.logger.warn("Afriex bank quote returned an unusable fee", {
+      functions.logger.warn("Afriex payout quote returned an unusable fee", {
         corridorKey: args.corridorKey,
+        destinationChannel: args.destinationChannel,
       });
       throw notConfigured();
     }
@@ -33349,15 +33847,16 @@ const fetchAfriexBankQuoteProviderFeeUsd = async (args: {
   } catch (error) {
     if (error instanceof functions.https.HttpsError) throw error;
     const status = getAfriexBusinessHttpStatus(error);
-    functions.logger.warn("Afriex bank quote fee lookup failed", {
+    functions.logger.warn("Afriex payout quote fee lookup failed", {
       corridorKey: args.corridorKey,
+      destinationChannel: args.destinationChannel,
       status,
       providerRequestId: afriexRequestIdFromError(error),
     });
     if (status === 401 || status === 403) {
       throw new functions.https.HttpsError(
         "failed-precondition",
-        "Afriex could not authorize live rate access. Operations must confirm the deployed production API key and quote permission."
+        "Live payout pricing could not authorize. Operations must confirm the deployed production API key and quote permission."
       );
     }
     if (status === 400 || status === 404 || status === 422) throw notConfigured();
@@ -33389,7 +33888,10 @@ const resolveTransferCorridorFees = async (args: {
       "") ||
     resolveStripeConnectCountryCode(args.recipientCountry);
   if (!iso2) {
-    return {corridorKey: null, providerFeeUsd: 0, ownerFeeUsd: 0, transferFeeUsd: 0};
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "The recipient country is missing, so transfer fees cannot be quoted."
+    );
   }
   if (String(args.fundingSourceType || "").trim().toUpperCase() === "EXTERNAL_CARD") {
     assertStripeRemittanceCardCollectionScope(
@@ -33406,40 +33908,106 @@ const resolveTransferCorridorFees = async (args: {
   const resolvedCorridorKey = overrideKey || scheduleKey || corridorKey;
   const override = overrideKey ? loaded.corridors[overrideKey] : undefined;
   const schedule = scheduleKey ? DEFAULT_SCHEDULE1_CORRIDOR_FEES[scheduleKey] : undefined;
-  const requiresConfiguredProviderFee =
-    (destinationRoute === "MOBILE_MONEY" || destinationRoute === "BANK") &&
+  const isProductionAfriex =
     getMobileMoneyProviderName() === "AFRIEX" &&
     resolveAfriexBusinessApiConfig().environment === "production";
-  // Local-bank corridors outside Schedule 1 (and without an admin-entered fee)
-  // are priced from Afriex's Quote endpoint. Mobile money stays fail-closed.
-  // Set AFRIEX_BANK_QUOTE_FEE_LOOKUP_DISABLED=true to turn this off.
+  const bankQuoteDisabled =
+    String(process.env.AFRIEX_BANK_QUOTE_FEE_LOOKUP_DISABLED || "").trim().toLowerCase() === "true";
+  const swiftQuoteDisabled =
+    String(process.env.AFRIEX_SWIFT_QUOTE_FEE_LOOKUP_DISABLED || "").trim().toLowerCase() === "true";
+  // Afriex docs: GET /transaction/quote is the fee charged on create.
+  // Pricing is always by recipient corridor (UG→KE uses KE_BANK / KES; UG→US
+  // uses US_BANK / USD). Sender country does not change the payout fee.
+  // Priority for BANK/SWIFT provider fee:
+  //   1) admin corridor override. SWIFT `$0` is not an override.
+  //   2) live Afriex Quote (all local-bank + SWIFT corridors, including Schedule 1)
+  //   3) Schedule 1 fallback (bank only) when Quote is disabled/unavailable
+  //   4) production fail-closed; sandbox may use 0
+  // Mobile money stays Schedule 1 / admin only (fail-closed in production).
   let afriexQuotedProviderFeeUsd: number | null = null;
-  if (requiresConfiguredProviderFee && !schedule && !override?.hasProviderFeeUsd) {
-    if (destinationRoute !== "BANK" ||
-      String(process.env.AFRIEX_BANK_QUOTE_FEE_LOOKUP_DISABLED || "").trim().toLowerCase() === "true") {
-      throw new functions.https.HttpsError(
-        "failed-precondition",
-        `The agreed Afriex ${destinationRoute.toLowerCase()} provider fee for ${corridorKey} is not configured. Contact support before quoting this corridor.`
-      );
+  let afriexQuotedProviderFeeSource: string | undefined;
+  if (!override?.hasProviderFeeUsd && destinationRoute === "BANK" && !bankQuoteDisabled) {
+    try {
+      afriexQuotedProviderFeeUsd = await fetchAfriexPayoutQuoteProviderFeeUsd({
+        corridorKey,
+        iso2,
+        amountUsd: args.amountUsd,
+        destinationChannel: "BANK_ACCOUNT",
+      });
+      afriexQuotedProviderFeeSource = AFRIEX_BANK_QUOTE_FEE_SOURCE;
+    } catch (error) {
+      if (!schedule && isProductionAfriex) throw error;
+      functions.logger.warn("Afriex bank quote fee unavailable; using Schedule 1 fallback when present", {
+        corridorKey,
+        hasSchedule: !!schedule,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
-    afriexQuotedProviderFeeUsd = await fetchAfriexBankQuoteProviderFeeUsd({
-      corridorKey,
-      iso2,
-      amountUsd: args.amountUsd,
-    });
+  } else if (!override?.hasProviderFeeUsd && destinationRoute === "SWIFT" && !swiftQuoteDisabled) {
+    try {
+      afriexQuotedProviderFeeUsd = await fetchAfriexPayoutQuoteProviderFeeUsd({
+        corridorKey,
+        iso2,
+        amountUsd: args.amountUsd,
+        destinationChannel: "SWIFT",
+      });
+      afriexQuotedProviderFeeSource = AFRIEX_SWIFT_QUOTE_FEE_SOURCE;
+    } catch (error) {
+      if (isProductionAfriex) throw error;
+      functions.logger.warn("Afriex SWIFT quote fee unavailable in non-production", {
+        corridorKey,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  } else if (
+    isProductionAfriex &&
+    destinationRoute === "MOBILE_MONEY" &&
+    !schedule &&
+    !override?.hasProviderFeeUsd
+  ) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      `The agreed Afriex mobile money provider fee for ${corridorKey} is not configured. Contact support before quoting this corridor.`
+    );
+  } else if (
+    isProductionAfriex &&
+    destinationRoute === "BANK" &&
+    bankQuoteDisabled &&
+    !schedule &&
+    !override?.hasProviderFeeUsd
+  ) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      `The agreed Afriex bank provider fee for ${corridorKey} is not configured. Contact support before quoting this corridor.`
+    );
+  } else if (
+    isProductionAfriex &&
+    destinationRoute === "SWIFT" &&
+    swiftQuoteDisabled &&
+    !override?.hasProviderFeeUsd
+  ) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      `The agreed Afriex SWIFT provider fee for ${corridorKey} is not configured. Contact support before quoting this corridor.`
+    );
   }
-  const providerFeeUsd = destinationRoute === "SWIFT" ?
-    roundMoney(args.amountUsd * AFRIEX_USD_SWIFT_PAYOUT_FEE_RATE) :
-    (schedule?.providerFeeUsd ??
-      (override?.hasProviderFeeUsd ? override.providerFeeUsd : (afriexQuotedProviderFeeUsd ?? 0)));
+  const providerFeeUsd = override?.hasProviderFeeUsd ?
+    override.providerFeeUsd :
+    (afriexQuotedProviderFeeUsd !== null ?
+      afriexQuotedProviderFeeUsd :
+      (schedule?.providerFeeUsd ?? 0));
   const hasConfiguredCorridorOwnerFee = !!(schedule?.ownerFeeUsd && schedule.ownerFeeUsd > 0) ||
-    typeof override?.ownerFeeUsd === "number";
+    !!override?.hasOwnerFeeUsd;
+  // Card and verified US ACH both fund bank/SWIFT delivery; apply the same
+  // default owner-rate fallback so US→US ACH quotes are not missing platform fee.
+  // Provider-only admin overrides must not wipe that rate-based owner fee.
+  const fundingTypeForOwner = String(args.fundingSourceType || "").trim().toUpperCase();
   const ownerFeeUsd = args.staffFeeExempt ? 0 :
     (hasConfiguredCorridorOwnerFee ?
-      (override?.ownerFeeUsd ?? schedule?.ownerFeeUsd ?? 0) :
+      (override?.hasOwnerFeeUsd ? override.ownerFeeUsd : (schedule?.ownerFeeUsd ?? 0)) :
       (loaded.defaultOwnerFeeUsd > 0 ?
         loaded.defaultOwnerFeeUsd :
-        (String(args.fundingSourceType || "").trim().toUpperCase() === "EXTERNAL_CARD" ?
+        (["EXTERNAL_CARD", "EXTERNAL_BANK"].includes(fundingTypeForOwner) ?
           roundMoney(args.amountUsd * loaded.defaultOwnerFeeRate) :
           0)));
   const transferFeeUsd = roundMoney(providerFeeUsd + ownerFeeUsd);
@@ -33448,10 +34016,11 @@ const resolveTransferCorridorFees = async (args: {
     providerFeeUsd: roundMoney(providerFeeUsd),
     ownerFeeUsd: roundMoney(ownerFeeUsd),
     transferFeeUsd,
-    ...(afriexQuotedProviderFeeUsd !== null ?
-      {providerFeeSource: AFRIEX_BANK_QUOTE_FEE_SOURCE} : {}),
+    ...(afriexQuotedProviderFeeSource ?
+      {providerFeeSource: afriexQuotedProviderFeeSource} : {}),
   };
 };
+
 
 /**
  * Quote-time validation keeps a stale or manually-crafted client request from
@@ -33563,6 +34132,7 @@ const loadReadyExternalTransferFundingMethod = async (params: {
   senderId: string;
   fundingSourceType: string;
   fundingPaymentMethodId: string | null | undefined;
+  quoteId?: string | null;
 }): Promise<Record<string, unknown>> => {
   const methodId = params.fundingPaymentMethodId;
   if (!methodId) {
@@ -33588,6 +34158,17 @@ const loadReadyExternalTransferFundingMethod = async (params: {
     await readUserPaymentCustomerId(params.senderId, senderData) :
     undefined;
   const chargeCustomerId = asNonEmptyString(method.chargeCustomerId, senderPaymentCustomerId);
+  const effectiveMethod = requiresBillingCustomer ?
+    {...method, chargeCustomerId: chargeCustomerId || null} :
+    method;
+  if (params.quoteId) {
+    await assertQuoteFingerprint({
+      quoteId: params.quoteId,
+      senderId: params.senderId,
+      field: "fundingMethodFingerprint",
+      fingerprint: fundingMethodQuoteFingerprint(params.quoteId, fundingType, effectiveMethod),
+    });
+  }
 
   if (fundingType === "EXTERNAL_CARD") {
     const brand = String(method.brand || "").trim().toUpperCase();
@@ -33609,7 +34190,7 @@ const loadReadyExternalTransferFundingMethod = async (params: {
       fundingMethod: method,
       senderData,
     });
-    return method;
+    return effectiveMethod;
   }
 
   if (fundingType === "EXTERNAL_BANK") {
@@ -33634,13 +34215,20 @@ const loadReadyExternalTransferFundingMethod = async (params: {
       fundingMethod: method,
       senderData,
     });
-    return method;
+    return effectiveMethod;
   }
 
   if (fundingType === "EXTERNAL_MOBILE_MONEY") {
     const phone = asNonEmptyString(method.phoneNumber);
     const network = asNonEmptyString(method.network);
     const country = asNonEmptyString(method.country);
+    const institutionCode = asNonEmptyString(
+      method.institutionCode,
+      method.providerInstitutionCode,
+      method.afriexInstitutionCode,
+      method.mobileMoneyInstitutionCode,
+      method.bankCode
+    );
     if (
       methodType !== "MOBILE_MONEY" ||
       method.phoneOwnershipVerified !== true ||
@@ -33650,6 +34238,13 @@ const loadReadyExternalTransferFundingMethod = async (params: {
       throw new functions.https.HttpsError(
         "failed-precondition",
         "Select a verified mobile money funding method with a phone number, network, and country before requesting a live quote."
+      );
+    }
+    // Match send/CASH_IN: institution code is required to submit the collection.
+    if (!institutionCode) {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "Selected mobile money funding source is missing its provider institution code. Re-verify the number in Payment Methods."
       );
     }
     assertAfriexLiveMobileMoneyDepositForCountry(country);
@@ -33733,6 +34328,9 @@ export const getWalletTransferQuote = functions.runWith({enforceAppCheck: true})
     let recipientCountry = payload.recipientCountry || payload.destinationCountry;
     let recipientNetwork = payload.recipientNetwork || payload.providerChannel;
     let recipientId = asNonEmptyString(payload.recipientId);
+    let bankQuoteRecipient: RecipientBeneficiary | null = null;
+    let mobileQuoteRecipient: RecipientBeneficiary | null = null;
+    let appUserQuoteRecipient: RecipientBeneficiary | null = null;
     let providerDeliveryRoute = destinationRoute;
     const fundingPaymentMethodId = asNonEmptyString(payload.fundingPaymentMethodId);
     if (isBankOrSwiftDelivery) {
@@ -33741,6 +34339,7 @@ export const getWalletTransferQuote = functions.runWith({enforceAppCheck: true})
         recipientId,
         destinationRoute
       );
+      bankQuoteRecipient = savedBeneficiary;
       recipientCountry = savedBeneficiary.country;
       recipientNetwork = savedBeneficiary.bankCode || savedBeneficiary.network;
       recipientId = savedBeneficiary.id || "";
@@ -33750,6 +34349,7 @@ export const getWalletTransferQuote = functions.runWith({enforceAppCheck: true})
         context.auth.uid,
         recipientId
       );
+      mobileQuoteRecipient = savedBeneficiary;
       recipientCountry = savedBeneficiary.country;
       recipientNetwork = savedBeneficiary.bankCode || savedBeneficiary.network;
       recipientId = savedBeneficiary.id || "";
@@ -33760,6 +34360,7 @@ export const getWalletTransferQuote = functions.runWith({enforceAppCheck: true})
         recipientId,
         recipientPaymentMethodId: payload.recipientPaymentMethodId,
       });
+      appUserQuoteRecipient = destination.recipient;
       recipientCountry = destination.recipientCountry;
       recipientNetwork = destination.paymentMethodId;
       recipientId = destination.recipientId;
@@ -33875,7 +34476,7 @@ export const getWalletTransferQuote = functions.runWith({enforceAppCheck: true})
         );
       }
       const fundingData = fundingMethod;
-      const fundingCurrency = asNonEmptyString(fundingData.currency)?.toUpperCase() || "USD";
+      const fundingCurrency = resolveExternalMobileMoneyFundingCurrencyOrThrow(fundingData);
       const fundingCountry = asNonEmptyString(fundingData.country);
       if (!fundingCountry) {
         throw new functions.https.HttpsError(
@@ -33922,7 +34523,29 @@ export const getWalletTransferQuote = functions.runWith({enforceAppCheck: true})
       recipientCountry: resolvedCorridor.country,
       recipientNetwork: normalizeTransferRecipientNetworkForComparison(recipientNetwork) || null,
       fundingPaymentMethodId: fundingPaymentMethodId || null,
+      fundingMethodFingerprint: fundingMethodQuoteFingerprint(quoteId, fundingSourceType, fundingMethod),
+      appUserRecipientFingerprint: appUserQuoteRecipient ?
+        bankRecipientQuoteFingerprint(
+          quoteId,
+          providerDeliveryRoute,
+          appUserQuoteRecipient as unknown as Record<string, unknown>
+        ) :
+        null,
       recipientId: recipientId || null,
+      bankRecipientFingerprint: bankQuoteRecipient ?
+        bankRecipientQuoteFingerprint(
+          quoteId,
+          destinationRoute,
+          bankQuoteRecipient as unknown as Record<string, unknown>
+        ) :
+        null,
+      mobileRecipientFingerprint: mobileQuoteRecipient ?
+        bankRecipientQuoteFingerprint(
+          quoteId,
+          destinationRoute,
+          mobileQuoteRecipient as unknown as Record<string, unknown>
+        ) :
+        null,
       recipientPaymentMethodId: asNonEmptyString(payload.recipientPaymentMethodId) || null,
       fxRate,
       recipientAmount,
@@ -33977,9 +34600,19 @@ export const getWalletTransferQuote = functions.runWith({enforceAppCheck: true})
       fxRate,
       recipientAmount,
       recipientCurrency,
+      // Fee split: transfer = Afriex provider + platform owner; funding = card/ACH top-up.
+      // totalFee remains the customer-visible combined charge for older clients.
+      providerFeeUsd: corridorFees.providerFeeUsd,
+      ownerFeeUsd: corridorFees.ownerFeeUsd,
+      transferFeeUsd: corridorFee,
+      transferFeeAmount: corridorFee,
+      topUpFeeUsd,
+      fundingFeeAmount: topUpFeeUsd,
+      fundingFee: topUpFeeUsd,
       totalFee,
-      // Backward-compatible customer-safe alias; this is not a fee split.
+      // Backward-compatible customer-safe alias of the combined customer fee.
       corridorFee: totalFee,
+      corridorFeeAmount: totalFee,
       totalDebit,
       totalDeduction: totalDebit,
       debitCurrency,

@@ -358,33 +358,33 @@ class SystemRevenueViewModel : ViewModel() {
                     return@addSnapshotListener
                 }
                 val processors = snapshot.get("processorTotals") as? Map<*, *>
-                _uiState.update {
-                    it.copy(
-                        totalCollected = snapshot.getDouble("totalCollected") ?: 0.0,
-                        balance = snapshot.getDouble("balance") ?: 0.0,
-                        stripeForexEarnings = snapshot.getDouble("stripeForexEarnings") ?: 0.0,
-                        mobileMoneyHiddenFee = snapshot.getDouble("mobileMoneyHiddenFee") ?: 0.0,
+                    _uiState.update {
+                        it.copy(
+                            totalCollected = snapshot.getDouble("totalCollected") ?: 0.0,
+                            balance = snapshot.getDouble("balance") ?: 0.0,
+                            stripeForexEarnings = snapshot.getDouble("stripeForexEarnings") ?: 0.0,
+                            mobileMoneyHiddenFee = snapshot.getDouble("mobileMoneyHiddenFee") ?: 0.0,
                         remittanceTopUpRevenue = snapshot.getDouble("remittanceTopUpRevenue") ?: 0.0,
                         walletExternalCurrencyChangeFee =
                             snapshot.getDouble("walletExternalCurrencyChangeFee") ?: 0.0,
-                        blindDateFees = snapshot.getDouble("blindDateFees") ?: 0.0,
+                            blindDateFees = snapshot.getDouble("blindDateFees") ?: 0.0,
                         eventTicketOwnerFee = snapshot.getDouble("eventTicketOwnerFee") ?: 0.0,
-                        agentAuthorizationFees = snapshot.getDouble("agentAuthorizationFees") ?: 0.0,
-                        agentCashoutOwnerShare = snapshot.getDouble("agentCashoutOwnerShare") ?: 0.0,
+                            agentAuthorizationFees = snapshot.getDouble("agentAuthorizationFees") ?: 0.0,
+                            agentCashoutOwnerShare = snapshot.getDouble("agentCashoutOwnerShare") ?: 0.0,
                         agentCashoutAgentShareMirrored =
                             snapshot.getDouble("agentCashoutAgentShareMirrored") ?: 0.0,
-                        marketplacePlatinumFee = snapshot.getDouble("marketplacePlatinumFee") ?: 0.0,
-                        garageSaleFee = snapshot.getDouble("garageSaleFee") ?: 0.0,
-                        otherIncome = snapshot.getDouble("otherIncome") ?: 0.0,
+                            marketplacePlatinumFee = snapshot.getDouble("marketplacePlatinumFee") ?: 0.0,
+                            garageSaleFee = snapshot.getDouble("garageSaleFee") ?: 0.0,
+                            otherIncome = snapshot.getDouble("otherIncome") ?: 0.0,
                         advertisementFees = snapshot.getDouble("advertisementFees") ?: 0.0,
                         processorStripe = processorAmount(processors, "STRIPE"),
                         processorAfriex = processorAmount(processors, "AFRIEX"),
                         processorDahabshiil = processorAmount(processors, "DAHABSHIIL"),
                         processorOther = processorAmount(processors, "OTHER"),
-                        transactionCount = snapshot.getLong("transactionCount") ?: 0,
-                        lastTransactionAt = snapshot.getTimestamp("lastUpdate"),
-                        isLoading = false
-                    )
+                            transactionCount = snapshot.getLong("transactionCount") ?: 0,
+                            lastTransactionAt = snapshot.getTimestamp("lastUpdate"),
+                            isLoading = false
+                        )
                 }
             }
     }
@@ -528,7 +528,7 @@ class SystemRevenueViewModel : ViewModel() {
         }
         viewModelScope.launch {
             refreshCountryAnalytics(filtered)
-        }
+            }
     }
 
     private suspend fun refreshCountryAnalytics(transactions: List<RevenueTransaction>) {

@@ -202,6 +202,10 @@ data class WalletTransferQuote(
     val recipientCurrency: String?,
     val corridorFee: Double?,
     val topUpFee: Double? = null,
+    /** Provider + platform transfer fee only (excludes card/ACH funding top-up). */
+    val transferFeeAmount: Double? = null,
+    /** Card/ACH funding top-up fee when the server exposes a fee split. */
+    val fundingFeeAmount: Double? = null,
     val totalDebit: Double?,
     val debitCurrency: String?,
     // Keep the server quote intact so initiation can include the exact displayed values.
@@ -218,6 +222,12 @@ data class WalletTransferQuote(
     companion object {
         fun fromMap(rawMap: Map<String, Any?>?): WalletTransferQuote? {
             val map = normalizeWalletTransferQuoteResponse(rawMap) ?: return null
+            val transferOnly = (map["transferFeeAmount"] as? Number)?.toDouble()
+                ?: (map["transferFeeUsd"] as? Number)?.toDouble()
+            val fundingOnly = (map["fundingFeeAmount"] as? Number)?.toDouble()
+                ?: (map["fundingFee"] as? Number)?.toDouble()
+                ?: (map["topUpFeeUsd"] as? Number)?.toDouble()
+                ?: (map["fundingFeeUsd"] as? Number)?.toDouble()
             return WalletTransferQuote(
                 quoteId = (map["quoteId"] ?: map["id"])?.toString()?.trim()?.takeIf { it.isNotEmpty() },
                 fxRate = (map["fxRate"] as? Number)?.toDouble()
@@ -232,9 +242,10 @@ data class WalletTransferQuote(
                 topUpFee = if (map["totalFee"] is Number) {
                     null
                 } else {
-                    (map["topUpFeeUsd"] as? Number)?.toDouble()
-                        ?: (map["fundingFeeUsd"] as? Number)?.toDouble()
+                    fundingOnly
                 },
+                transferFeeAmount = transferOnly,
+                fundingFeeAmount = fundingOnly,
                 totalDebit = (map["totalDebit"] as? Number)?.toDouble()
                     ?: (map["totalDeduction"] as? Number)?.toDouble(),
                 debitCurrency = map["debitCurrency"] as? String
@@ -320,13 +331,44 @@ fun WalletTransferQuote?.matchesLiveQuoteRequest(
 }
 
 /** Always show a transfer fee line in customer UI (including $0.00 SWIFT corridors). */
-fun WalletTransferQuote.customerTransferFee(): Double = corridorFee ?: 0.0
+fun WalletTransferQuote.customerTransferFee(): Double {
+    val transferOnly = transferFeeAmount
+    val fundingOnly = fundingFeeAmount
+    // When the server returns a fee split, keep Transfer fee as transfer-only.
+    if (transferOnly != null && fundingOnly != null && fundingOnly > 0.000001) {
+        return transferOnly
+    }
+    return corridorFee ?: transferOnly ?: 0.0
+}
 
 /** Funding fee is destination-country specific for externally funded sends. */
-fun WalletTransferQuote.customerTopUpFee(): Double = topUpFee ?: 0.0
+fun WalletTransferQuote.customerTopUpFee(): Double {
+    val fundingOnly = fundingFeeAmount
+    val transferOnly = transferFeeAmount
+    if (fundingOnly != null && transferOnly != null && fundingOnly > 0.000001) {
+        return fundingOnly
+    }
+    return topUpFee ?: 0.0
+}
 
-/** The only fee amount shown to customers; provider and owner splits remain backend/admin-only. */
-fun WalletTransferQuote.customerTotalFee(): Double = customerTransferFee() + customerTopUpFee()
+/** Combined customer-visible fee; provider and owner splits remain backend/admin-only. */
+fun WalletTransferQuote.customerTotalFee(): Double {
+    val transferOnly = transferFeeAmount
+    val fundingOnly = fundingFeeAmount
+    if (transferOnly != null || fundingOnly != null) {
+        return (transferOnly ?: 0.0) + (fundingOnly ?: 0.0)
+    }
+    // Older payloads: corridorFee may already be the combined totalFee from the server.
+    if (corridorFee != null && topUpFee == null) return corridorFee
+    return (corridorFee ?: 0.0) + (topUpFee ?: 0.0)
+}
+
+/** True when review UI should show Transfer fee and Funding fee as separate rows. */
+fun WalletTransferQuote.hasCustomerFeeSplit(): Boolean {
+    val transferOnly = transferFeeAmount ?: return false
+    val fundingOnly = fundingFeeAmount ?: return false
+    return transferOnly > 0.000001 && fundingOnly > 0.000001
+}
 
 fun WalletTransferQuote.resolvedTotalDebit(sendAmount: Double): Double {
     return totalDebit ?: (sendAmount + customerTotalFee())

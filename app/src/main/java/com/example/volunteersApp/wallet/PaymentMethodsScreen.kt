@@ -94,9 +94,11 @@ fun PaymentMethodsScreen(
 
     var isOnboardingLoading by remember { mutableStateOf(false) }
     var isStatusLoading by remember { mutableStateOf(false) }
+    var isResettingPayoutSetup by remember { mutableStateOf(false) }
     var payoutSetupStatus by remember { mutableStateOf<PayoutSetupStatus?>(null) }
     var stripeConnectAvailability by remember { mutableStateOf<StripePayoutAvailability?>(null) }
     var selectedCommerceService by remember { mutableStateOf(StripeConnectCommerceService.MARKETPLACE) }
+    var stripeConnectErrorMessage by remember { mutableStateOf<String?>(null) }
     val onDeleteMethod: (String) -> Unit = { methodId ->
         scope.launch {
             val result = viewModel.deletePaymentMethod(methodId)
@@ -700,13 +702,14 @@ fun PaymentMethodsScreen(
                                                     } else {
                                                         e.message ?: "Failed to start setup."
                                                     }
+                                                    stripeConnectErrorMessage = message
                                                     Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                                                 } finally {
                                                     isOnboardingLoading = false
                                                 }
                                             }
                                         },
-                                        enabled = !isOnboardingLoading,
+                                        enabled = !isOnboardingLoading && !isResettingPayoutSetup,
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         if (isOnboardingLoading) {
@@ -728,21 +731,70 @@ fun PaymentMethodsScreen(
                                             isOnboardingLoading = true
                                             scope.launch {
                                                 try {
+                                                    stripeConnectErrorMessage = null
                                                     val url = viewModel.getStripeConnectBusinessPayoutSetupLink(selectedCommerceService)
                                                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
                                                     context.startActivity(intent)
                                                 } catch (e: Exception) {
                                                     val message = e.message ?: "Failed to refresh link."
+                                                    stripeConnectErrorMessage = message
                                                     Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                                                 } finally {
                                                     isOnboardingLoading = false
                                                 }
                                             }
                                         },
-                                        enabled = !isOnboardingLoading,
+                                        enabled = !isOnboardingLoading && !isResettingPayoutSetup,
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Text("Refresh Stripe Link", maxLines = 1)
+                                    }
+                                }
+                                val needsSellerSetupReset = run {
+                                    val message = (stripeConnectErrorMessage ?: "").lowercase()
+                                    message.contains("reset seller setup") ||
+                                        message.contains("fresh stripe account") ||
+                                        (message.contains("transfers") && message.contains("card_payments"))
+                                }
+                                val canResetPayoutSetup = needsSellerSetupReset ||
+                                    payoutSetupStatus?.hasAccount == true ||
+                                    payoutSetupStatus?.detailsSubmitted == true
+                                if (needsSellerSetupReset) {
+                                    Text(
+                                        "Stripe rejected the old seller-account capability pairing. Reset seller setup, then enable Marketplace again.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFFE65100)
+                                    )
+                                }
+                                if (canResetPayoutSetup) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (isResettingPayoutSetup || isOnboardingLoading) return@OutlinedButton
+                                            isResettingPayoutSetup = true
+                                            scope.launch {
+                                                val result = viewModel.resetPayoutSetup(resetStripeCustomer = true)
+                                                Toast.makeText(
+                                                    context,
+                                                    result.message,
+                                                    if (result.success) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
+                                                ).show()
+                                                if (result.success) {
+                                                    stripeConnectErrorMessage = null
+                                                    refreshStripeConnectStatus(showError = false)
+                                                } else {
+                                                    stripeConnectErrorMessage = result.message
+                                                }
+                                                isResettingPayoutSetup = false
+                                            }
+                                        },
+                                        enabled = !isResettingPayoutSetup && !isOnboardingLoading,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        if (isResettingPayoutSetup) {
+                                            CircularProgressIndicator(modifier = Modifier.size(18.dp))
+                                        } else {
+                                            Text("Reset seller setup")
+                                        }
                                     }
                                 }
                             }
