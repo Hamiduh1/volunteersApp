@@ -29741,6 +29741,33 @@ const toSafeKeyPart = (value: string): string => {
   return safe || "na";
 };
 
+const MOBILE_MONEY_ROUTE_REMITTANCE = "REMITTANCE_FUNDING";
+const MOBILE_MONEY_ROUTE_APP_USER = "APP_USER_RECEIVE";
+
+const normalizeMobileMoneyRoutePurpose = (value: unknown): string | null => {
+  const normalized = String(value || "").trim().toUpperCase().replace(/[\s-]+/g, "_");
+  if (normalized === MOBILE_MONEY_ROUTE_REMITTANCE || normalized === "REMITTANCE" || normalized === "FUNDING") {
+    return MOBILE_MONEY_ROUTE_REMITTANCE;
+  }
+  if (normalized === MOBILE_MONEY_ROUTE_APP_USER || normalized === "APP_USER" || normalized === "RECEIVE") {
+    return MOBILE_MONEY_ROUTE_APP_USER;
+  }
+  return null;
+};
+
+const mobileMoneyRouteIdentity = (data: AddPaymentMethodRequest): {network: string; phone: string} | null => {
+  const phone = normalizeDigits(data.phoneNumber);
+  const network = normalizeText(data.network) || "na";
+  if (!phone) return null;
+  return {network, phone};
+};
+
+const legacyMobileMoneyDedupeKey = (data: AddPaymentMethodRequest): string | null => {
+  const identity = mobileMoneyRouteIdentity(data);
+  if (!identity) return null;
+  return `mobile_${toSafeKeyPart(identity.network)}_${toSafeKeyPart(identity.phone)}`;
+};
+
 const buildPaymentMethodDedupeKey = (data: AddPaymentMethodRequest): string | null => {
   const type = normalizeMethodType(data.type);
 
@@ -29760,13 +29787,38 @@ const buildPaymentMethodDedupeKey = (data: AddPaymentMethodRequest): string | nu
   }
 
   if (type === "MOBILE_MONEY") {
-    const phone = normalizeDigits(data.phoneNumber);
-    const network = normalizeText(data.network) || "na";
-    if (!phone) return null;
-    return `mobile_${toSafeKeyPart(network)}_${toSafeKeyPart(phone)}`;
+    const identity = mobileMoneyRouteIdentity(data);
+    if (!identity) return null;
+    const purpose = normalizeMobileMoneyRoutePurpose(data.routePurpose);
+    const phone = toSafeKeyPart(identity.phone);
+    const network = toSafeKeyPart(identity.network);
+    if (purpose === MOBILE_MONEY_ROUTE_APP_USER) {
+      return `mobile_app_user_${network}_${phone}`;
+    }
+    if (purpose === MOBILE_MONEY_ROUTE_REMITTANCE) {
+      return `mobile_remittance_${network}_${phone}`;
+    }
+    return `mobile_${network}_${phone}`;
   }
 
   return null;
+};
+
+const mobileMoneyPaymentMethodsCollide = (
+  existing: AddPaymentMethodRequest,
+  requested: AddPaymentMethodRequest
+): boolean => {
+  const requestedKey = buildPaymentMethodDedupeKey(requested);
+  const existingKey = buildPaymentMethodDedupeKey(existing);
+  if (!requestedKey || !existingKey) return false;
+  if (requestedKey === existingKey) return true;
+  const requestedPurpose = normalizeMobileMoneyRoutePurpose(requested.routePurpose);
+  const existingPurpose = normalizeMobileMoneyRoutePurpose(existing.routePurpose);
+  // Older remittance saves have no route purpose. They must not block an App User receive route.
+  if (requestedPurpose === MOBILE_MONEY_ROUTE_REMITTANCE && !existingPurpose) {
+    return legacyMobileMoneyDedupeKey(existing) === legacyMobileMoneyDedupeKey(requested);
+  }
+  return false;
 };
 
 const sanitizeAddPaymentMethodRequest = (requestData: AddPaymentMethodRequest): AddPaymentMethodRequest => {
@@ -29801,8 +29853,8 @@ const sanitizeAddPaymentMethodRequest = (requestData: AddPaymentMethodRequest): 
       last4: optionalString(requestData.last4),
       institutionCode: optionalString(requestData.institutionCode),
     };
-  case "MOBILE_MONEY":
-    return {
+  case "MOBILE_MONEY": {
+    const mobileMoney: AddPaymentMethodRequest = {
       ...base,
       phoneNumber: optionalString(
         requestData.phoneNumber || requestData.phone || requestData.mobileNumber || requestData.accountNumber
@@ -29816,6 +29868,9 @@ const sanitizeAddPaymentMethodRequest = (requestData: AddPaymentMethodRequest): 
       currency: optionalString(requestData.currency || requestData.localCurrency),
       institutionCode: optionalString(requestData.institutionCode),
     };
+    const routePurpose = normalizeMobileMoneyRoutePurpose(requestData.routePurpose);
+    return routePurpose ? {...mobileMoney, routePurpose} : mobileMoney;
+  }
   default:
     return base;
   }
@@ -29954,6 +30009,9 @@ export const addPaymentMethod = functions.runWith({enforceAppCheck: true})
         const existingSnap = await methodsRef.where("type", "==", methodType).get();
         const hasDuplicate = existingSnap.docs.some((doc) => {
           const existingData = doc.data() as AddPaymentMethodRequest;
+          if (methodType === "MOBILE_MONEY") {
+            return mobileMoneyPaymentMethodsCollide(existingData, normalizedData);
+          }
           return buildPaymentMethodDedupeKey(existingData) === dedupeKey;
         });
 
@@ -30056,6 +30114,9 @@ export const addPaymentMethod = functions.runWith({enforceAppCheck: true})
           );
         }
         const routeConfirmed = resolvedRoute.accountRouteVerified === true;
+        const routePurpose = normalizeMobileMoneyRoutePurpose(payload.routePurpose);
+        if (routePurpose) payload.routePurpose = routePurpose;
+        else delete payload.routePurpose;
         payload.country = receiveRouteCountry.country;
         payload.network = resolvedRoute.institutionName;
         payload.institutionCode = resolvedRoute.institutionCode;
@@ -30063,10 +30124,10 @@ export const addPaymentMethod = functions.runWith({enforceAppCheck: true})
         payload.providerResolvedName = resolvedRoute.accountNameVerified ? resolvedRoute.recipientName : enteredName;
         payload.accountNameVerified = resolvedRoute.accountNameVerified;
         payload.accountRouteVerified = routeConfirmed;
-        // Only mark the App User receive route live when Afriex confirmed the
-        // number+provider. Outage fallback keeps OTP proof but stays pending
-        // until syncAfriexPayoutMethods / a later resolve succeeds.
-        payload.appUserReceiveRouteVerified = routeConfirmed;
+        // Remittance funding and App User receive are different records.
+        // Clients that omit routePurpose keep the previous combined record.
+        const markAppUserReceiveRoute = routePurpose !== MOBILE_MONEY_ROUTE_REMITTANCE;
+        payload.appUserReceiveRouteVerified = markAppUserReceiveRoute ? routeConfirmed : false;
         if (routeConfirmed) {
           const routeValidation = mobileMoneyRecipientVerificationFields({
             accountRouteVerified: true,
@@ -30077,9 +30138,10 @@ export const addPaymentMethod = functions.runWith({enforceAppCheck: true})
           });
           payload.providerRouteValidation = routeValidation.providerRouteValidation;
         }
-        payload.appUserReceiveRouteLabel =
-          `${resolvedRoute.institutionName} • ${(payload.phoneNumber || "").slice(-4)}`;
-        payload.appUserReceiveRouteVerifiedAt = routeConfirmed ? now : null;
+        payload.appUserReceiveRouteLabel = markAppUserReceiveRoute ?
+          `${resolvedRoute.institutionName} • ${(payload.phoneNumber || "").slice(-4)}` :
+          null;
+        payload.appUserReceiveRouteVerifiedAt = markAppUserReceiveRoute && routeConfirmed ? now : null;
         if (!routeConfirmed) {
           payload.verificationStatus = "PENDING_PROVIDER_VERIFICATION";
           payload.verificationMethod = "OTP_PENDING_AFRIEX_DESTINATION_RESOLVE";
@@ -30087,8 +30149,9 @@ export const addPaymentMethod = functions.runWith({enforceAppCheck: true})
           payload.providerDestinationVerified = false;
           payload.providerDestinationSyncStatus = "PENDING";
           payload.providerDestinationCheckedAt = now;
-          payload.lastVerificationError =
-            "Provider destination verification is pending. This route cannot receive transfers until activation succeeds.";
+          payload.lastVerificationError = markAppUserReceiveRoute ?
+            "Provider destination verification is pending. This route cannot receive transfers until activation succeeds." :
+            "Provider verification is pending. This number cannot fund a transfer until activation succeeds.";
         }
       }
 
