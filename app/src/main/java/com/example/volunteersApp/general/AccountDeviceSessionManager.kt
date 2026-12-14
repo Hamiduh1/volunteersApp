@@ -9,6 +9,10 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.firestore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
@@ -20,6 +24,7 @@ object AccountDeviceSessionManager {
     private const val SECURITY_COLLECTION = "account_security"
     private const val ACTIVE_DEVICE_DOCUMENT = "active_device"
 
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var appContext: Context? = null
     private var watchedUserId: String? = null
     private var deviceListener: ListenerRegistration? = null
@@ -30,6 +35,9 @@ object AccountDeviceSessionManager {
             if (auth.currentUser == null) stopWatching()
         }
     }
+
+    /** Stable id for this app installation. Used by login lease and push registration. */
+    fun currentInstallationId(): String = installationId()
 
     /** Claims this app installation after an interactive sign-in. */
     suspend fun claimCurrentDeviceSession() {
@@ -74,6 +82,35 @@ object AccountDeviceSessionManager {
         }
         watchActiveDevice(userId)
         return true
+    }
+
+    /** Clears this phone's lease on voluntary logout so another phone can become active. */
+    suspend fun releaseCurrentDeviceSession() {
+        if (Firebase.auth.currentUser?.uid.isNullOrBlank()) {
+            stopWatching()
+            return
+        }
+        runCatching {
+            FunctionsClient.callMap(
+                CallableFunction.RELEASE_ACCOUNT_DEVICE_SESSION,
+                mapOf("deviceId" to installationId()),
+            )
+        }.onFailure { error ->
+            Log.w(TAG, "Unable to release account device session", error)
+        }
+        stopWatching()
+    }
+
+    /**
+     * Releases the lease then signs out. Uses an app-scoped job so Activity finish
+     * cannot cancel the callable before Auth is cleared.
+     */
+    fun releaseAndSignOutAsync() {
+        appScope.launch {
+            runCatching { releaseCurrentDeviceSession() }
+            runCatching { Firebase.auth.signOut() }
+                .onFailure { error -> Log.w(TAG, "Sign-out after lease release failed", error) }
+        }
     }
 
     private fun watchActiveDevice(userId: String) {

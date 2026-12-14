@@ -24,6 +24,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -166,11 +167,19 @@ fun GalleryScreen(viewModel: GalleryViewModel, onBack: () -> Unit) {
 
 @Composable
 fun GalleryItemCard(image: ImgUpload, onClick: () -> Unit = {}) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp))
         .background(MaterialTheme.colorScheme.surfaceVariant).clickable(onClick = onClick)) {
-        GalleryImage(image, Modifier.fillMaxWidth().aspectRatio(1f), ContentScale.Crop)
-        Text(image.name, modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-            style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        GalleryImage(image, Modifier.fillMaxSize(), ContentScale.Crop)
+        Text(
+            image.name,
+            modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f))))
+                .padding(start = 10.dp, end = 10.dp, top = 24.dp, bottom = 9.dp),
+            color = Color.White,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

@@ -80,7 +80,11 @@ internal object MarketplaceA11yPalette {
 
   val formBackground = WalletBackground
   val formSectionSurface = WalletSurface
-  val formFieldBackground = WalletSurface
-  val formFieldBorder = WalletCardBorder
+  /** Soft fill so input boxes read clearly against white section cards. */
+  val formFieldBackground = Color(0xFFF1F5F9)
+  val formFieldBorder = Color(0xFFCBD5E1)
   val formFieldBorderFocused = WalletAccent
+  val formSectionTitle = WalletTextPrimary
+  val formFieldLabel = WalletTextPrimary
+  val formHelperText = WalletTextSecondary
 }

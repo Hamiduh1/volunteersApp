@@ -530,20 +530,21 @@ private fun MarketplaceFormSection(
     title: String,
     content: @Composable () -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
             text = title,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MarketplaceA11yPalette.accentTeal
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = MarketplaceA11yPalette.formSectionTitle
         )
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
             color = MarketplaceA11yPalette.formSectionSurface,
-            border = BorderStroke(1.dp, MarketplaceA11yPalette.cardBorder)
+            border = BorderStroke(1.dp, MarketplaceA11yPalette.cardBorder),
+            shadowElevation = 1.dp,
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
+            Column(modifier = Modifier.padding(16.dp)) {
                 content()
             }
         }
@@ -552,9 +553,17 @@ private fun MarketplaceFormSection(
 
 @Composable
 private fun marketplaceFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = MarketplaceA11yPalette.textPrimary,
+    unfocusedTextColor = MarketplaceA11yPalette.textPrimary,
     focusedContainerColor = MarketplaceA11yPalette.formFieldBackground,
     unfocusedContainerColor = MarketplaceA11yPalette.formFieldBackground,
     focusedBorderColor = MarketplaceA11yPalette.formFieldBorderFocused,
     unfocusedBorderColor = MarketplaceA11yPalette.formFieldBorder,
     cursorColor = MarketplaceA11yPalette.accentBlue,
+    focusedPlaceholderColor = MarketplaceA11yPalette.textSecondary,
+    unfocusedPlaceholderColor = MarketplaceA11yPalette.textTertiary,
+    focusedSupportingTextColor = MarketplaceA11yPalette.formHelperText,
+    unfocusedSupportingTextColor = MarketplaceA11yPalette.formHelperText,
+    focusedLabelColor = MarketplaceA11yPalette.formFieldLabel,
+    unfocusedLabelColor = MarketplaceA11yPalette.textSecondary,
 )

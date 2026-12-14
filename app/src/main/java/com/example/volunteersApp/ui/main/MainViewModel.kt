@@ -11,6 +11,8 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.firestore
 import com.google.firebase.messaging.FirebaseMessaging
+import com.example.volunteersApp.firebase.FirestoreCollection
+import com.example.volunteersApp.general.AccountDeviceSessionManager
 import com.example.volunteersApp.notifications.PushTokenRegistrar
 import com.example.volunteersApp.notifications.SocialInboxPushDiagnosticsRepository
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,7 +22,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
-import com.example.volunteersApp.firebase.FirestoreCollection
 
 /**
  * Data state for the main user profile information and app state.
@@ -80,7 +81,6 @@ class MainViewModel : ViewModel() {
         // Safety: some devices / versions may not invoke the listener synchronously on registration;
         // without this, [bindUserProfile] might never run and the UI stays on "loading" forever.
         bindUserProfile(auth.currentUser?.uid)
-        refreshFcmToken()
         publishPresence("online")
     }
 
@@ -128,6 +128,22 @@ class MainViewModel : ViewModel() {
         }
 
         viewModelScope.launch {
+            // Fail open on transient network errors so offline restores keep working.
+            // ensureCurrentDeviceSession() itself fails closed when another phone owns the lease.
+            val isActiveDevice = try {
+                AccountDeviceSessionManager.ensureCurrentDeviceSession()
+            } catch (e: Exception) {
+                Log.w("MainViewModel", "Device session check failed for uid=$resolvedUid", e)
+                true
+            }
+            if (!isActiveDevice) {
+                userDocumentListener?.remove()
+                userDocumentListener = null
+                boundProfileUid = null
+                _uiState.update { UserUiState(isLoggedIn = false, isLoading = false) }
+                return@launch
+            }
+
             try {
                 val completed = withTimeoutOrNull(PROFILE_FETCH_TIMEOUT_MS) {
                     val snap = db.collection(FirestoreCollection.USERS).document(resolvedUid).get().await()
@@ -146,6 +162,8 @@ class MainViewModel : ViewModel() {
                 Log.w("MainViewModel", "Profile get() failed for uid=$resolvedUid", e)
                 markProfileFetchFinishedWithoutDoc()
             }
+
+            refreshFcmToken()
         }
 
         userDocumentListener = db.collection(FirestoreCollection.USERS).document(resolvedUid)
@@ -221,11 +239,11 @@ class MainViewModel : ViewModel() {
 
     fun signOut() {
         publishPresence("offline")
-        auth.signOut()
         clearPendingComposeNavigation()
         clearPendingBlindDateDeepLink()
         clearPendingDatingLoopDeepLink()
         _uiState.update { it.copy(isLoggedIn = false, isLoading = false) }
+        AccountDeviceSessionManager.releaseAndSignOutAsync()
     }
 
     private val _pendingComposeNavigation = MutableStateFlow<String?>(null)

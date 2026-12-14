@@ -114,7 +114,7 @@ struct ProfileHomeView: View {
 
                     Section {
                         Button("Sign Out", role: .destructive) {
-                            try? AuthService.shared.signOut()
+                            Task { try? await AuthService.shared.signOut() }
                         }
                     }
                     .id(SectionAnchor.signout)

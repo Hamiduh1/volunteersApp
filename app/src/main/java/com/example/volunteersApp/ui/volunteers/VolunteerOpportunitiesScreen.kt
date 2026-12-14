@@ -484,7 +484,7 @@ private fun VolunteerOpportunityCard(
                 }
                 ListingMetadata(listing = listing, accent = accent)
                 listing.description?.takeIf { it.isNotBlank() }?.let { description ->
-                    Text(
+            Text(
                         text = description,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -497,9 +497,9 @@ private fun VolunteerOpportunityCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    if (!listing.applicationStatus.isNullOrBlank()) {
+                if (!listing.applicationStatus.isNullOrBlank()) {
                         ApplicationStatusPill(listing.applicationStatus)
-                    } else {
+                } else {
                         Text(
                             text = if (isEvent) "Free to apply" else "Volunteer opportunity",
                             style = MaterialTheme.typography.labelMedium,
@@ -507,13 +507,13 @@ private fun VolunteerOpportunityCard(
                         )
                     }
                     if (listing.applicationStatus.isNullOrBlank()) {
-                        Button(onClick = onApply, enabled = !applying) {
-                            if (applying) {
-                                CircularProgressIndicator(
+                    Button(onClick = onApply, enabled = !applying) {
+                        if (applying) {
+                            CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
                                     color = MaterialTheme.colorScheme.onPrimary,
-                                    strokeWidth = 2.dp,
-                                )
+                                strokeWidth = 2.dp,
+                            )
                                 Spacer(Modifier.width(8.dp))
                             }
                             Text(if (applying) "Sending" else "Apply")
@@ -624,11 +624,11 @@ private fun EmptyFeedState(tab: VolunteerOpportunityTab, category: String, onRet
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = MaterialTheme.shapes.extraLarge,
     ) {
-        Column(
+    Column(
             modifier = Modifier.padding(28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
             Icon(
                 imageVector = if (tab == VolunteerOpportunityTab.EVENTS) Icons.Default.EventAvailable else Icons.Default.WorkOutline,
                 contentDescription = null,
@@ -647,10 +647,10 @@ private fun EmptyFeedState(tab: VolunteerOpportunityTab, category: String, onRet
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
             )
-            Spacer(Modifier.height(16.dp))
-            OutlinedButton(onClick = onRetry) { Text("Refresh") }
-        }
+        Spacer(Modifier.height(16.dp))
+        OutlinedButton(onClick = onRetry) { Text("Refresh") }
     }
+}
 }
 
 private fun formatOpportunityTime(timestampMillis: Long): String =

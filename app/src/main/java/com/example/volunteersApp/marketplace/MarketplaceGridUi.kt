@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -45,10 +46,6 @@ import coil.request.ImageRequest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.abs
-
-/** Cover ratios (width / height) for the staggered feed; picked per listing id so a card keeps its shape. */
-private val MARKETPLACE_GRID_RATIOS = listOf(0.78f, 1f, 0.66f, 0.9f)
 
 internal fun marketplacePriceLabel(value: Double): String = String.format(Locale.US, "$%.2f", value)
 
@@ -79,7 +76,6 @@ internal fun MarketplaceGridCard(
     val context = LocalContext.current
     val coverUrl = item.coverImageUrl()
     val hasVideo = item.galleryForPager().any { it.kind == MarketplaceMediaKind.VIDEO }
-    val ratio = MARKETPLACE_GRID_RATIOS[abs(item.id.hashCode() % MARKETPLACE_GRID_RATIOS.size)]
     val statusLabel = marketplaceStatusLabel(item.status)
     val title = item.title.ifBlank { "Untitled" }
 
@@ -97,7 +93,7 @@ internal fun MarketplaceGridCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(ratio)
+                    .aspectRatio(1f)
                     .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
                     .background(
                         Brush.linearGradient(
@@ -182,7 +178,8 @@ internal fun MarketplaceGridCard(
             }
 
             Column(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp)
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
@@ -190,6 +187,7 @@ internal fun MarketplaceGridCard(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = MarketplaceA11yPalette.textPrimary,
+                    minLines = 2,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -309,8 +307,7 @@ internal fun MarketplaceSellerAvatar(
 }
 
 @Composable
-internal fun MarketplaceGridSkeletonCard(index: Int) {
-    val ratio = MARKETPLACE_GRID_RATIOS[index % MARKETPLACE_GRID_RATIOS.size]
+internal fun MarketplaceGridSkeletonCard() {
     val placeholder = MarketplaceA11yPalette.cardSurfaceSoft
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -322,11 +319,11 @@ internal fun MarketplaceGridSkeletonCard(index: Int) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(ratio)
+                    .aspectRatio(1f)
                     .background(placeholder)
             )
             Column(
-                modifier = Modifier.padding(10.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp).padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Box(

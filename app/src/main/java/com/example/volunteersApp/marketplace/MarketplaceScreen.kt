@@ -35,11 +35,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
-import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
-import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
-import androidx.compose.foundation.lazy.staggeredgrid.items
-import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -158,7 +158,7 @@ fun MarketplaceScreen(
     val currentUserLocation by viewModel.currentUserLocation.collectAsState()
     val context = LocalContext.current
     val fusedLocationClient = remember { LocationServices.getFusedLocationProviderClient(context) }
-    val listState = rememberLazyStaggeredGridState()
+    val listState = rememberLazyGridState()
     var pullRefreshing by remember { mutableStateOf(false) }
     val syncEpoch by viewModel.syncEpoch.collectAsState()
 
@@ -442,8 +442,8 @@ fun MarketplaceScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                LazyVerticalStaggeredGrid(
-                    columns = StaggeredGridCells.Fixed(2),
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
@@ -451,10 +451,10 @@ fun MarketplaceScreen(
                         .navigationBarsPadding(),
                     contentPadding = PaddingValues(start = 16.dp, top = 0.dp, end = 16.dp, bottom = 100.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalItemSpacing = 14.dp
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     statusMessage?.let { msg ->
-                        item(span = StaggeredGridItemSpan.FullLine) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
                             MarketplaceStatusBanner(
                                 message = msg,
                                 onDismiss = { viewModel.clearStatusMessage() }
@@ -462,7 +462,7 @@ fun MarketplaceScreen(
                         }
                     }
 
-                    item(span = StaggeredGridItemSpan.FullLine) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
                         MarketplaceHeroCard(
                             listingCount = filteredForMetrics.size,
                             sellerCount = collectionsCount,
@@ -470,7 +470,7 @@ fun MarketplaceScreen(
                         )
                     }
 
-                    item(span = StaggeredGridItemSpan.FullLine) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
                         MarketplaceControlsCard(
                             sellerCollectionCount = collectionsCount,
                             listingCount = filteredForMetrics.size,
@@ -497,14 +497,14 @@ fun MarketplaceScreen(
                     when (val state = uiState) {
                         is MarketplaceUiState.Loading -> {
                             if (browseLayout == MarketplaceBrowseLayout.Discover) {
-                                items(6) { index -> MarketplaceGridSkeletonCard(index) }
+                                items(6) { MarketplaceGridSkeletonCard() }
                             } else {
-                                items(3, span = { StaggeredGridItemSpan.FullLine }) { MarketplaceSkeletonCard() }
+                                items(3, span = { GridItemSpan(maxLineSpan) }) { MarketplaceSkeletonCard() }
                             }
                         }
 
                         is MarketplaceUiState.Error -> {
-                            item(span = StaggeredGridItemSpan.FullLine) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
                                 MarketplaceErrorCard(
                                     message = state.message,
                                     onTryAgain = {
@@ -517,7 +517,7 @@ fun MarketplaceScreen(
                         is MarketplaceUiState.Success -> {
                             when {
                                 state.items.isEmpty() -> {
-                                    item(span = StaggeredGridItemSpan.FullLine) {
+                                    item(span = { GridItemSpan(maxLineSpan) }) {
                                         EmptyMarketplacePlaceholder(
                                             onAddItemClicked = {
                                                 if (sellerReadiness.canPublishNewListing) {
@@ -536,7 +536,7 @@ fun MarketplaceScreen(
                                 }
 
                                 state.filteredItems.isEmpty() -> {
-                                    item(span = StaggeredGridItemSpan.FullLine) {
+                                    item(span = { GridItemSpan(maxLineSpan) }) {
                                         MarketplaceFilteredEmptyState(
                                             onCreateListing = {
                                                 if (sellerReadiness.canPublishNewListing) {
@@ -571,35 +571,34 @@ fun MarketplaceScreen(
                                             )
                                         }
                                     } else {
-                                        items(
-                                            sellerCollections,
-                                            key = { it.groupKey },
-                                            span = { StaggeredGridItemSpan.FullLine }
-                                        ) { collection ->
-                                            SellerCollectionSection(
-                                                collection = collection,
-                                                currentUserId = uid,
-                                                buyerActionsEnabled = buyerActionsEnabled,
-                                                buyingItemIds = state.buyingItemIds,
-                                                deletingItemIds = state.deletingItemIds,
-                                                distanceForItem = { viewModel.distanceText(it) },
-                                                onProfileClicked = { sellerProfile = collection },
-                                                onEditClicked = { editingItem = it },
-                                                onDeleteClicked = { itemToDelete = it },
-                                                onBuyClicked = { itemToBuy = it },
-                                                onChatClicked = { item ->
-                                                    viewModel.sendChatInvitation(item) { _, _ -> }
-                                                },
-                                                onOpenGallery = { item, page ->
-                                                    fullscreenGallery = item to page
-                                                },
-                                                savedItemIds = savedItemIds,
-                                                onToggleSave = if (buyerActionsEnabled) {
-                                                    { item -> viewModel.toggleSaved(item) }
-                                                } else {
-                                                    null
-                                                }
-                                            )
+                                        sellerCollections.forEach { collection ->
+                                            item(
+                                                key = "seller-header:${collection.groupKey}",
+                                                span = { GridItemSpan(maxLineSpan) }
+                                            ) {
+                                                SellerCollectionHeader(
+                                                    collection = collection,
+                                                    currentUserId = uid,
+                                                    onClick = { sellerProfile = collection }
+                                                )
+                                            }
+                                            items(
+                                                collection.listings,
+                                                key = { "seller-listing:${collection.groupKey}:${it.id}" }
+                                            ) { item ->
+                                                MarketplaceGridCard(
+                                                    item = item,
+                                                    isOwner = uid == item.sellerId,
+                                                    distanceText = viewModel.distanceText(item),
+                                                    isSaved = item.id in savedItemIds,
+                                                    onToggleSave = if (buyerActionsEnabled) {
+                                                        { viewModel.toggleSaved(item) }
+                                                    } else {
+                                                        null
+                                                    },
+                                                    onClick = { detailItemId = item.id }
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1025,50 +1024,6 @@ private fun MarketplaceFilteredEmptyState(onCreateListing: () -> Unit) {
             ) {
                 Text("Create Listing", fontWeight = FontWeight.SemiBold)
             }
-        }
-    }
-}
-
-@Composable
-private fun SellerCollectionSection(
-    collection: SellerCollection,
-    currentUserId: String?,
-    buyerActionsEnabled: Boolean,
-    buyingItemIds: Set<String>,
-    deletingItemIds: Set<String>,
-    distanceForItem: (MarketplaceItem) -> String?,
-    onProfileClicked: () -> Unit,
-    onEditClicked: (MarketplaceItem) -> Unit,
-    onDeleteClicked: (MarketplaceItem) -> Unit,
-    onBuyClicked: (MarketplaceItem) -> Unit,
-    onChatClicked: (MarketplaceItem) -> Unit,
-    onOpenGallery: (MarketplaceItem, Int) -> Unit,
-    savedItemIds: Set<String> = emptySet(),
-    onToggleSave: ((MarketplaceItem) -> Unit)? = null
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SellerCollectionHeader(
-            collection = collection,
-            currentUserId = currentUserId,
-            onClick = onProfileClicked
-        )
-        collection.listings.forEach { item ->
-            MarketplaceListingCard(
-                item = item,
-                isOwner = currentUserId == item.sellerId,
-                buyerActionsEnabled = buyerActionsEnabled,
-                distanceText = distanceForItem(item),
-                isBuying = item.id in buyingItemIds,
-                isDeleting = item.id in deletingItemIds,
-                canEdit = isMarketplaceEditableStatus(item.status),
-                onEditClicked = { onEditClicked(item) },
-                onDeleteClicked = { onDeleteClicked(item) },
-                onBuyClicked = { onBuyClicked(item) },
-                onChatClicked = { onChatClicked(item) },
-                onOpenGallery = { page -> onOpenGallery(item, page) },
-                isSaved = item.id in savedItemIds,
-                onToggleSave = onToggleSave?.let { toggle -> { toggle(item) } }
-            )
         }
     }
 }

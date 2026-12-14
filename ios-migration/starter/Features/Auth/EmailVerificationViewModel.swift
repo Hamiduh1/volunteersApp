@@ -66,7 +66,7 @@ final class EmailVerificationViewModel: ObservableObject {
 
         do {
             try await AuthService.shared.verifyEmailCode(email: cleanEmail, code: extractedCode)
-            try? AuthService.shared.signOut()
+            try? await AuthService.shared.signOut()
             verificationSuccess = true
             infoMessage = "Email verified successfully. Please log in."
         } catch {

@@ -49,7 +49,12 @@ final class SessionManager: ObservableObject {
         do {
             try await user.reload()
             if !user.isEmailVerified {
-                try? AuthService.shared.signOut()
+                try? await AuthService.shared.signOut()
+                state = .signedOut
+                return
+            }
+            let isActiveDevice = try await AccountDeviceSessionManager.ensureCurrentDeviceSession()
+            if !isActiveDevice {
                 state = .signedOut
                 return
             }

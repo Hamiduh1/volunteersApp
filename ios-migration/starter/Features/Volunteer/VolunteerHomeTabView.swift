@@ -504,8 +504,10 @@ private struct VolunteerDrawerSheet: View {
 
                 Section {
                     Button(role: .destructive) {
-                        try? AuthService.shared.signOut()
-                        onDismiss()
+                        Task {
+                            try? await AuthService.shared.signOut()
+                            onDismiss()
+                        }
                     } label: {
                         Label("Logout", systemImage: "rectangle.portrait.and.arrow.right")
                     }

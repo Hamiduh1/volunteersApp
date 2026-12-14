@@ -1442,12 +1442,12 @@ private fun DatingLoopScreen(
                 TopAppBar(
                     title = {
                         Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                            Text(
-                                "Discover",
-                                color = DateA11yPalette.textPrimary,
+                        Text(
+                            "Discover",
+                            color = DateA11yPalette.textPrimary,
                                 style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
+                            fontWeight = FontWeight.Bold
+                        )
                             Text(
                                 "Dating Loop",
                                 color = DateA11yPalette.textSecondary,
@@ -1531,11 +1531,11 @@ private fun DatingLoopScreen(
                                 }
                             }
                         } else {
-                            IconButton(onClick = onAskAi) {
-                                Icon(Icons.Default.AutoAwesome, contentDescription = "Dating assistant")
-                            }
-                            IconButton(onClick = onOpenProfile) {
-                                Icon(Icons.Default.Person, contentDescription = "Open dating profile")
+                        IconButton(onClick = onAskAi) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = "Dating assistant")
+                        }
+                        IconButton(onClick = onOpenProfile) {
+                            Icon(Icons.Default.Person, contentDescription = "Open dating profile")
                             }
                         }
                     }
@@ -2934,7 +2934,7 @@ private fun DatingProfileEditorScreen(
                 OutlinedButton(onClick = { showPreview = true }, modifier = Modifier.fillMaxWidth()) {
                     Text("Preview my profile")
                 }
-            }
+                }
 
             EditorSectionCard(title = "Basics", subtitle = "The first things people notice.") {
                 OutlinedTextField(
@@ -3320,10 +3320,10 @@ private fun BlindDateScreen(
             title = { Text("Confirm Blind Date Join") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        if (uiState.isStaffExempt) {
-                            "Staff exemption detected. No fee will be charged for this join."
-                        } else {
+                Text(
+                    if (uiState.isStaffExempt) {
+                        "Staff exemption detected. No fee will be charged for this join."
+                    } else {
                             "Dating access unlocks after the payment is confirmed. Continue?"
                         }
                     )
@@ -3367,10 +3367,10 @@ private fun BlindDateScreen(
             title = { Text("Confirm Blind Date Rejoin") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        if (uiState.isStaffExempt) {
-                            "No fee will be charged for this rejoin."
-                        } else {
+                Text(
+                    if (uiState.isStaffExempt) {
+                        "No fee will be charged for this rejoin."
+                    } else {
                             "You re-enter Blind Date after the payment is confirmed. Continue?"
                         }
                     )
@@ -3890,7 +3890,7 @@ private fun BlindDateScreen(
                             body = "Blind Date is not active right now. Please check back later."
                         )
                     }
-                }
+                    }
                 }
             }
         }

@@ -17,6 +17,7 @@ import java.util.Locale
 import java.util.UUID
 import com.example.volunteersApp.firebase.FirestoreCollection
 import com.example.volunteersApp.firebase.StorageFolder
+import com.example.volunteersApp.general.AccountDeviceSessionManager
 
 /**
  * Data class to hold the complete user profile state for the UI.
@@ -140,7 +141,7 @@ class ProfileViewModel : ViewModel() {
      * Signs out the user and triggers the logout event.
      */
     fun logout() {
-        auth.signOut()
+        AccountDeviceSessionManager.releaseAndSignOutAsync()
         _onLogout.value = true
     }
 

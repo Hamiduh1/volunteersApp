@@ -98,7 +98,7 @@ final class LoginViewModel: ObservableObject {
             try await user.reload()
 
             if !user.isEmailVerified {
-                try? AuthService.shared.signOut()
+                try? await AuthService.shared.signOut()
                 throw NSError(
                     domain: "LoginViewModel",
                     code: 1001,
@@ -111,7 +111,7 @@ final class LoginViewModel: ObservableObject {
 
             var userDoc = try await db.collection("users").document(user.uid).getDocument()
             if !userDoc.exists {
-                try? AuthService.shared.signOut()
+                try? await AuthService.shared.signOut()
                 throw NSError(
                     domain: "LoginViewModel",
                     code: 1002,
@@ -138,7 +138,7 @@ final class LoginViewModel: ObservableObject {
             }
 
             if normalizedFirestoreRole != normalizedSelectedRole {
-                try? AuthService.shared.signOut()
+                try? await AuthService.shared.signOut()
                 throw NSError(
                     domain: "LoginViewModel",
                     code: 1003,
@@ -151,7 +151,7 @@ final class LoginViewModel: ObservableObject {
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                     .uppercased() ?? "ACTIVE"
                 if staffStatus != "ACTIVE" {
-                    try? AuthService.shared.signOut()
+                    try? await AuthService.shared.signOut()
                     throw NSError(
                         domain: "LoginViewModel",
                         code: 1004,
@@ -163,6 +163,9 @@ final class LoginViewModel: ObservableObject {
             if normalizedSelectedRole == "employer" {
                 try await ensureEmployerProfile(for: user, userDoc: userDoc)
             }
+
+            // Interactive sign-in takes ownership of this account's one active phone.
+            try await AccountDeviceSessionManager.claimCurrentDeviceSession()
 
             infoMessage = nil
         } catch {
@@ -193,17 +196,17 @@ final class LoginViewModel: ObservableObject {
             try await user.reload()
 
             if user.isEmailVerified {
-                try? AuthService.shared.signOut()
+                try? await AuthService.shared.signOut()
                 infoMessage = "Your email is already verified. Log in now."
                 return
             }
 
             let cooldown = try await AuthService.shared.requestEmailVerificationCode()
-            try? AuthService.shared.signOut()
+            try? await AuthService.shared.signOut()
             startResendCooldown(cooldown)
             infoMessage = "Verification email sent. Enter the latest 6-digit code from your email."
         } catch {
-            try? AuthService.shared.signOut()
+            try? await AuthService.shared.signOut()
             if let cooldown = extractCooldownSeconds(from: error), cooldown > 0 {
                 startResendCooldown(cooldown)
             }

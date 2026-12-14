@@ -37,8 +37,8 @@ internal fun MarketplaceConditionPicker(
         Text(
             text = "Condition (optional)",
             style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = MarketplaceA11yPalette.textPrimary
+            fontWeight = FontWeight.Bold,
+            color = MarketplaceA11yPalette.formFieldLabel
         )
         Row(
             modifier = Modifier

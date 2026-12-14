@@ -26,6 +26,7 @@ enum PushTokenRegistrar {
             _ = try await callable.call([
                 "fcmToken": clean,
                 "platform": "ios",
+                "deviceId": AccountDeviceSessionManager.currentInstallationId(),
             ])
         } catch {
             // Fallback if callable is unavailable / App Check fails — still write fcmToken for call push.

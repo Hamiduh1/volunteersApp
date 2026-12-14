@@ -63,6 +63,9 @@ enum FirestoreCollectionGroup: String {
 enum CallableFunction: String, CaseIterable {
     case getAgoraRtcToken
     case createCallSession
+    case claimAccountDeviceSession
+    case releaseAccountDeviceSession
+    case registerUserPushTokens
     case createLiveReplayAccessLink
     case requestEmailVerificationCode
     case verifyEmailVerificationCode

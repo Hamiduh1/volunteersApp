@@ -4,6 +4,7 @@ import android.util.Log
 import com.example.volunteersApp.firebase.CallableFunction
 import com.example.volunteersApp.firebase.FirestoreCollection
 import com.example.volunteersApp.firebase.FunctionsClient
+import com.example.volunteersApp.general.AccountDeviceSessionManager
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FieldValue
@@ -59,12 +60,17 @@ object PushTokenRegistrar {
     }
 
     private suspend fun registerViaCallable(token: String) {
+        val payload = linkedMapOf<String, Any>(
+            "fcmToken" to token,
+            "platform" to "android",
+        )
+        runCatching { AccountDeviceSessionManager.currentInstallationId() }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { payload["deviceId"] = it }
         FunctionsClient.callData(
             CallableFunction.REGISTER_USER_PUSH_TOKENS,
-            mapOf(
-                "fcmToken" to token,
-                "platform" to "android"
-            )
+            payload,
         )
     }
 

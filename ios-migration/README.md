@@ -27,6 +27,10 @@ This folder starts iOS migration without changing your current Android structure
   Execution order, effort, and acceptance criteria.
 - `ios-migration/ANDROID_SOCIAL_INBOX_PARITY.md` / `ANDROID_LIVE_STREAM_PARITY.md`:
   Feature parity notes for Android ↔ iOS.
+- `ios-migration/ANDROID_SINGLE_DEVICE_LOGIN_PARITY.md`:
+  One account / one active phone across Android and iOS (`claimAccountDeviceSession`,
+  `releaseAccountDeviceSession`, lease listener, push `deviceId`). Starter Swift
+  lives under `starter/Core/Services/`.
 - `ios-migration/ANDROID_AFRIEX_LIVE_MODE_PARITY.md`:
   Afriex live/sandbox parity rules (callable-only apps).
 - `ios-migration/AFRIEX_TEMPORARY_TRANSACTION_ONLY_ROLLOUT.md`:

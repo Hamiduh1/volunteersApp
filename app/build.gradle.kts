@@ -67,14 +67,22 @@ android {
 
     defaultConfig {
         applicationId = "com.volunteersapp.app"
+        // API 26 (8.0) covers nearly all active Play devices while staying above the
+        // floor required by current Compose, Stripe, Agora, and Play Integrity stacks.
+        // Do not lower this without a full dependency compatibility pass.
         minSdk = 26
         targetSdk = 36
-        versionCode = 26
-        versionName = "1.0.21"
+        versionCode = 28
+        versionName = "1.0.23"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Leave ABI filters unset so the Play App Bundle can ship arm32/arm64/x86
+        // splits for phones, tablets, Chromebooks, and emulators.
         // --- Improvement 2: Set manifest placeholders here ---
         // This reads the key from the properties loaded at the top.
         manifestPlaceholders["MAPS_API_KEY"] = localProperties.getProperty("MAPS_API_KEY", "")
+        vectorDrawables {
+            useSupportLibrary = true
+        }
     }
 
     signingConfigs {
@@ -103,7 +111,7 @@ android {
             }
             if (stripePublishableKey.isBlank()) {
                 throw GradleException(
-                    "Missing Stripe publishable key for release build. " +
+                    "Missing Stripe publishable key for release build. " + 
                         "Add STRIPE_PUBLISHABLE_KEY to local.properties or environment before generating the AAB."
                 )
             }

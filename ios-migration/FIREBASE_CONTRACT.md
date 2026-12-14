@@ -78,6 +78,9 @@ Collection group queries used:
 ## 4. Callable Functions Used By Mobile
 Functions currently called from client side:
 - `getAgoraRtcToken`
+- `claimAccountDeviceSession` (one active phone lease; see [ANDROID_SINGLE_DEVICE_LOGIN_PARITY.md](./ANDROID_SINGLE_DEVICE_LOGIN_PARITY.md))
+- `releaseAccountDeviceSession`
+- `registerUserPushTokens`
 - `requestEmailVerificationCode`
 - `verifyEmailVerificationCode`
 - `bootstrapOwnerSelf`

@@ -123,9 +123,9 @@ fun CallScreen(
     onEnd: () -> Unit,
 ) {
     MaterialTheme(colorScheme = SocialInboxA11yColorScheme) {
-        val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsState()
         val event by viewModel.events.collectAsState()
-        val context = LocalContext.current
+    val context = LocalContext.current
         val isVideoCall = callType == CallType.VIDEO
         var connectedSeconds by remember { mutableIntStateOf(0) }
         var controlsVisible by remember { mutableStateOf(true) }
@@ -133,7 +133,7 @@ fun CallScreen(
         FullScreenCallMode(enabled = !isInPictureInPicture)
 
         LaunchedEffect(autoAcceptIncoming) {
-            viewModel.startCall(context)
+        viewModel.startCall(context)
             if (autoAcceptIncoming) viewModel.acceptIncomingCall(context)
         }
 
@@ -209,17 +209,17 @@ fun CallScreen(
                     )
                 }
 
-                if (!uiState.error.isNullOrBlank()) {
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
+            if (!uiState.error.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
                             .padding(top = 112.dp, start = 24.dp, end = 24.dp),
-                        shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(12.dp),
                         color = CallBar,
-                    ) {
-                        Text(
+                ) {
+                    Text(
                             text = uiState.error.orEmpty(),
-                            color = Color.White,
+                        color = Color.White,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                             style = MaterialTheme.typography.bodyMedium,
                         )
@@ -240,15 +240,15 @@ fun CallScreen(
                         exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
                         modifier = Modifier.align(Alignment.BottomCenter),
                     ) {
-                        CallControls(
-                            isAudioMuted = uiState.isAudioMuted,
-                            isVideoMuted = uiState.isVideoMuted,
+            CallControls(
+                isAudioMuted = uiState.isAudioMuted,
+                isVideoMuted = uiState.isVideoMuted,
                             isSpeakerEnabled = uiState.isSpeakerEnabled,
                             showVideoControls = isVideoCall,
-                            onToggleAudio = viewModel::toggleAudio,
+                onToggleAudio = viewModel::toggleAudio,
                             onToggleSpeaker = viewModel::toggleSpeaker,
-                            onToggleVideo = viewModel::toggleVideo,
-                            onSwitchCamera = viewModel::switchCamera,
+                onToggleVideo = viewModel::toggleVideo,
+                onSwitchCamera = viewModel::switchCamera,
                             onEndCall = viewModel::endCall,
                         )
                     }
@@ -413,7 +413,7 @@ private fun VideoLayer(
                         )
                     } else {
                         LocalVideoMutedTile(
-                            modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
                             isPreview = false,
                         )
                     }
@@ -621,8 +621,8 @@ private fun CallWaitingBackdrop(
                             tint = Color(0xFFCFD4D6),
                         )
                     } else {
-                        AsyncImage(
-                            model = photoUrl,
+            AsyncImage(
+                model = photoUrl,
                             contentDescription = "$name profile photo",
                             modifier = Modifier.fillMaxSize().clip(CircleShape),
                             contentScale = ContentScale.Crop,
@@ -641,7 +641,7 @@ private fun CallWaitingBackdrop(
                     overflow = TextOverflow.Ellipsis,
                 )
             } else if (isVideo) {
-                Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(16.dp))
                 Text(
                     text = "Your camera is off",
                     color = CallSubtitle.copy(alpha = 0.8f),
@@ -784,7 +784,7 @@ private fun CallControls(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (showVideoControls) {
+        if (showVideoControls) {
                 CallControlButton(
                     onClick = onSwitchCamera,
                     active = false,
@@ -833,10 +833,10 @@ private fun CallControlButton(
     icon: ImageVector,
     contentDescription: String,
 ) {
-    FilledIconButton(
+        FilledIconButton(
         onClick = onClick,
-        shape = CircleShape,
-        colors = IconButtonDefaults.filledIconButtonColors(
+            shape = CircleShape,
+            colors = IconButtonDefaults.filledIconButtonColors(
             containerColor = if (active) CallButtonActive else CallButtonIdle,
             contentColor = if (active) CallButtonActiveInk else Color.White,
         ),

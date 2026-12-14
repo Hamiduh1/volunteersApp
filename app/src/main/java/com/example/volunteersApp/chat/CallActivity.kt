@@ -52,12 +52,13 @@ class CallActivity : ComponentActivity() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
-        val allGranted = requestedPermissions.all { permission ->
+        // Bluetooth headset access is best-effort. Only mic/camera can block a call.
+        val essentialGranted = essentialPermissionsFor(callType).all { permission ->
             (result[permission] == true) ||
                 ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
         }
 
-        if (allGranted) {
+        if (essentialGranted) {
             pendingCallSetup?.invoke()
             pendingCallSetup = null
         } else {
@@ -177,9 +178,14 @@ class CallActivity : ComponentActivity() {
         }
 
         val required = requiredPermissionsFor(callType)
-        if (hasPermissions(required)) {
+        val missing = required.filter { permission ->
+            ContextCompat.checkSelfPermission(this, permission) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
             launchCallUi()
         } else {
+            // Ask for any missing permission (including optional Bluetooth). The
+            // launcher only blocks the call when mic/camera are denied.
             requestedPermissions = required
             pendingCallSetup = launchCallUi
             permissionLauncher.launch(required)
@@ -308,7 +314,7 @@ class CallActivity : ComponentActivity() {
             .build()
     }
 
-    private fun requiredPermissionsFor(callType: CallType): Array<String> {
+    private fun essentialPermissionsFor(callType: CallType): Array<String> {
         return if (callType == CallType.VIDEO) {
             arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
         } else {
@@ -316,10 +322,13 @@ class CallActivity : ComponentActivity() {
         }
     }
 
-    private fun hasPermissions(permissions: Array<String>): Boolean {
-        return permissions.all { permission ->
-            ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+    private fun requiredPermissionsFor(callType: CallType): Array<String> {
+        val permissions = essentialPermissionsFor(callType).toMutableList()
+        // Android 12+ needs BLUETOOTH_CONNECT for headset routing during calls.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            permissions += Manifest.permission.BLUETOOTH_CONNECT
         }
+        return permissions.toTypedArray()
     }
 
     companion object {

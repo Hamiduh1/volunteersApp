@@ -31,7 +31,7 @@ fun MarketplaceSharePhoneToggle(
             Text(
                 text = "Show my phone number on this listing",
                 style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
                 color = MarketplaceA11yPalette.textPrimary
             )
             Text(

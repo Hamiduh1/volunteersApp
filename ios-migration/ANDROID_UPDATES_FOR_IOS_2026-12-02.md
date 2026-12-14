@@ -1,9 +1,10 @@
 # Android updates for iOS (2026-12-02)
 
-Who updated last: **Android.** The newest iOS commit known to this repo is
-`77e6e23` (2026-11-18, `VolunteersAppIOS` `recovery-deployed-functions-source`;
-`main` is 2026-11-14). All Android changes below were made 2026-11-24 to
-2026-12-02, after that.
+Who updated last: **Android.** Newest iOS tip known on
+`VolunteersAppIOS` `recovery-deployed-functions-source` is `9a5b15e`
+(fail-close Send Money fee/FX loops). Also synced marketplace seller setup
+from `67b7eca` and fee/App User MM work from `a6785c1` / `23d927b`. Older
+baseline was `77e6e23` (2026-11-18).
 
 Cloud Functions and `firestore.rules` in `my-firebase-project/` are shared by
 both apps. Items marked **shared backend** affect iOS even if iOS code does
@@ -132,7 +133,82 @@ Copy from Android `src/` if iOS `index.ts` imports it after a full sync.
 Production already runs these modules via Android deploys to
 `volunteersapp-968b2`. This pack is for **iOS source-tree parity**.
 
-## 9. Not part of this handoff
+## 9. Single-device login (shared backend + both clients)
+
+One account may be active on one phone at a time (Android or iOS).
+
+| Item | iOS action |
+| --- | --- |
+| `claimAccountDeviceSession` / `releaseAccountDeviceSession` | Use on interactive login / voluntary logout |
+| Lease at `users/{uid}/account_security/active_device` | Listen and sign out when `deviceId` is not this install |
+| `registerUserPushTokens` | Always send the same install `deviceId` |
+
+Details and starter wiring: [`ANDROID_SINGLE_DEVICE_LOGIN_PARITY.md`](./ANDROID_SINGLE_DEVICE_LOGIN_PARITY.md).
+
+## 10. Add Recipient readiness (synced from iOS `23d927b`)
+
+Shared Cloud Functions now match iOS:
+
+- `getRecipientPayoutMethods` public payload echoes **both**
+  `appUserReceiveRouteVerified` and `accountRouteVerified`.
+- `applyApprovedBankRecipientVerification` requires
+  `accountRouteVerified === true` (not only `isVerified`).
+
+Android client copy for pending MM recipients matches iOS (Quote/Send stay
+locked; Confirm/Check-again wording).
+
+## 11. Send Money fees / App User MM (synced from iOS `a6785c1`)
+
+Shared Cloud Functions:
+
+- Local bank **and SWIFT** provider fees priced from Afriex Quote
+  (`buildAfriexSwiftQuoteParams` / `fetchAfriexPayoutQuoteProviderFeeUsd`),
+  including US→US; Schedule 1 is fallback when Quote is disabled/unavailable.
+- Quote response exposes fee split: `transferFeeUsd` / `fundingFeeAmount`
+  (plus combined `totalFee` for older clients).
+- Owner fee default rate also applies for `EXTERNAL_BANK` (US ACH), not only cards.
+- App User MM send fail-closes without a live route resolve (no outage
+  customer confirmation at charge time) and requires `institutionCode` on
+  funding + receive routes.
+- Saved MM reuse at transfer time is server-gated via
+  `canReuseSavedMobileMoneyVerification`.
+
+Android client:
+
+- `WalletTransferQuote` parses the fee split and review/quote UI shows
+  **Transfer fee** + **Funding fee** when both are present.
+
+## 12. Marketplace seller setup + post retention (synced from iOS `67b7eca`)
+
+Shared Cloud Functions / rules:
+
+- Managed Risk Connect create/onboarding always requests
+  `card_payments` + `transfers` together (`stripeConnectCapabilities.ts`).
+- Capability-pairing failures tell the user to **Reset seller setup**.
+- `onMarketplaceItemCreated` no longer soft-deletes listings for a second
+  media URL check (create callable already owns media validation).
+- Rules comment: Stripe Connect is required at checkout, not when posting.
+
+Android client:
+
+- Payment Methods Stripe card shows **Reset seller setup** and surfaces the
+  capability-pairing recovery copy (calls `resetPayoutSetup`).
+
+iOS-only client retention (pending-created feed merge) stays on iOS; Android
+already posts through `createMarketplaceListing` without that soft-delete race.
+
+## 13. Send Money fee/FX fail-close (synced from iOS `9a5b15e`)
+
+Shared Cloud Functions:
+
+- Send-time fee revalidation via `transferQuoteMoneyMatch` (same window as FX).
+- Missing recipient country fails closed (no silent zero fees).
+- MM recipient currency miss fails closed (no silent USD FX).
+- MM funding quote requires provider `institutionCode`.
+- Provider-only admin corridor rows use `hasOwnerFeeUsd` so they do not wipe
+  the default card/ACH owner rate.
+
+## 14. Not part of this handoff
 
 Whitespace/line-ending-only edits in several Android files and `.idea/`
 changes carry no behavior change.

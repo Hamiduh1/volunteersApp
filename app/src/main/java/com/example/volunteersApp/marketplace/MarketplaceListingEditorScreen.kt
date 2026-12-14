@@ -388,7 +388,10 @@ fun MarketplaceListingEditorScreen(
                                 color = Color.White
                             )
                         } else {
-                            Text(if (isEditing) "Save" else "Post")
+                            Text(
+                                if (isEditing) "Save" else "Post listing",
+                                fontWeight = FontWeight.Bold,
+                            )
                         }
                     }
                 }
@@ -417,7 +420,7 @@ fun MarketplaceListingEditorScreen(
                                 text = reason,
                                 modifier = Modifier.padding(14.dp),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MarketplaceA11yPalette.textSecondary,
+                                color = MarketplaceA11yPalette.textPrimary,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -426,22 +429,20 @@ fun MarketplaceListingEditorScreen(
             }
 
             item {
-                EditorSection(title = "Photos & videos (${media.size}/$maxMedia)") {
-                    Text(
-                        text = "The first photo is the cover. Use the arrows to reorder.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MarketplaceA11yPalette.textSecondary
-                    )
-                    Spacer(Modifier.height(10.dp))
+                EditorSection(
+                    title = "Photos & videos",
+                    subtitle = "${media.size} of $maxMedia attached · first photo is the cover",
+                ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(
                             onClick = { openCamera() },
                             enabled = media.size < maxMedia,
-                            shape = RoundedCornerShape(999.dp)
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.5.dp, MarketplaceA11yPalette.formFieldBorder),
                         ) {
                             Icon(Icons.Default.PhotoCamera, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Camera")
+                            Text("Camera", fontWeight = FontWeight.SemiBold)
                         }
                         OutlinedButton(
                             onClick = {
@@ -450,15 +451,16 @@ fun MarketplaceListingEditorScreen(
                                 )
                             },
                             enabled = media.size < maxMedia,
-                            shape = RoundedCornerShape(999.dp)
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.5.dp, MarketplaceA11yPalette.formFieldBorder),
                         ) {
                             Icon(Icons.Default.PhotoLibrary, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Library")
+                            Text("Library", fontWeight = FontWeight.SemiBold)
                         }
                     }
                     if (media.isNotEmpty()) {
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(14.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             itemsIndexed(media.toList()) { index, slot ->
                                 EditorMediaThumbnail(
@@ -474,111 +476,151 @@ fun MarketplaceListingEditorScreen(
                         }
                     }
                     if (coverIsVideo) {
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(10.dp))
                         Text(
                             text = "The cover must be a photo. Move a photo to the front.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
             }
 
             item {
-                EditorSection(title = "Item Details") {
-                    OutlinedTextField(
-                        value = title,
-                        onValueChange = { title = it.take(MARKETPLACE_TITLE_MAX_LENGTH) },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Title") },
-                        supportingText = { Text("${title.length}/$MARKETPLACE_TITLE_MAX_LENGTH") },
-                        singleLine = true,
-                        colors = editorFieldColors()
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = description,
-                        onValueChange = { description = it.take(MARKETPLACE_DESCRIPTION_MAX_LENGTH) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(120.dp),
-                        label = { Text("Description") },
-                        supportingText = { Text("${description.length}/$MARKETPLACE_DESCRIPTION_MAX_LENGTH") },
-                        colors = editorFieldColors()
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    ExposedDropdownMenuBox(
-                        expanded = categoryExpanded,
-                        onExpandedChange = { categoryExpanded = it }
-                    ) {
+                EditorSection(
+                    title = "Item details",
+                    subtitle = "Clear title and price help buyers find your listing.",
+                ) {
+                    EditorLabeledField(label = "Title", required = true) {
                         OutlinedTextField(
-                            value = category,
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("Category") },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = categoryExpanded) },
-                            modifier = Modifier
-                                .menuAnchor()
-                                .fillMaxWidth(),
-                            colors = editorFieldColors()
+                            value = title,
+                            onValueChange = { title = it.take(MARKETPLACE_TITLE_MAX_LENGTH) },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text("What are you selling?") },
+                            supportingText = {
+                                Text(
+                                    "${title.length}/$MARKETPLACE_TITLE_MAX_LENGTH",
+                                    color = MarketplaceA11yPalette.formHelperText,
+                                )
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = editorFieldColors(),
                         )
-                        ExposedDropdownMenu(
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    EditorLabeledField(label = "Description", required = true) {
+                        OutlinedTextField(
+                            value = description,
+                            onValueChange = { description = it.take(MARKETPLACE_DESCRIPTION_MAX_LENGTH) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(132.dp),
+                            placeholder = { Text("Condition, size, brand, pickup notes…") },
+                            supportingText = {
+                                Text(
+                                    "${description.length}/$MARKETPLACE_DESCRIPTION_MAX_LENGTH",
+                                    color = MarketplaceA11yPalette.formHelperText,
+                                )
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = editorFieldColors(),
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    EditorLabeledField(label = "Category", required = true) {
+                        ExposedDropdownMenuBox(
                             expanded = categoryExpanded,
-                            onDismissRequest = { categoryExpanded = false }
+                            onExpandedChange = { categoryExpanded = it }
                         ) {
-                            MarketplaceViewModel.MARKETPLACE_CATEGORIES
-                                .filter { it != "All" }
-                                .forEach { option ->
-                                    DropdownMenuItem(
-                                        text = { Text(option) },
-                                        onClick = {
-                                            category = option
-                                            categoryExpanded = false
-                                        }
-                                    )
-                                }
+                            OutlinedTextField(
+                                value = category,
+                                onValueChange = {},
+                                readOnly = true,
+                                trailingIcon = {
+                                    ExposedDropdownMenuDefaults.TrailingIcon(expanded = categoryExpanded)
+                                },
+                                modifier = Modifier
+                                    .menuAnchor()
+                                    .fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = editorFieldColors(),
+                            )
+                            ExposedDropdownMenu(
+                                expanded = categoryExpanded,
+                                onDismissRequest = { categoryExpanded = false }
+                            ) {
+                                MarketplaceViewModel.MARKETPLACE_CATEGORIES
+                                    .filter { it != "All" }
+                                    .forEach { option ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(option, fontWeight = FontWeight.SemiBold)
+                                            },
+                                            onClick = {
+                                                category = option
+                                                categoryExpanded = false
+                                            }
+                                        )
+                                    }
+                            }
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(14.dp))
                     MarketplaceConditionPicker(
                         selected = condition,
                         onSelected = { condition = it }
                     )
+                    Spacer(Modifier.height(14.dp))
+                    EditorLabeledField(label = "Price (USD)", required = true) {
+                        OutlinedTextField(
+                            value = price,
+                            onValueChange = { value ->
+                                if (value.matches(Regex("^\\d*\\.?\\d*$"))) price = value
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text("0.00") },
+                            prefix = {
+                                Text(
+                                    "$ ",
+                                    fontWeight = FontWeight.Bold,
+                                    color = MarketplaceA11yPalette.textPrimary,
+                                )
+                            },
+                            supportingText = {
+                                Text(
+                                    if (priceHint != null) {
+                                        "Similar items ask ${marketplacePriceLabel(priceHint.low)}–" +
+                                            "${marketplacePriceLabel(priceHint.high)} " +
+                                            "(${priceHint.sellerCount} sellers)"
+                                    } else {
+                                        "Fixed price between $${"%.2f".format(Locale.US, MARKETPLACE_MIN_PRICE_USD)} " +
+                                            "and $${"%,.0f".format(Locale.US, MARKETPLACE_MAX_PRICE_USD)}"
+                                    },
+                                    color = MarketplaceA11yPalette.formHelperText,
+                                )
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = editorFieldColors(),
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    EditorLabeledField(label = "Seller phone (optional)") {
+                        OutlinedTextField(
+                            value = sellerPhone,
+                            onValueChange = { sellerPhone = it.take(MARKETPLACE_SELLER_PHONE_MAX_LENGTH) },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text("Only shown if you turn sharing on") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = editorFieldColors(),
+                        )
+                    }
                     Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = price,
-                        onValueChange = { value ->
-                            if (value.matches(Regex("^\\d*\\.?\\d*$"))) price = value
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Price (USD)") },
-                        supportingText = {
-                            Text(
-                                if (priceHint != null) {
-                                    "Similar items ask ${marketplacePriceLabel(priceHint.low)}–" +
-                                        "${marketplacePriceLabel(priceHint.high)} " +
-                                        "(${priceHint.sellerCount} sellers)"
-                                } else {
-                                    "Fixed price between $${"%.2f".format(Locale.US, MARKETPLACE_MIN_PRICE_USD)} " +
-                                        "and $${"%,.0f".format(Locale.US, MARKETPLACE_MAX_PRICE_USD)}"
-                                }
-                            )
-                        },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        colors = editorFieldColors()
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = sellerPhone,
-                        onValueChange = { sellerPhone = it.take(MARKETPLACE_SELLER_PHONE_MAX_LENGTH) },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Seller Phone (optional)") },
-                        supportingText = { Text("Only published when the switch below is on.") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                        colors = editorFieldColors()
-                    )
-                    Spacer(Modifier.height(6.dp))
                     MarketplaceSharePhoneToggle(
                         checked = shareSellerPhone,
                         onCheckedChange = { shareSellerPhone = it }
@@ -587,32 +629,38 @@ fun MarketplaceListingEditorScreen(
             }
 
             item {
-                EditorSection(title = "Pickup") {
-                    OutlinedTextField(
-                        value = locationName,
-                        onValueChange = { locationName = it.take(200) },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Pickup area") },
-                        placeholder = { Text("Neighborhood or city") },
-                        singleLine = true,
-                        colors = editorFieldColors()
-                    )
-                    Spacer(Modifier.height(10.dp))
+                EditorSection(
+                    title = "Pickup",
+                    subtitle = "Tell buyers where they can meet you.",
+                ) {
+                    EditorLabeledField(label = "Pickup area") {
+                        OutlinedTextField(
+                            value = locationName,
+                            onValueChange = { locationName = it.take(200) },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text("Neighborhood or city") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = editorFieldColors(),
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
                     OutlinedButton(
                         onClick = { requestLocation(fillName = true) },
-                        shape = RoundedCornerShape(999.dp)
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.5.dp, MarketplaceA11yPalette.formFieldBorder),
                     ) {
                         Icon(Icons.Default.MyLocation, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Use My Location")
+                        Text("Use my location", fontWeight = FontWeight.SemiBold)
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(14.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Show distance to buyers",
                                 style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Bold,
                                 color = MarketplaceA11yPalette.textPrimary
                             )
                             Text(
@@ -622,7 +670,7 @@ fun MarketplaceListingEditorScreen(
                                     "Shares your area rounded to about 1 km, never your exact spot."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MarketplaceA11yPalette.textSecondary
+                                color = MarketplaceA11yPalette.formHelperText
                             )
                         }
                         Switch(
@@ -730,22 +778,33 @@ private fun EditorMediaThumbnail(
 @Composable
 private fun EditorSection(
     title: String,
+    subtitle: String? = null,
     content: @Composable () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MarketplaceA11yPalette.accentTeal
-        )
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MarketplaceA11yPalette.formSectionTitle,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MarketplaceA11yPalette.formHelperText,
+                )
+            }
+        }
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
             color = MarketplaceA11yPalette.formSectionSurface,
-            border = BorderStroke(1.dp, MarketplaceA11yPalette.cardBorder)
+            border = BorderStroke(1.dp, MarketplaceA11yPalette.cardBorder),
+            shadowElevation = 1.dp,
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
+            Column(modifier = Modifier.padding(16.dp)) {
                 content()
             }
         }
@@ -753,12 +812,42 @@ private fun EditorSection(
 }
 
 @Composable
+private fun EditorLabeledField(
+    label: String,
+    required: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = if (required) "$label *" else label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = MarketplaceA11yPalette.formFieldLabel,
+        )
+        content()
+    }
+}
+
+@Composable
 private fun editorFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = MarketplaceA11yPalette.textPrimary,
+    unfocusedTextColor = MarketplaceA11yPalette.textPrimary,
+    disabledTextColor = MarketplaceA11yPalette.textSecondary,
     focusedContainerColor = MarketplaceA11yPalette.formFieldBackground,
     unfocusedContainerColor = MarketplaceA11yPalette.formFieldBackground,
+    disabledContainerColor = MarketplaceA11yPalette.formFieldBackground,
     focusedBorderColor = MarketplaceA11yPalette.formFieldBorderFocused,
     unfocusedBorderColor = MarketplaceA11yPalette.formFieldBorder,
+    disabledBorderColor = MarketplaceA11yPalette.formFieldBorder,
     cursorColor = MarketplaceA11yPalette.accentBlue,
+    focusedPlaceholderColor = MarketplaceA11yPalette.textSecondary,
+    unfocusedPlaceholderColor = MarketplaceA11yPalette.textTertiary,
+    focusedSupportingTextColor = MarketplaceA11yPalette.formHelperText,
+    unfocusedSupportingTextColor = MarketplaceA11yPalette.formHelperText,
+    focusedLeadingIconColor = MarketplaceA11yPalette.textPrimary,
+    unfocusedLeadingIconColor = MarketplaceA11yPalette.textPrimary,
+    focusedTrailingIconColor = MarketplaceA11yPalette.textPrimary,
+    unfocusedTrailingIconColor = MarketplaceA11yPalette.textSecondary,
 )
 
 private fun Context.marketplaceUriSize(uri: Uri): Long? = runCatching {

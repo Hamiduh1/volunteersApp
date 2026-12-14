@@ -255,8 +255,8 @@ private fun LiveArchivePlayerScreen(
                     .statusBarsPadding()
                     .aspectRatio(16f / 9f),
                 contentAlignment = Alignment.Center,
-            ) {
-                when {
+        ) {
+            when {
                     isLoading -> Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -270,7 +270,7 @@ private fun LiveArchivePlayerScreen(
                         textAlign = TextAlign.Center,
                         modifier = Modifier.padding(24.dp),
                     )
-                    else -> LiveArchiveExoPlayer(playbackUrl = playbackUrl!!)
+                else -> LiveArchiveExoPlayer(playbackUrl = playbackUrl!!)
                 }
                 IconButton(
                     onClick = onBack,

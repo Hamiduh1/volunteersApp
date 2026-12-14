@@ -123,7 +123,7 @@ final class SignUpViewModel: ObservableObject {
                 role: role
             )
 
-            try? AuthService.shared.signOut()
+            try? await AuthService.shared.signOut()
             statusMessage = "Account created. Enter the latest verification code from your email, then log in."
         } catch {
             errorMessage = AppErrorMapper.message(from: error)

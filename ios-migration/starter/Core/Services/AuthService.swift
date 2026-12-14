@@ -92,7 +92,8 @@ final class AuthService {
         return user
     }
 
-    func signOut() throws {
+    func signOut() async throws {
+        await AccountDeviceSessionManager.releaseCurrentDeviceSession()
         try Auth.auth().signOut()
     }
 
