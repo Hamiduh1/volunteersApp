@@ -128,9 +128,13 @@ describe("Afriex payout quote fee lookup", () => {
     const block = source.slice(start, end);
     assert.match(block, /destinationRoute === "BANK"/);
     assert.match(block, /destinationRoute === "SWIFT"/);
-    assert.match(block, /destinationChannel: "BANK_ACCOUNT"/);
+    assert.match(block, /\["BANK_ACCOUNT", "ACH_BANK_ACCOUNT"\]/);
     assert.match(block, /destinationChannel: "SWIFT"/);
     assert.match(block, /Schedule 1 fallback/);
+    assert.match(block, /agreedDefaultBankFee !== null/);
+    assert.match(block, /omits `fee` means no/);
+    assert.doesNotMatch(block, /defaultBankProviderFeeUsd \?\? 0/);
+    assert.match(block, /AGREED_SWIFT_PROVIDER_RATE/);
     assert.match(source, /hasExplicitTransferCorridorProviderFeeOverride/);
     assert.match(source, /SWIFT `\$0` is not an override/);
     assert.match(source, /resolveAfriexBankPayoutCurrencyOrThrow/);
