@@ -14460,6 +14460,8 @@ const resolveAfriexMobileMoneyAccount = async (params: {
     // Afriex resolves the exact mobile number and provider for every supported
     // corridor, even where the corridor cannot return the account-holder name.
     accountRouteVerified: true,
+    // NG/GH return recipientName. Every other corridor validates the route only.
+    nameLookupUnavailable: !accountNameVerified,
   };
 };
 
@@ -15013,8 +15015,51 @@ const buildVerifiedBeneficiaryIdentityKey = (stored: Record<string, unknown>): s
   return `${type}:${country}:${institutionCode}:${destination}`;
 };
 
+/**
+ * Afriex name enquiry is Nigeria and Ghana only. Other saved mobile-money
+ * recipients are send-ready after the sender confirms the number. A missing
+ * recipientName is not a provider check and must not block quote or send.
+ * @param {Record<string, unknown>} stored Saved beneficiary document.
+ * @return {boolean} Whether this saved recipient can send without a name check.
+ */
+const savedMobileMoneyOmitsProviderNameCheck = (
+  stored: Record<string, unknown>
+): boolean => {
+  const storedType = String(
+    stored.type || stored.recipientType || stored.deliveryRoute || ""
+  ).trim().toUpperCase().replace(/[\s-]+/g, "_");
+  if (storedType !== "MOBILE_MONEY" && storedType !== "MOBILEMONEY") return false;
+  let iso2 = "";
+  try {
+    iso2 = resolveTransferCountry(asNonEmptyString(
+      stored.country,
+      stored.destinationCountry,
+      stored.recipientCountry,
+      stored.countryCode
+    )).iso2;
+  } catch {
+    return false;
+  }
+  if (afriexMobileMoneySupportsNameEnquiry(iso2)) return false;
+  const name = asNonEmptyString(stored.name, stored.fullName, stored.recipientName);
+  const phone = asNonEmptyString(
+    stored.phone,
+    stored.mobileNumber,
+    stored.accountNumber,
+    stored.phoneNumber
+  );
+  const institution = asNonEmptyString(
+    stored.institutionCode,
+    stored.bankCode,
+    stored.providerInstitutionCode,
+    stored.network
+  );
+  return !!name && !!phone && !!institution;
+};
+
 // Accept only proof fields written by the server-side Afriex verification flow.
 const hasServerIssuedBeneficiaryProof = (stored: Record<string, unknown>): boolean => {
+  if (savedMobileMoneyOmitsProviderNameCheck(stored)) return true;
   const storedType = String(
     stored.type || stored.recipientType || stored.deliveryRoute || "MOBILE_MONEY"
   ).trim().toUpperCase().replace(/[\s-]+/g, "_");
@@ -19346,11 +19391,20 @@ export const createBeneficiaryVerification = functions.runWith({enforceAppCheck:
     }
 
     // Server owns reuse eligibility. Unchanged verified recipients, including
-    // Uganda route-only proofs, may skip a second resolve. Outage-pending
-    // records still re-resolve before collection.
+    // Uganda and every other corridor without name enquiry, skip a second
+    // provider name check. Nigeria and Ghana still re-resolve when the saved
+    // proof is missing.
+    const savedMobileMoneyRecord = savedBeneficiaryId ?
+      (await db.collection("users").doc(senderId)
+        .collection("beneficiaries").doc(savedBeneficiaryId).get()).data() || null :
+      null;
     const reuseSavedRecipientVerification = requestedReuse &&
       !isRecipientRegistration &&
-      canReuseSavedMobileMoneyVerification(beneficiary as unknown as Record<string, unknown>);
+      (
+        canReuseSavedMobileMoneyVerification(beneficiary as unknown as Record<string, unknown>) ||
+        (savedMobileMoneyRecord != null &&
+          savedMobileMoneyOmitsProviderNameCheck(savedMobileMoneyRecord))
+      );
     const decision = reuseSavedRecipientVerification ?
       await runSavedBeneficiaryReuseDecision({prepared, beneficiary}) :
       await runBeneficiaryVerificationDecision({
