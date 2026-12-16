@@ -132,6 +132,7 @@ describe("Afriex payout quote fee lookup", () => {
     assert.match(block, /destinationChannel: "SWIFT"/);
     assert.match(block, /Schedule 1 fallback/);
     assert.match(block, /agreedDefaultBankFee !== null/);
+    assert.match(block, /omits `fee` means no/);
     assert.doesNotMatch(block, /defaultBankProviderFeeUsd \?\? 0/);
     assert.match(block, /AGREED_SWIFT_PROVIDER_RATE/);
     assert.match(source, /hasExplicitTransferCorridorProviderFeeOverride/);

@@ -34141,16 +34141,19 @@ const resolveTransferCorridorFees = async (args: {
           bankQuoteError = null;
           break;
         }
+        // Schedule 1 fee doc: a successful quote that omits `fee` means no
+        // provider fee. US→US is priced that way (USD to USD). A later US
+        // channel may still replace this zero with a positive fee. A channel
+        // that errors does not erase this successful zero.
         zeroQuote = quoted;
       } catch (error) {
         bankQuoteError = error;
       }
     }
-    if (afriexQuotedProviderFeeUsd === null && zeroQuote !== null && bankQuoteError === null) {
-      // Every channel that was tried returned a real zero. A zero beside a
-      // failed channel is not enough to price US ACH versus local bank.
+    if (afriexQuotedProviderFeeUsd === null && zeroQuote !== null) {
       afriexQuotedProviderFeeUsd = zeroQuote;
       afriexQuotedProviderFeeSource = AFRIEX_BANK_QUOTE_FEE_SOURCE;
+      bankQuoteError = null;
     }
     if (afriexQuotedProviderFeeUsd === null) {
       const bankFeeUnconfigured = bankQuoteError instanceof functions.https.HttpsError &&
