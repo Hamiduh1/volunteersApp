@@ -16385,6 +16385,9 @@ const submitAfriexTransaction = async (
       expectedName: recipientName,
       expectedPhone: formattedRecipientPhone.e164,
       expectedCountry: countryCode,
+      // A collection customer is the sender's own number. Outside NG/GH Afriex
+      // does not return that name, so phone and country identify the customer.
+      requireNameMatch: afriexMobileMoneySupportsNameEnquiry(countryCode),
       create: async () => {
         const response = await axios.post(`${httpOptions.baseUrl}/customer`, {
           fullName: recipientName,
@@ -23408,6 +23411,11 @@ const initiateTransferHandlerWithQuoteHold = async (
           type: "CASH_IN",
           status: "PENDING_PROVIDER",
           verificationOnly: false,
+          registeredName: asNonEmptyString(
+            fundingData.registeredName,
+            fundingData.accountHolderName,
+            fundingData.providerResolvedName
+          ) || null,
           source: "MOBILE_MONEY_TRANSFER",
           fundingSource: "EXTERNAL_MOBILE_MONEY",
           quoteId: collectionQuoteId,
@@ -23748,8 +23756,16 @@ const initiateTransferHandlerWithQuoteHold = async (
         if (stripeError?.code === "authentication_required") {
           throw new functions.https.HttpsError("failed-precondition", "Additional authentication is required. Please verify with your bank.");
         }
+        const declineCode = String(stripeError?.decline_code || "").toLowerCase();
+        const declineText = String(stripeError?.message || "").toLowerCase();
+        if (declineCode === "insufficient_funds" || declineText.includes("insufficient funds")) {
+          throw new functions.https.HttpsError(
+            "failed-precondition",
+            "The bank declined this card for insufficient funds. No money was taken. Use a card with enough available balance and try again."
+          );
+        }
         if (stripeError?.code === "card_declined") {
-          throw new functions.https.HttpsError("failed-precondition", "Your card was declined. Please check the card details or try another card.");
+          throw new functions.https.HttpsError("failed-precondition", "Your card was declined. No money was taken. Try another card.");
         }
         if (stripeError?.code === "expired_card") {
           throw new functions.https.HttpsError("failed-precondition", "Your card has expired. Please update it or use another card.");
@@ -34019,7 +34035,8 @@ const fetchAfriexPayoutQuoteProviderFeeUsd = async (args: {
   corridorKey: string;
   iso2: string;
   amountUsd: number;
-  destinationChannel: "BANK_ACCOUNT" | "ACH_BANK_ACCOUNT" | "SWIFT";
+  destinationChannel: "BANK_ACCOUNT" | "ACH_BANK_ACCOUNT" | "MOBILE_MONEY" | "SWIFT";
+  destinationCurrency?: string;
 }): Promise<number> => {
   const railLabel = args.destinationChannel === "SWIFT" ? "SWIFT" : "bank";
   const notConfigured = () => new functions.https.HttpsError(
@@ -34034,7 +34051,8 @@ const fetchAfriexPayoutQuoteProviderFeeUsd = async (args: {
     }) :
     buildAfriexPayoutQuoteParams({
       amountUsd: args.amountUsd,
-      destinationCurrency: resolveAfriexBankPayoutCurrencyOrThrow(args.iso2),
+      destinationCurrency: args.destinationCurrency ||
+        resolveAfriexBankPayoutCurrencyOrThrow(args.iso2),
       countryIso2: args.iso2,
       destinationChannel: args.destinationChannel,
     });
@@ -34145,11 +34163,12 @@ const resolveTransferCorridorFees = async (args: {
     loaded.defaultBankProviderFeeUsd :
     null;
   if (!override?.hasProviderFeeUsd && destinationRoute === "BANK" && !bankQuoteDisabled) {
-    // US local bank is BANK_ACCOUNT in the country table and ACH_BANK_ACCOUNT
-    // on the quote channel list. A zero from the first channel is not enough
-    // when the other channel returns a real fee.
-    const bankChannels: Array<"BANK_ACCOUNT" | "ACH_BANK_ACCOUNT"> =
-      iso2 === "US" ? ["BANK_ACCOUNT", "ACH_BANK_ACCOUNT"] : ["BANK_ACCOUNT"];
+    // Afriex lists US payouts as Bank Account and SWIFT. ACH_BANK_ACCOUNT is
+    // not a US payout rail; production quotes for it return 422 and were
+    // shown as "US_BANK is not configured". UG→US tries Bank Account, then SWIFT.
+    // A zero from the first channel is not enough when the next returns a real fee.
+    const bankChannels: Array<"BANK_ACCOUNT" | "SWIFT"> =
+      iso2 === "US" ? ["BANK_ACCOUNT", "SWIFT"] : ["BANK_ACCOUNT"];
     let bankQuoteError: unknown = null;
     let zeroQuote: number | null = null;
     for (const destinationChannel of bankChannels) {
@@ -34226,23 +34245,44 @@ const resolveTransferCorridorFees = async (args: {
         });
       }
     }
-  } else if (
-    isProductionAfriex &&
-    destinationRoute === "MOBILE_MONEY" &&
-    !schedule &&
-    !override?.hasProviderFeeUsd
-  ) {
-    const savedCountryMobileMoneyFee = loaded.mobileMoneyFeesByIso2[iso2];
-    if (savedCountryMobileMoneyFee !== undefined && savedCountryMobileMoneyFee > 0) {
-      afriexQuotedProviderFeeUsd = savedCountryMobileMoneyFee;
-      afriexQuotedProviderFeeSource = "COUNTRY_MOBILE_MONEY_PROVIDER_FEE";
-    } else if (
-      loaded.defaultMobileMoneyProviderFeeUsd !== null &&
-      loaded.defaultMobileMoneyProviderFeeUsd > 0
-    ) {
-      afriexQuotedProviderFeeUsd = loaded.defaultMobileMoneyProviderFeeUsd;
-      afriexQuotedProviderFeeSource = "DEFAULT_MOBILE_MONEY_PROVIDER_FEE";
-    } else {
+  } else if (!override?.hasProviderFeeUsd && destinationRoute === "MOBILE_MONEY") {
+    // Schedule 1 payout fees differ by destination country. A live quote
+    // replaces that row. Card→MM and MM→MM both use this destination payout
+    // fee. Collection is not copied from the payout table.
+    const quotedCurrency = mobileMoneyCurrencyMap[transferCountryNameFromIso2(iso2)] || "";
+    if (/^[A-Z]{3}$/.test(quotedCurrency)) {
+      try {
+        afriexQuotedProviderFeeUsd = await fetchAfriexPayoutQuoteProviderFeeUsd({
+          corridorKey,
+          iso2,
+          amountUsd: args.amountUsd,
+          destinationChannel: "MOBILE_MONEY",
+          destinationCurrency: quotedCurrency,
+        });
+        afriexQuotedProviderFeeSource = AFRIEX_BANK_QUOTE_FEE_SOURCE;
+      } catch (error) {
+        if (schedule) {
+          functions.logger.warn("Afriex mobile money quote fee unavailable; using Schedule 1", {
+            corridorKey,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        } else if (isProductionAfriex) {
+          const savedCountryMobileMoneyFee = loaded.mobileMoneyFeesByIso2[iso2];
+          if (savedCountryMobileMoneyFee !== undefined && savedCountryMobileMoneyFee > 0) {
+            afriexQuotedProviderFeeUsd = savedCountryMobileMoneyFee;
+            afriexQuotedProviderFeeSource = "COUNTRY_MOBILE_MONEY_PROVIDER_FEE";
+          } else if (
+            loaded.defaultMobileMoneyProviderFeeUsd !== null &&
+            loaded.defaultMobileMoneyProviderFeeUsd > 0
+          ) {
+            afriexQuotedProviderFeeUsd = loaded.defaultMobileMoneyProviderFeeUsd;
+            afriexQuotedProviderFeeSource = "DEFAULT_MOBILE_MONEY_PROVIDER_FEE";
+          } else {
+            throw error;
+          }
+        }
+      }
+    } else if (!schedule && isProductionAfriex) {
       throw new functions.https.HttpsError(
         "failed-precondition",
         `The agreed Afriex mobile money provider fee for ${corridorKey} is not configured. Contact support before quoting this corridor.`

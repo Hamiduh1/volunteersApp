@@ -11,7 +11,7 @@ export const AFRIEX_BANK_QUOTE_FEE_SOURCE = "AFRIEX_QUOTE_INDICATIVE";
 export const AFRIEX_SWIFT_QUOTE_FEE_SOURCE = "AFRIEX_QUOTE_INDICATIVE";
 
 export type AfriexPayoutQuoteChannel =
-  "BANK_ACCOUNT" | "ACH_BANK_ACCOUNT" | "SWIFT";
+  "BANK_ACCOUNT" | "ACH_BANK_ACCOUNT" | "MOBILE_MONEY" | "SWIFT";
 
 /**
  * SWIFT corridor keys end in `_SWIFT`. Owner fee settings can persist a

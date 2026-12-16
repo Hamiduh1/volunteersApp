@@ -128,7 +128,7 @@ describe("Afriex payout quote fee lookup", () => {
     const block = source.slice(start, end);
     assert.match(block, /destinationRoute === "BANK"/);
     assert.match(block, /destinationRoute === "SWIFT"/);
-    assert.match(block, /\["BANK_ACCOUNT", "ACH_BANK_ACCOUNT"\]/);
+    assert.match(block, /\["BANK_ACCOUNT", "SWIFT"\]/);
     assert.match(block, /destinationChannel: "SWIFT"/);
     assert.match(block, /Schedule 1 fallback/);
     assert.match(block, /agreedDefaultBankFee !== null/);

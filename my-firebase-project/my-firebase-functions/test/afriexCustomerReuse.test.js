@@ -42,7 +42,7 @@ describe("Afriex payout customer reuse", () => {
     ]) {
       await assert.rejects(resolveAfriexPayoutCustomer(params({
         fetchExisting: async () => ({...identity, ...changed}),
-      })), /could not be verified/);
+      })), /could not be matched/);
     }
   });
 
