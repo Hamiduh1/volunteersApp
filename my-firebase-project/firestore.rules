@@ -3131,6 +3131,12 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Funding locks are released by Cloud Functions after Stripe shows no captured
+    // debit. Clients must not clear a lock that may still belong to a real charge.
+    match /external_funding_reconciliation_locks/{senderId} {
+      allow read, write: if false;
+    }
+
     // --- USER REPORTS ---
     match /feedback/{feedbackId} {
       allow create: if isSignedIn()
