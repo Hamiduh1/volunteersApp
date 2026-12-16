@@ -517,6 +517,14 @@ fun supportedBankCountries(): List<String> {
 fun isSupportedBankCountryIso(countryIso: String): Boolean =
     supportedBankCountryIsos.contains(countryIso.trim().uppercase(Locale.US))
 
+/** US ACH funding banks are offered only when the registered profile country is the United States. */
+fun isRegisteredUsUser(profileCountry: String?): Boolean {
+    val iso = normalizeGlobalCountryIso(profileCountry)
+    if (iso == "US") return true
+    val raw = profileCountry?.trim()?.uppercase(Locale.US).orEmpty()
+    return raw in setOf("USA", "UNITED STATES", "UNITED STATES OF AMERICA")
+}
+
 fun defaultSupportedBankCountry(
     countries: List<String> = supportedBankCountries(),
     locale: Locale = Locale.getDefault()

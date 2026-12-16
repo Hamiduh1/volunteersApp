@@ -87,6 +87,8 @@ fun PaymentMethodsScreen(
 ) {
     val methods by viewModel.cards.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
+    val profileCountry by viewModel.profileCountry.collectAsState()
+    val canLinkUsFundingBank = remember(profileCountry) { isRegisteredUsUser(profileCountry) }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -336,7 +338,11 @@ fun PaymentMethodsScreen(
                         val mobileCount = fundingMobileMethods.size
                         PaymentMethodsAccordion(
                             title = "Remittance transfer funding",
-                            subtitle = "Cards preferred for mobile-money payouts. Verified US ACH and live deposit mobile money can also fund. SWIFT never funds. Nothing is stored in an app balance.",
+                            subtitle = if (canLinkUsFundingBank) {
+                                "Cards preferred for mobile-money payouts. Verified US ACH and live deposit mobile money can also fund. SWIFT never funds. Nothing is stored in an app balance."
+                            } else {
+                                "Cards preferred for mobile-money payouts. Live deposit mobile money can also fund. Add a bank account in Stripe payout setup. SWIFT never funds. Nothing is stored in an app balance."
+                            },
                             expanded = expandedSection == PaymentMethodsAccordionSection.FUNDING,
                             onToggle = {
                                 expandedSection = if (expandedSection == PaymentMethodsAccordionSection.FUNDING) {
@@ -355,7 +361,11 @@ fun PaymentMethodsScreen(
                             ) {
                                     Text("Transfer funding", fontWeight = FontWeight.Bold)
                                 Text(
-                                        "Use a charge-ready card, verified US ACH bank, or eligible mobile money account to pay for Send Money. SWIFT banks are payout-only and cannot fund.",
+                                        if (canLinkUsFundingBank) {
+                                            "Use a charge-ready card, verified US ACH bank, or eligible mobile money account to pay for Send Money. SWIFT banks are payout-only and cannot fund."
+                                        } else {
+                                            "Use a charge-ready card or eligible mobile money account to pay for Send Money. Add your bank account with Stripe payout setup. SWIFT banks are payout-only and cannot fund."
+                                        },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color.Gray
                                 )
@@ -364,7 +374,9 @@ fun PaymentMethodsScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     PaymentMethodMetricPill(cardCount.toString(), "Funding Cards", Modifier.weight(1f))
-                                        PaymentMethodMetricPill(bankCount.toString(), "Funding Banks", Modifier.weight(1f))
+                                        if (canLinkUsFundingBank) {
+                                            PaymentMethodMetricPill(bankCount.toString(), "Funding Banks", Modifier.weight(1f))
+                                        }
                                         PaymentMethodMetricPill(mobileCount.toString(), "Funding Mobile", Modifier.weight(1f))
                                 }
                                 Row(
@@ -378,13 +390,15 @@ fun PaymentMethodsScreen(
                                             },
                                         modifier = Modifier.weight(1f)
                                         ) { Text("Add card", maxLines = 1) }
+                                    if (canLinkUsFundingBank) {
                                     OutlinedButton(
                                             onClick = {
                                                 expandedSection = PaymentMethodsAccordionSection.FUNDING
                                                 showAddBankDialog = true
                                             },
                                         modifier = Modifier.weight(1f)
-                                        ) { Text("Link funding bank", maxLines = 1) }
+                                        ) { Text("Link US bank", maxLines = 1) }
+                                    }
                                     }
                                     OutlinedButton(
                                         onClick = {
@@ -395,11 +409,16 @@ fun PaymentMethodsScreen(
                                         modifier = Modifier.fillMaxWidth()
                                     ) { Text("Add mobile money") }
 
-                                    if (cardMethods.isEmpty() && fundingBankMethods.isEmpty() &&
+                                    if (cardMethods.isEmpty() &&
+                                        (!canLinkUsFundingBank || fundingBankMethods.isEmpty()) &&
                                         fundingMobileMethods.isEmpty() && pendingMobileMethods.isEmpty()
                                     ) {
                                         Text(
-                                            "No funding methods yet. Add a card, verified US ACH bank, or eligible mobile-money account.",
+                                            if (canLinkUsFundingBank) {
+                                                "No funding methods yet. Add a card, verified US ACH bank, or eligible mobile-money account."
+                                            } else {
+                                                "No funding methods yet. Add a card or eligible mobile-money account. Add your bank account with Stripe payout setup."
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = Color.Gray
                                         )
@@ -419,7 +438,7 @@ fun PaymentMethodsScreen(
                                         }
                                     }
 
-                                    if (fundingBankMethods.isNotEmpty()) {
+                                    if (canLinkUsFundingBank && fundingBankMethods.isNotEmpty()) {
                                         PaymentMethodsInlineHeader(
                                             title = "US ACH funding banks",
                                             subtitle = "Verified US ACH only. SWIFT and local-bank receive routes never fund."
@@ -866,6 +885,7 @@ fun PaymentMethodsScreen(
     if (showAddOptions) {
         AddMethodSelectionDialog(
             onDismiss = { showAddOptions = false },
+            canLinkUsFundingBank = canLinkUsFundingBank,
             onCardSelected = {
                 expandedSection = PaymentMethodsAccordionSection.FUNDING
                 showAddOptions = false
@@ -894,7 +914,7 @@ fun PaymentMethodsScreen(
             }
         )
     }
-    if (showAddBankDialog) {
+    if (showAddBankDialog && canLinkUsFundingBank) {
         AddBankDialog(
             viewModel = viewModel,
             onDismiss = { showAddBankDialog = false },
@@ -1354,7 +1374,13 @@ private fun normalizeVerificationStatus(rawStatus: String?, isVerified: Boolean)
 }
 
 @Composable
-private fun AddMethodSelectionDialog(onDismiss: () -> Unit, onCardSelected: () -> Unit, onBankSelected: () -> Unit, onMobileMoneySelected: () -> Unit) {
+private fun AddMethodSelectionDialog(
+    onDismiss: () -> Unit,
+    canLinkUsFundingBank: Boolean,
+    onCardSelected: () -> Unit,
+    onBankSelected: () -> Unit,
+    onMobileMoneySelected: () -> Unit
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add a funding method") },
@@ -1363,7 +1389,9 @@ private fun AddMethodSelectionDialog(onDismiss: () -> Unit, onCardSelected: () -
                 Text("Choose how you want to pay when you Send Money. Business payouts and receive accounts are set up in their own sections.")
                 Spacer(Modifier.height(16.dp))
                 Button(onClick = onCardSelected, modifier = Modifier.fillMaxWidth()) { Text("Add card") }
-                Button(onClick = onBankSelected, modifier = Modifier.fillMaxWidth()) { Text("Add US bank") }
+                if (canLinkUsFundingBank) {
+                    Button(onClick = onBankSelected, modifier = Modifier.fillMaxWidth()) { Text("Link US bank") }
+                }
                 Button(onClick = onMobileMoneySelected, modifier = Modifier.fillMaxWidth()) { Text("Add mobile money") }
             }
         },

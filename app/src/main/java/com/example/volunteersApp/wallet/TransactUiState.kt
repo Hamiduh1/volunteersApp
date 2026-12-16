@@ -32,6 +32,9 @@ data class TransactUiState(
     val paymentMethods: List<PaymentMethod> = emptyList(),
     val selectedPaymentMethod: PaymentMethod? = null,
     val searchResults: List<User> = emptyList(),
+    /** Server receive readiness for browsed/searched App User members, keyed by uid. */
+    val appUserReceiveReadinessByUid: Map<String, AppUserReceiveReadiness> = emptyMap(),
+    val isResolvingAppUserReceiveReadiness: Boolean = false,
     /**
      * Each send lane is independently locked while its callable request is in flight.
      * isProcessing remains the aggregate for legacy observers; new UI should read the

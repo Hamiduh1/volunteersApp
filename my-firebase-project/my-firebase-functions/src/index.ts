@@ -28,6 +28,7 @@ import {
 } from "./stripeConnectCapabilities.js";
 import {resolveAfriexPayoutCustomer} from "./afriexCustomerReuse.js";
 import {formatAfriexMobileMoneyPhone} from "./afriexMobileMoneyPhone.js";
+import {omitUndefinedDeep} from "./firestoreSanitize.js";
 import {afriexRequestIdFromError} from "./afriexRequestId.js";
 import {
   AFRIEX_BANK_QUOTE_FEE_SOURCE,
@@ -17651,7 +17652,9 @@ const loadVerifiedBankSwiftBeneficiary = async (
     invoiceReference: asNonEmptyString(stored.invoiceReference) || undefined,
   };
   if (route === "SWIFT") assertSwiftBeneficiaryDetails(beneficiary);
-  return beneficiary;
+  // Optional bank fields are omitted rather than stored as undefined, because
+  // Firestore rejects undefined values on payout documents.
+  return omitUndefinedDeep(beneficiary);
 };
 
 const loadVerifiedMobileMoneyBeneficiaryRecord = async (
@@ -17990,11 +17993,11 @@ const processPendingAfriexBankSwiftPayout = async (
       afriexProviderChannel: "SWIFT",
       afriexPayoutRoute: "SWIFT",
     };
-    await payoutRef.set({
+    await payoutRef.set(omitUndefinedDeep({
       afriexPayoutRoute: "SWIFT",
       recipientInfo: swiftInvoiceRecipientInfo,
       updatedAt: admin.firestore.Timestamp.now(),
-    }, {merge: true});
+    }), {merge: true});
     swiftInvoiceUrl = await ensureAfriexSwiftTransferInvoiceUrl(payoutRef);
   }
 
@@ -20895,7 +20898,7 @@ const completeAppUserFundingRecord = async (params: {
       recipientUserId: params.destination.recipientId,
       payoutRequestId: params.payoutRef.id,
     });
-    transaction.set(params.payoutRef, {
+    transaction.set(params.payoutRef, omitUndefinedDeep({
       senderId: params.senderId,
       recipientId: params.destination.recipientId,
       recipientUserId: params.destination.recipientId,
@@ -20930,7 +20933,7 @@ const completeAppUserFundingRecord = async (params: {
       fundedAt: now,
       createdAt: now,
       processedAt: now,
-    }, {merge: true});
+    }), {merge: true});
   });
 
   if (params.quoteId) {
@@ -21782,7 +21785,7 @@ const initiateAfriexBankSwiftTransfer = async (params: {
       }
       // Make uncertain external funding visible to operators before allowing
       // any manual Stripe/provider investigation. It is never a wallet credit.
-      transaction.set(payoutRef, {
+      transaction.set(payoutRef, omitUndefinedDeep({
         senderId: params.senderId,
         recipientInfo: beneficiary,
         beneficiaryId: beneficiary.id || null,
@@ -21815,7 +21818,7 @@ const initiateAfriexBankSwiftTransfer = async (params: {
         fundingReconciliationRequestedAt: now,
         createdAt: now,
         processedAt: now,
-      }, {merge: true});
+      }), {merge: true});
     });
   };
 
@@ -22046,7 +22049,7 @@ const initiateAfriexBankSwiftTransfer = async (params: {
         source: "AFRIEX_BANK_SWIFT",
         payoutRequestId: payoutRef.id,
       });
-      transaction.set(payoutRef, {
+      transaction.set(payoutRef, omitUndefinedDeep({
         senderId: params.senderId,
         recipientInfo: beneficiary,
         beneficiaryId: beneficiary.id || null,
@@ -22079,7 +22082,7 @@ const initiateAfriexBankSwiftTransfer = async (params: {
         amlCheckedAt: admin.firestore.Timestamp.now(),
         senderTransactionIds: [senderTxRef.id],
         createdAt: admin.firestore.Timestamp.now(),
-      });
+      }));
     });
   } catch (error) {
     await markFundingReconciliationRequired(parseProviderErrorMessage(error));
@@ -25317,6 +25320,7 @@ export const createUsBankAccountSetupIntent = functions.runWith({enforceAppCheck
     }
 
     const userData = userSnap.data() || {};
+    assertRegisteredUsProfileForUsBankLink(userData);
     let customerId = await readUserPaymentCustomerId(userId, userData);
     if (!customerId) {
       const customer = await getStripe().customers.create({
@@ -25395,6 +25399,7 @@ export const addUsBankAccountFromFinancialConnections = functions.runWith({enfor
       throw new functions.https.HttpsError("not-found", "User profile not found.");
     }
     const userData = userSnap.data() || {};
+    assertRegisteredUsProfileForUsBankLink(userData);
 
     let customerId = await readUserPaymentCustomerId(userId, userData);
     if (!customerId) {
@@ -34394,6 +34399,36 @@ const resolveAppUserReceiveRouteCountry = (
  * @param {{fundingSourceType: string, fundingMethod: Record<string, unknown>,
  *   senderData: Record<string, unknown>}} params Funding type, method, sender.
  */
+const assertRegisteredUsProfileForUsBankLink = (senderData: Record<string, unknown>): void => {
+  const senderCountryRaw = asNonEmptyString(
+    senderData.country,
+    senderData.profileCountry,
+    senderData.homeCountry,
+    senderData.countryCode,
+  );
+  if (!senderCountryRaw) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "Add United States as your profile country before linking a US bank."
+    );
+  }
+  let senderIso: string;
+  try {
+    senderIso = resolveTransferCountry(senderCountryRaw).iso2;
+  } catch (_error) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "Your profile country is not supported for US bank linking. Update it in Profile."
+    );
+  }
+  if (senderIso !== "US") {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "US bank linking is only available when your profile country is the United States. Add your bank through Stripe payout setup."
+    );
+  }
+};
+
 const assertFundingMatchesSenderLocale = (params: {
   fundingSourceType: string;
   fundingMethod: Record<string, unknown>;

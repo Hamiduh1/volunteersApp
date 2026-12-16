@@ -58,7 +58,11 @@ class PaymentsViewModel : ViewModel() {
     private val _isLoading = MutableStateFlow(false)
     val isLoading = _isLoading.asStateFlow()
 
+    private val _profileCountry = MutableStateFlow("")
+    val profileCountry = _profileCountry.asStateFlow()
+
     private var methodsListener: ListenerRegistration? = null // To manage the listener
+    private var profileListener: ListenerRegistration? = null
 
     init {
         // --- THIS IS THE FIX ---
@@ -71,10 +75,13 @@ class PaymentsViewModel : ViewModel() {
                     if (userId != null) {
                         // User is logged in, NOW it's safe to fetch data.
                         fetchPaymentMethods(userId)
+                        listenForProfileCountry(userId)
                     } else {
                         // User logged out, clean up listener and reset state.
                         methodsListener?.remove()
+                        profileListener?.remove()
                         _cards.value = emptyList()
+                        _profileCountry.value = ""
                         _isLoading.value = false
                     }
                 }
@@ -86,6 +93,23 @@ class PaymentsViewModel : ViewModel() {
         _isLoading.value = true
         methodsListener?.remove() // Clean up any previous listener
         attachPaymentMethodsListener(userId = userId, queryIndex = 0)
+    }
+
+    private fun listenForProfileCountry(userId: String) {
+        profileListener?.remove()
+        profileListener = db.collection(FirestoreCollection.USERS)
+            .document(userId)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    Log.w("PaymentsVM", "Profile country listener failed.", error)
+                    return@addSnapshotListener
+                }
+                _profileCountry.value = snapshot?.getString("country")
+                    ?: snapshot?.getString("countryCode")
+                    ?: snapshot?.getString("profileCountry")
+                    ?: snapshot?.getString("homeCountry")
+                    ?: ""
+            }
     }
 
     private fun attachPaymentMethodsListener(userId: String, queryIndex: Int) {
@@ -720,6 +744,11 @@ class PaymentsViewModel : ViewModel() {
         accountHolderName: String,
         email: String?
     ): String {
+        if (!isRegisteredUsUser(_profileCountry.value)) {
+            throw IllegalStateException(
+                "US bank linking is only available when your profile country is the United States. Add your bank through Stripe payout setup."
+            )
+        }
         val payload = mapOf(
             "accountHolderName" to accountHolderName,
             "email" to (email ?: "")

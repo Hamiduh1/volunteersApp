@@ -17,6 +17,9 @@ import com.google.firebase.firestore.ServerTimestamp
 import com.google.firebase.firestore.firestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,6 +28,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.tasks.await
 import java.util.Date
 import java.util.Locale
@@ -213,6 +218,11 @@ class TransactViewModel : ViewModel() {
     private var mergedDepositRequestsListener: MergedDepositRequestsListener? = null
     private var recipientMethodsListener: ListenerRegistration? = null
     private var recipientMethodsFetchJob: Job? = null
+    private var appUserReceiveReadinessJob: Job? = null
+    private var appUserReceiveReadinessInFlightCount = 0
+    private val appUserReceiveReadinessCache = mutableMapOf<String, AppUserReceiveReadiness>()
+    private val appUserReceiveReadinessInFlight = mutableSetOf<String>()
+    private val appUserReceiveReadinessSemaphore = Semaphore(4)
     private var rateJob: Job? = null
     private var transferQuoteJob: Job? = null
     private var localSpendReferenceJob: Job? = null
@@ -302,6 +312,9 @@ class TransactViewModel : ViewModel() {
         mergedDepositRequestsListener?.remove()
         recipientMethodsListener?.remove()
         recipientMethodsFetchJob?.cancel()
+        appUserReceiveReadinessJob?.cancel()
+        appUserReceiveReadinessInFlight.clear()
+        appUserReceiveReadinessInFlightCount = 0
         profileListener = null
         walletMirrorListener = null
         methodsListener = null
@@ -313,6 +326,10 @@ class TransactViewModel : ViewModel() {
         mergedDepositRequestsListener = null
         recipientMethodsListener = null
         recipientMethodsFetchJob = null
+        appUserReceiveReadinessJob = null
+        appUserReceiveReadinessCache.clear()
+        appUserReceiveReadinessInFlight.clear()
+        appUserReceiveReadinessInFlightCount = 0
         activeRecipientPayoutRecipientId = null
         activeLocalSpendReferenceScope = null
         currentProfileSnapshot = null
@@ -629,6 +646,11 @@ class TransactViewModel : ViewModel() {
                 if (activeRecipientPayoutRecipientId != requestedRecipientId) return@launch
                 val methods = parseRecipientPayoutMethods(rawMap?.get("methods"))
                 val hasAccount = rawMap?.get("hasPayoutAccount") as? Boolean
+                rememberAppUserReceiveReadiness(
+                    recipientId = requestedRecipientId,
+                    hasPayoutAccount = hasAccount,
+                    methods = methods,
+                )
                 val derivedHasAccount = methods.any { method -> isRecipientPayoutReady(method) }
                 var appliedCurrency: String? = null
                 var appliedCountry: String? = null
@@ -2115,6 +2137,94 @@ class TransactViewModel : ViewModel() {
         return sanitized.take(317).trimEnd() + "…"
     }
 
+    fun resolveAppUserReceiveReadiness(userIds: List<String>) {
+        val ids = userIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (ids.isEmpty()) {
+            _uiState.update { it.copy(isResolvingAppUserReceiveReadiness = false) }
+            return
+        }
+        publishAppUserReceiveReadiness()
+        val missing = ids.filterNot {
+            appUserReceiveReadinessCache.containsKey(it) || it in appUserReceiveReadinessInFlight
+        }
+        if (missing.isEmpty()) {
+            _uiState.update {
+                it.copy(isResolvingAppUserReceiveReadiness = appUserReceiveReadinessInFlight.isNotEmpty())
+            }
+            return
+        }
+
+        appUserReceiveReadinessInFlight.addAll(missing)
+        appUserReceiveReadinessInFlightCount += 1
+        _uiState.update { it.copy(isResolvingAppUserReceiveReadiness = true) }
+        appUserReceiveReadinessJob = viewModelScope.launch {
+            try {
+                coroutineScope {
+                    missing.map { uid ->
+                        async {
+                            appUserReceiveReadinessSemaphore.withPermit {
+                                val readiness = fetchAppUserReceiveReadiness(uid) ?: return@withPermit
+                                appUserReceiveReadinessCache[uid] = readiness
+                                publishAppUserReceiveReadiness()
+                            }
+                        }
+                    }.awaitAll()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                appUserReceiveReadinessInFlight.removeAll(missing.toSet())
+                appUserReceiveReadinessInFlightCount = (appUserReceiveReadinessInFlightCount - 1).coerceAtLeast(0)
+                _uiState.update {
+                    it.copy(isResolvingAppUserReceiveReadiness = appUserReceiveReadinessInFlightCount > 0)
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchAppUserReceiveReadiness(recipientId: String): AppUserReceiveReadiness? {
+        return try {
+            val rawMap = FunctionsClient.callMap(
+                CallableFunction.GET_RECIPIENT_PAYOUT_METHODS,
+                mapOf("recipientId" to recipientId),
+            )
+            rememberAppUserReceiveReadiness(
+                recipientId = recipientId,
+                hasPayoutAccount = rawMap?.get("hasPayoutAccount") as? Boolean,
+                methods = parseRecipientPayoutMethods(rawMap?.get("methods")),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("TransactVM", "App User receive readiness unavailable for $recipientId", e)
+            null
+        }
+    }
+
+    private fun rememberAppUserReceiveReadiness(
+        recipientId: String,
+        hasPayoutAccount: Boolean?,
+        methods: List<PaymentMethod>,
+    ): AppUserReceiveReadiness {
+        val readiness = appUserReceiveReadinessFromMethods(
+            registered = recipientId.isNotBlank(),
+            hasPayoutAccount = hasPayoutAccount,
+            methods = methods,
+            isReady = ::isRecipientPayoutReady,
+        )
+        if (recipientId.isNotBlank()) {
+            appUserReceiveReadinessCache[recipientId] = readiness
+            publishAppUserReceiveReadiness()
+        }
+        return readiness
+    }
+
+    private fun publishAppUserReceiveReadiness() {
+        _uiState.update {
+            it.copy(appUserReceiveReadinessByUid = appUserReceiveReadinessCache.toMap())
+        }
+    }
+
     fun searchRecipients(query: String) {
         val requestVersion = ++recipientSearchRequestVersion
         val normalized = query.trim()
@@ -2160,6 +2270,7 @@ class TransactViewModel : ViewModel() {
 
                 if (requestVersion != recipientSearchRequestVersion) return@launch
                 _uiState.update { it.copy(searchResults = combined) }
+                resolveAppUserReceiveReadiness(combined.map { it.uid })
             } catch (e: Exception) {
                 Log.e("TransactVM", "Search failed", e)
                 if (requestVersion == recipientSearchRequestVersion) {
@@ -2182,6 +2293,7 @@ class TransactViewModel : ViewModel() {
                 }.filter { it.uid.isNotBlank() && it.uid != senderId }
                 if (requestVersion != recipientSearchRequestVersion) return@launch
                 _uiState.update { it.copy(searchResults = users) }
+                resolveAppUserReceiveReadiness(users.map { it.uid })
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 Log.e("TransactVM", "Browse app users failed", e)

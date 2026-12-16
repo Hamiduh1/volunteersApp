@@ -43,6 +43,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -736,6 +738,11 @@ fun TransactScreen(
             .distinctBy { it.uid }
             .take(50)
     }
+    LaunchedEffect(selectedLane, appUserRecipientPool.map { it.uid }) {
+        if (selectedLane == SendMoneyLane.APP_USER) {
+            viewModel.resolveAppUserReceiveReadiness(appUserRecipientPool.map { it.uid })
+        }
+    }
     val mobileMoneyHistory = remember(uiState.recentTransactions) {
         uiState.recentTransactions.filter { inferSendMoneyLane(it) == "MOBILE_MONEY" }
     }
@@ -1261,6 +1268,8 @@ fun TransactScreen(
                             recentUsers = appUserRecentRecipients,
                             searchQuery = searchQuery,
                             searchResults = uiState.searchResults,
+                            receiveReadinessByUid = uiState.appUserReceiveReadinessByUid,
+                            isResolvingReceiveReadiness = uiState.isResolvingAppUserReceiveReadiness,
                             onSearchChange = {
                                 searchQuery = it
                                 viewModel.searchRecipients(it)
@@ -1840,6 +1849,8 @@ fun TransactScreen(
         SendMoneyBottomSheet(onDismissRequest = { showAppUserRecipientSheet = false }) {
             AppUserRecipientsSheet(
                 recipients = appUserRecipientPool,
+                receiveReadinessByUid = uiState.appUserReceiveReadinessByUid,
+                isResolvingReceiveReadiness = uiState.isResolvingAppUserReceiveReadiness,
                 onSearch = { query -> viewModel.searchRecipients(query) },
                 onDismiss = { showAppUserRecipientSheet = false },
                 onSelect = { user ->
@@ -2335,6 +2346,8 @@ private fun BeneficiaryPickerSheet(
 @Composable
 private fun AppUserRecipientsSheet(
     recipients: List<User>,
+    receiveReadinessByUid: Map<String, AppUserReceiveReadiness>,
+    isResolvingReceiveReadiness: Boolean,
     onSearch: (String) -> Unit,
     onDismiss: () -> Unit,
     onSelect: (User) -> Unit
@@ -2379,6 +2392,7 @@ private fun AppUserRecipientsSheet(
             style = MaterialTheme.typography.bodySmall,
             color = SendMoneyTextSecondary
         )
+        AppUserReceiveReadyLegend(isResolving = isResolvingReceiveReadiness)
         OutlinedTextField(
             value = query,
             onValueChange = {
@@ -2420,7 +2434,13 @@ private fun AppUserRecipientsSheet(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(displayName, fontWeight = FontWeight.SemiBold)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(displayName, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f, fill = false))
+                                    AppUserReceiveReadyDots(receiveReadinessByUid[user.uid])
+                                }
                                 Text(
                                     detail,
                                     style = MaterialTheme.typography.bodySmall,
@@ -6073,6 +6093,8 @@ private fun AppUserRecipientStep(
     recentUsers: List<User>,
     searchQuery: String,
     searchResults: List<User>,
+    receiveReadinessByUid: Map<String, AppUserReceiveReadiness>,
+    isResolvingReceiveReadiness: Boolean,
     onSearchChange: (String) -> Unit,
     onSelectUser: (User) -> Unit,
     onBrowseAll: () -> Unit,
@@ -6089,6 +6111,7 @@ private fun AppUserRecipientStep(
         style = MaterialTheme.typography.bodySmall,
         color = SendMoneyTextSecondary
     )
+    AppUserReceiveReadyLegend(isResolving = isResolvingReceiveReadiness)
     OutlinedTextField(
         value = searchQuery,
         onValueChange = onSearchChange,
@@ -6106,7 +6129,12 @@ private fun AppUserRecipientStep(
     }
     if (searchResults.isNotEmpty()) {
         searchResults.take(5).forEach { user ->
-            AppUserPickRow(user = user, selected = false, onClick = { onSelectUser(user) })
+            AppUserPickRow(
+                user = user,
+                selected = false,
+                receiveReadiness = receiveReadinessByUid[user.uid],
+                onClick = { onSelectUser(user) }
+            )
         }
     }
     if (suggestedUsers.isNotEmpty()) {
@@ -6125,8 +6153,20 @@ private fun AppUserRecipientStep(
                     colors = CardDefaults.outlinedCardColors(containerColor = SendMoneySurface),
                     border = BorderStroke(1.dp, SendMoneyCardBorder)
                 ) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text(user.name.orEmpty().ifBlank { "Member" }, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                user.name.orEmpty().ifBlank { "Member" },
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            AppUserReceiveReadyDots(receiveReadinessByUid[user.uid])
+                        }
                         Text(user.email.orEmpty().ifBlank { user.phoneNumber.orEmpty() }, style = MaterialTheme.typography.labelSmall, color = SendMoneyTextSecondary, maxLines = 1)
                     }
                 }
@@ -6136,7 +6176,12 @@ private fun AppUserRecipientStep(
     if (recentUsers.isNotEmpty()) {
         Text("Recent members", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = SendMoneyTextPrimary)
         recentUsers.take(6).forEach { user ->
-            AppUserPickRow(user = user, selected = false, onClick = { onSelectUser(user) })
+            AppUserPickRow(
+                user = user,
+                selected = false,
+                receiveReadiness = receiveReadinessByUid[user.uid],
+                onClick = { onSelectUser(user) }
+            )
         }
     }
     TextButton(onClick = onSendAgain, modifier = Modifier.fillMaxWidth()) {
@@ -6147,7 +6192,75 @@ private fun AppUserRecipientStep(
 }
 
 @Composable
-private fun AppUserPickRow(user: User, selected: Boolean, onClick: () -> Unit) {
+private fun AppUserReceiveReadyLegend(isResolving: Boolean) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            AppUserReceiveReadyLegendItem(color = WalletSuccess, label = "Mobile money ready")
+            AppUserReceiveReadyLegendItem(color = Color(0xFF1565C0), label = "Bank or SWIFT ready")
+        }
+        Text(
+            if (isResolving) {
+                "Checking which registered members can receive a transfer."
+            } else {
+                "Dots appear only after the server confirms a registered member is ready to receive."
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = SendMoneyTextSecondary
+        )
+    }
+}
+
+@Composable
+private fun AppUserReceiveReadyLegendItem(color: Color, label: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .background(color, CircleShape)
+        )
+        Text(label, style = MaterialTheme.typography.labelSmall, color = SendMoneyTextSecondary)
+    }
+}
+
+@Composable
+private fun AppUserReceiveReadyDots(readiness: AppUserReceiveReadiness?) {
+    if (readiness == null) return
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (readiness.showGreenDot) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .background(WalletSuccess, CircleShape)
+                    .semantics { contentDescription = "Mobile money receive ready" }
+            )
+        }
+        if (readiness.showBlueDot) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .background(Color(0xFF1565C0), CircleShape)
+                    .semantics { contentDescription = "Bank or SWIFT receive ready" }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppUserPickRow(
+    user: User,
+    selected: Boolean,
+    receiveReadiness: AppUserReceiveReadiness?,
+    onClick: () -> Unit,
+) {
     OutlinedCard(
         modifier = Modifier
             .fillMaxWidth()
@@ -6172,7 +6285,13 @@ private fun AppUserPickRow(user: User, selected: Boolean, onClick: () -> Unit) {
                 }
                 Spacer(Modifier.width(10.dp))
                 Column {
-                    Text(user.name.orEmpty().ifBlank { "Member" }, fontWeight = FontWeight.SemiBold, color = SendMoneyTextPrimary)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(user.name.orEmpty().ifBlank { "Member" }, fontWeight = FontWeight.SemiBold, color = SendMoneyTextPrimary)
+                        AppUserReceiveReadyDots(receiveReadiness)
+                    }
                     Text(
                         user.email.orEmpty().ifBlank { user.phoneNumber.orEmpty() },
                         style = MaterialTheme.typography.bodySmall,
