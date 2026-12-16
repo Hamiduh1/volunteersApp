@@ -32,7 +32,7 @@ import {afriexRequestIdFromError} from "./afriexRequestId.js";
 import {
   AFRIEX_BANK_QUOTE_FEE_SOURCE,
   AFRIEX_SWIFT_QUOTE_FEE_SOURCE,
-  buildAfriexBankQuoteParams,
+  buildAfriexPayoutQuoteParams,
   buildAfriexSwiftQuoteParams,
   parseAfriexQuoteFeeUsd,
   hasExplicitTransferCorridorProviderFeeOverride,
@@ -33864,6 +33864,11 @@ const normalizeTransferRecipientNetworkForComparison = (network: unknown): strin
 const loadTransferCorridorFeeOverrides = async (): Promise<{
   defaultOwnerFeeRate: number;
   defaultOwnerFeeUsd: number;
+  defaultBankProviderFeeUsd: number | null;
+  defaultMobileMoneyProviderFeeUsd: number | null;
+  swiftProviderFeeRate: number;
+  bankFeesByIso2: Record<string, number>;
+  mobileMoneyFeesByIso2: Record<string, number>;
   corridors: Record<string, {
     providerFeeUsd: number;
     ownerFeeUsd: number;
@@ -33874,7 +33879,16 @@ const loadTransferCorridorFeeOverrides = async (): Promise<{
   try {
     const snap = await db.doc(FEE_SETTINGS_DOC_PATH).get();
     if (!snap.exists) {
-      return {defaultOwnerFeeRate: getDefaultRuntimeFeeSettings().stripeTransactionOwnerFeeRate, defaultOwnerFeeUsd: 0, corridors: {}};
+      return {
+        defaultOwnerFeeRate: getDefaultRuntimeFeeSettings().stripeTransactionOwnerFeeRate,
+        defaultOwnerFeeUsd: 0,
+        defaultBankProviderFeeUsd: null,
+        defaultMobileMoneyProviderFeeUsd: null,
+        swiftProviderFeeRate: 0.0025,
+        bankFeesByIso2: {},
+        mobileMoneyFeesByIso2: {},
+        corridors: {},
+      };
     }
     const data = snap.data() || {};
     const defaultOwnerFeeUsd = sanitizeNonNegativeNumber(data["defaultTransferOwnerFeeUsd"], 0);
@@ -33907,11 +33921,64 @@ const loadTransferCorridorFeeOverrides = async (): Promise<{
         };
       }
     }
-    return {defaultOwnerFeeRate, defaultOwnerFeeUsd, corridors};
+    return {
+      defaultOwnerFeeRate,
+      defaultOwnerFeeUsd,
+      defaultBankProviderFeeUsd: explicitNonNegativeMoney(data["remittanceDefaultBankFeeUsd"]),
+      defaultMobileMoneyProviderFeeUsd: explicitNonNegativeMoney(
+        data["remittanceDefaultMobileMoneyFeeUsd"]
+      ),
+      swiftProviderFeeRate: explicitPositiveUnitRate(data["remittanceSwiftProviderFeeRate"], 0.0025),
+      bankFeesByIso2: providerFeesByIso2(data["remittanceBankFeesByCountry"]),
+      mobileMoneyFeesByIso2: providerFeesByIso2(data["remittanceMobileMoneyFeesByCountry"]),
+      corridors,
+    };
   } catch (error) {
     functions.logger.warn("Unable to load transfer corridor fees. Using Schedule 1 defaults.", {error});
-    return {defaultOwnerFeeRate: getDefaultRuntimeFeeSettings().stripeTransactionOwnerFeeRate, defaultOwnerFeeUsd: 0, corridors: {}};
+    return {
+      defaultOwnerFeeRate: getDefaultRuntimeFeeSettings().stripeTransactionOwnerFeeRate,
+      defaultOwnerFeeUsd: 0,
+      defaultBankProviderFeeUsd: null,
+      defaultMobileMoneyProviderFeeUsd: null,
+      swiftProviderFeeRate: 0.0025,
+      bankFeesByIso2: {},
+      mobileMoneyFeesByIso2: {},
+      corridors: {},
+    };
   }
+};
+
+const providerFeesByIso2 = (raw: unknown): Record<string, number> => {
+  const fees: Record<string, number> = {};
+  if (!raw || typeof raw !== "object") return fees;
+  for (const [country, value] of Object.entries(raw as Record<string, unknown>)) {
+    const amount = explicitNonNegativeMoney(value);
+    if (amount === null) continue;
+    let iso2 = "";
+    try {
+      iso2 = resolveTransferCountry(country).iso2;
+    } catch {
+      iso2 = String(country || "").trim().length === 2 ?
+        String(country).trim().toUpperCase() :
+        "";
+    }
+    if (/^[A-Z]{2}$/.test(iso2)) fees[iso2] = amount;
+  }
+  return fees;
+};
+
+const explicitNonNegativeMoney = (value: unknown): number | null => {
+  if (value === null || value === undefined || value === "") return null;
+  const amount = Number(value);
+  if (!Number.isFinite(amount) || amount < 0) return null;
+  return roundMoney(amount);
+};
+
+const explicitPositiveUnitRate = (value: unknown, fallback: number): number => {
+  const rate = Number(value);
+  // A stored 0 is the SWIFT placeholder, not an agreement to charge nothing.
+  if (!Number.isFinite(rate) || rate <= 0 || rate > 1) return fallback;
+  return rate;
 };
 
 /**
@@ -33927,7 +33994,7 @@ const fetchAfriexPayoutQuoteProviderFeeUsd = async (args: {
   corridorKey: string;
   iso2: string;
   amountUsd: number;
-  destinationChannel: "BANK_ACCOUNT" | "SWIFT";
+  destinationChannel: "BANK_ACCOUNT" | "ACH_BANK_ACCOUNT" | "SWIFT";
 }): Promise<number> => {
   const railLabel = args.destinationChannel === "SWIFT" ? "SWIFT" : "bank";
   const notConfigured = () => new functions.https.HttpsError(
@@ -33940,10 +34007,11 @@ const fetchAfriexPayoutQuoteProviderFeeUsd = async (args: {
       amountUsd: args.amountUsd,
       countryIso2: args.iso2,
     }) :
-    buildAfriexBankQuoteParams({
+    buildAfriexPayoutQuoteParams({
       amountUsd: args.amountUsd,
       destinationCurrency: resolveAfriexBankPayoutCurrencyOrThrow(args.iso2),
       countryIso2: args.iso2,
+      destinationChannel: args.destinationChannel,
     });
   const config = resolveAfriexBusinessApiConfig();
   try {
@@ -34043,22 +34111,66 @@ const resolveTransferCorridorFees = async (args: {
   // Mobile money stays Schedule 1 / admin only (fail-closed in production).
   let afriexQuotedProviderFeeUsd: number | null = null;
   let afriexQuotedProviderFeeSource: string | undefined;
+  const positiveCountryBankFee = loaded.bankFeesByIso2[iso2];
+  const agreedCountryBankFee = positiveCountryBankFee !== undefined && positiveCountryBankFee > 0 ?
+    positiveCountryBankFee :
+    null;
+  const agreedDefaultBankFee = loaded.defaultBankProviderFeeUsd !== null &&
+    loaded.defaultBankProviderFeeUsd > 0 ?
+    loaded.defaultBankProviderFeeUsd :
+    null;
   if (!override?.hasProviderFeeUsd && destinationRoute === "BANK" && !bankQuoteDisabled) {
-    try {
-      afriexQuotedProviderFeeUsd = await fetchAfriexPayoutQuoteProviderFeeUsd({
-        corridorKey,
-        iso2,
-        amountUsd: args.amountUsd,
-        destinationChannel: "BANK_ACCOUNT",
-      });
+    // US local bank is BANK_ACCOUNT in the country table and ACH_BANK_ACCOUNT
+    // on the quote channel list. A zero from the first channel is not enough
+    // when the other channel returns a real fee.
+    const bankChannels: Array<"BANK_ACCOUNT" | "ACH_BANK_ACCOUNT"> =
+      iso2 === "US" ? ["BANK_ACCOUNT", "ACH_BANK_ACCOUNT"] : ["BANK_ACCOUNT"];
+    let bankQuoteError: unknown = null;
+    let zeroQuote: number | null = null;
+    for (const destinationChannel of bankChannels) {
+      try {
+        const quoted = await fetchAfriexPayoutQuoteProviderFeeUsd({
+          corridorKey,
+          iso2,
+          amountUsd: args.amountUsd,
+          destinationChannel,
+        });
+        if (quoted > 0) {
+          afriexQuotedProviderFeeUsd = quoted;
+          afriexQuotedProviderFeeSource = AFRIEX_BANK_QUOTE_FEE_SOURCE;
+          bankQuoteError = null;
+          break;
+        }
+        zeroQuote = quoted;
+      } catch (error) {
+        bankQuoteError = error;
+      }
+    }
+    if (afriexQuotedProviderFeeUsd === null && zeroQuote !== null && bankQuoteError === null) {
+      // Every channel that was tried returned a real zero. A zero beside a
+      // failed channel is not enough to price US ACH versus local bank.
+      afriexQuotedProviderFeeUsd = zeroQuote;
       afriexQuotedProviderFeeSource = AFRIEX_BANK_QUOTE_FEE_SOURCE;
-    } catch (error) {
-      if (!schedule && isProductionAfriex) throw error;
-      functions.logger.warn("Afriex bank quote fee unavailable; using Schedule 1 fallback when present", {
-        corridorKey,
-        hasSchedule: !!schedule,
-        error: error instanceof Error ? error.message : String(error),
-      });
+    }
+    if (afriexQuotedProviderFeeUsd === null) {
+      const bankFeeUnconfigured = bankQuoteError instanceof functions.https.HttpsError &&
+        bankQuoteError.message.includes("not configured");
+      const quoteUnavailable = bankQuoteError instanceof functions.https.HttpsError &&
+        bankQuoteError.code === "unavailable";
+      if (schedule) {
+        functions.logger.warn("Afriex bank quote fee unavailable; using Schedule 1 fallback", {
+          corridorKey,
+          error: bankQuoteError instanceof Error ? bankQuoteError.message : String(bankQuoteError),
+        });
+      } else if (agreedCountryBankFee !== null) {
+        afriexQuotedProviderFeeUsd = agreedCountryBankFee;
+        afriexQuotedProviderFeeSource = "COUNTRY_BANK_PROVIDER_FEE";
+      } else if (agreedDefaultBankFee !== null && (bankFeeUnconfigured || quoteUnavailable)) {
+        afriexQuotedProviderFeeUsd = agreedDefaultBankFee;
+        afriexQuotedProviderFeeSource = "DEFAULT_BANK_PROVIDER_FEE";
+      } else if (isProductionAfriex && bankQuoteError) {
+        throw bankQuoteError;
+      }
     }
   } else if (!override?.hasProviderFeeUsd && destinationRoute === "SWIFT" && !swiftQuoteDisabled) {
     try {
@@ -34070,11 +34182,21 @@ const resolveTransferCorridorFees = async (args: {
       });
       afriexQuotedProviderFeeSource = AFRIEX_SWIFT_QUOTE_FEE_SOURCE;
     } catch (error) {
-      if (isProductionAfriex) throw error;
-      functions.logger.warn("Afriex SWIFT quote fee unavailable in non-production", {
-        corridorKey,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      const swiftUnpriced = error instanceof functions.https.HttpsError &&
+        (error.message.includes("not configured") || error.code === "unavailable");
+      if (isProductionAfriex && swiftUnpriced) {
+        // Agreed SWIFT commercial is 0.25% when Quote cannot price the corridor.
+        // Authorization failures still fail closed. A stored 0% rate is ignored.
+        afriexQuotedProviderFeeUsd = roundMoney(args.amountUsd * loaded.swiftProviderFeeRate);
+        afriexQuotedProviderFeeSource = "AGREED_SWIFT_PROVIDER_RATE";
+      } else if (isProductionAfriex) {
+        throw error;
+      } else {
+        functions.logger.warn("Afriex SWIFT quote fee unavailable in non-production", {
+          corridorKey,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
   } else if (
     isProductionAfriex &&
@@ -34082,10 +34204,22 @@ const resolveTransferCorridorFees = async (args: {
     !schedule &&
     !override?.hasProviderFeeUsd
   ) {
-    throw new functions.https.HttpsError(
-      "failed-precondition",
-      `The agreed Afriex mobile money provider fee for ${corridorKey} is not configured. Contact support before quoting this corridor.`
-    );
+    const savedCountryMobileMoneyFee = loaded.mobileMoneyFeesByIso2[iso2];
+    if (savedCountryMobileMoneyFee !== undefined && savedCountryMobileMoneyFee > 0) {
+      afriexQuotedProviderFeeUsd = savedCountryMobileMoneyFee;
+      afriexQuotedProviderFeeSource = "COUNTRY_MOBILE_MONEY_PROVIDER_FEE";
+    } else if (
+      loaded.defaultMobileMoneyProviderFeeUsd !== null &&
+      loaded.defaultMobileMoneyProviderFeeUsd > 0
+    ) {
+      afriexQuotedProviderFeeUsd = loaded.defaultMobileMoneyProviderFeeUsd;
+      afriexQuotedProviderFeeSource = "DEFAULT_MOBILE_MONEY_PROVIDER_FEE";
+    } else {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        `The agreed Afriex mobile money provider fee for ${corridorKey} is not configured. Contact support before quoting this corridor.`
+      );
+    }
   } else if (
     isProductionAfriex &&
     destinationRoute === "BANK" &&
@@ -34093,19 +34227,37 @@ const resolveTransferCorridorFees = async (args: {
     !schedule &&
     !override?.hasProviderFeeUsd
   ) {
-    throw new functions.https.HttpsError(
-      "failed-precondition",
-      `The agreed Afriex bank provider fee for ${corridorKey} is not configured. Contact support before quoting this corridor.`
-    );
+    if (agreedCountryBankFee !== null) {
+      afriexQuotedProviderFeeUsd = agreedCountryBankFee;
+      afriexQuotedProviderFeeSource = "COUNTRY_BANK_PROVIDER_FEE";
+    } else if (agreedDefaultBankFee !== null) {
+      afriexQuotedProviderFeeUsd = agreedDefaultBankFee;
+      afriexQuotedProviderFeeSource = "DEFAULT_BANK_PROVIDER_FEE";
+    } else {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        `The agreed Afriex bank provider fee for ${corridorKey} is not configured. Contact support before quoting this corridor.`
+      );
+    }
   } else if (
     isProductionAfriex &&
     destinationRoute === "SWIFT" &&
     swiftQuoteDisabled &&
     !override?.hasProviderFeeUsd
   ) {
+    afriexQuotedProviderFeeUsd = roundMoney(args.amountUsd * loaded.swiftProviderFeeRate);
+    afriexQuotedProviderFeeSource = "AGREED_SWIFT_PROVIDER_RATE";
+  }
+  if (
+    isProductionAfriex &&
+    (destinationRoute === "BANK" || destinationRoute === "SWIFT") &&
+    !override?.hasProviderFeeUsd &&
+    afriexQuotedProviderFeeUsd === null &&
+    !schedule
+  ) {
     throw new functions.https.HttpsError(
       "failed-precondition",
-      `The agreed Afriex SWIFT provider fee for ${corridorKey} is not configured. Contact support before quoting this corridor.`
+      `The agreed Afriex ${destinationRoute === "SWIFT" ? "SWIFT" : "bank"} provider fee for ${corridorKey} is not configured. Contact support before quoting this corridor.`
     );
   }
   const providerFeeUsd = override?.hasProviderFeeUsd ?
