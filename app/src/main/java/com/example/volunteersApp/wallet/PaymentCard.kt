@@ -54,6 +54,8 @@ sealed class PaymentMethod {
         val providerResolvedName: String? = null,
         val accountRouteVerified: Boolean = false,
         val appUserReceiveRouteVerified: Boolean = false,
+        /** `REMITTANCE_FUNDING` or `APP_USER_RECEIVE`. Older records have no purpose. */
+        val routePurpose: String? = null,
         val isVerified: Boolean = false,
         /** Pending Afriex resolve marker (e.g. PENDING_AFRIEX_PAYOUT_VALIDATION). */
         val providerRouteValidation: String? = null,

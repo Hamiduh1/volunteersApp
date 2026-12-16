@@ -59,6 +59,12 @@ import {
   mobileMoneyRecipientVerificationFields,
   shouldRejectMobileMoneyTransferOnResolveOutage,
 } from "./transferRecipientSafety.js";
+import {
+  APP_USER_RECEIVE_ROUTE,
+  effectiveMobileMoneyRoutePurpose,
+  isDuplicateMobileMoneyRoute,
+  mobileMoneyPaymentMethodDedupeKey,
+} from "./paymentMethodRoutePurpose.js";
 // These names preserve deployed v1 function identities recovered after the
 // accidental source deletion. Keep the exports explicit so retired functions
 // are not recreated by a future deployment.
@@ -6617,8 +6623,9 @@ const describeAfriexRecipientResolutionFailure = (
         noRecipientOrFunds + " Please try again later.",
     };
   }
-  // Documented 400 for a country/channel without account-name lookup: the
-  // provider asks the business to collect the recipient name instead.
+  // Documented no-name response for a country/channel without account-name
+  // lookup. Afriex may answer 400, or 500/503 when the name-lookup provider
+  // fails. The business collects the recipient name instead.
   if (isAfriexNameLookupUnavailable(status, providerMessage)) {
     return {
       code: "AFRIEX_NAME_LOOKUP_UNAVAILABLE",
@@ -14256,9 +14263,9 @@ const normalizeAfriexInstitutionLabel = (value: string): string =>
     .replace(/MOBILEMONEY|MOMO|WALLET|PAYMENTS?/g, "");
 
 /**
- * Finds one live Afriex institution for an older saved route. A stored code
- * must still match exactly; display-label aliases are accepted only when they
- * produce one unambiguous current institution.
+ * Finds one live Afriex institution for an older saved route. A current code
+ * match wins; if that stored code is gone, an unambiguous display-name match
+ * can still recover the live provider.
  * @param {AfriexInstitution[]} institutions Current Afriex institutions.
  * @param {string | undefined} suppliedCode Stored provider code.
  * @param {string | undefined} suppliedName Stored provider display name.
@@ -14271,9 +14278,10 @@ const findCurrentAfriexInstitution = (
 ): AfriexInstitution | null => {
   const normalizedCode = suppliedCode ? normalizeAfriexToken(suppliedCode) : "";
   if (normalizedCode) {
-    return institutions.find((institution) =>
+    const codeMatch = institutions.find((institution) =>
       normalizeAfriexToken(institution.institutionCode) === normalizedCode
-    ) || null;
+    );
+    if (codeMatch) return codeMatch;
   }
 
   const normalizedName = suppliedName ? normalizeAfriexToken(suppliedName) : "";
@@ -14407,8 +14415,9 @@ const resolveAfriexMobileMoneyAccount = async (params: {
       fallback === "OUTAGE_CUSTOMER_CONFIRMATION" ||
       fallback === "PENDING"
     ) {
-      // Documented no-name 400 is a live route check. An outage stays pending
-      // until Afriex can resolve the destination again.
+      // Outside NG/GH, Afriex does not return a recipient name. A documented
+      // no-name response, or a name-lookup 5xx on those corridors, lets the
+      // sender confirm the number. NG/GH still stay pending on a real outage.
       const confirmed = fallback === "CUSTOMER_CONFIRMATION";
       return {
         recipientName: null,
@@ -15953,8 +15962,9 @@ export const refreshSavedBeneficiaryVerification = functions.runWith({enforceApp
           countryCode: country.iso2,
           accountNumber,
           institutionCode: institution.institutionCode,
-          // During an Afriex outage the recipient stays pending (not verified),
-          // matching Add recipient. Transfers still validate the route at payout.
+          // Outside NG/GH, Afriex does not return a name. Sender confirmation
+          // completes verification even when name lookup answers 5xx.
+          // NG/GH still stay pending on a real outage.
           allowUpstreamOutageFallback: true,
           allowNameLookupCustomerConfirmation: true,
           allowOutageCustomerConfirmation: false,
@@ -17602,10 +17612,10 @@ const loadVerifiedBankSwiftBeneficiary = async (
   return beneficiary;
 };
 
-const loadVerifiedMobileMoneyBeneficiary = async (
+const loadVerifiedMobileMoneyBeneficiaryRecord = async (
   senderId: string,
   beneficiaryId: unknown
-): Promise<RecipientBeneficiary> => {
+): Promise<{recipient: RecipientBeneficiary; stored: Record<string, unknown>}> => {
   const id = asNonEmptyString(beneficiaryId);
   if (!id) {
     throw new functions.https.HttpsError(
@@ -17669,14 +17679,25 @@ const loadVerifiedMobileMoneyBeneficiary = async (
   }
 
   return {
-    id: beneficiarySnap.id,
-    name,
-    accountNumber,
-    mobileNumber: accountNumber,
-    bankCode: institutionCode,
-    country: country.country,
-    network,
+    recipient: {
+      id: beneficiarySnap.id,
+      name,
+      accountNumber,
+      mobileNumber: accountNumber,
+      bankCode: institutionCode,
+      country: country.country,
+      network,
+    },
+    stored,
   };
+};
+
+const loadVerifiedMobileMoneyBeneficiary = async (
+  senderId: string,
+  beneficiaryId: unknown
+): Promise<RecipientBeneficiary> => {
+  const loaded = await loadVerifiedMobileMoneyBeneficiaryRecord(senderId, beneficiaryId);
+  return loaded.recipient;
 };
 
 const resolveAfriexBankSwiftInstitution = async (
@@ -19284,9 +19305,12 @@ export const createBeneficiaryVerification = functions.runWith({enforceAppCheck:
         "Only an existing verified recipient can reuse a saved verification."
       );
     }
-    const beneficiary = savedBeneficiaryId ?
+    const savedBeneficiary = savedBeneficiaryId ?
       // Transfer-time verification uses a previously server-saved route.
-      await loadVerifiedMobileMoneyBeneficiary(senderId, savedBeneficiaryId) :
+      await loadVerifiedMobileMoneyBeneficiaryRecord(senderId, savedBeneficiaryId) :
+      null;
+    const beneficiary = savedBeneficiary ?
+      savedBeneficiary.recipient :
       await (async (): Promise<RecipientBeneficiary> => {
         const legacyRecipient = payload.recipientBeneficiary;
         const name = asNonEmptyString(payload.name, legacyRecipient?.name);
@@ -19345,12 +19369,14 @@ export const createBeneficiaryVerification = functions.runWith({enforceAppCheck:
       );
     }
 
-    // Server owns reuse eligibility. Unchanged verified recipients, including
-    // Uganda route-only proofs, may skip a second resolve. Outage-pending
-    // records still re-resolve before collection.
-    const reuseSavedRecipientVerification = requestedReuse &&
-      !isRecipientRegistration &&
-      canReuseSavedMobileMoneyVerification(beneficiary as unknown as Record<string, unknown>);
+    // Server owns reuse eligibility from the stored recipient proof. The
+    // route-only loader drops isVerified and providerRouteValidation, so a
+    // stripped object would force another Afriex lookup at send time.
+    // Unchanged verified recipients, including Uganda route-only proofs, skip
+    // that second resolve. Outage-pending records still re-resolve.
+    const reuseSavedRecipientVerification = !isRecipientRegistration &&
+      !!savedBeneficiary &&
+      canReuseSavedMobileMoneyVerification(savedBeneficiary.stored);
     const decision = reuseSavedRecipientVerification ?
       await runSavedBeneficiaryReuseDecision({prepared, beneficiary}) :
       await runBeneficiaryVerificationDecision({
@@ -29679,6 +29705,7 @@ interface AddPaymentMethodRequest {
   dialCode?: string;
   currency?: string;
   isDefault?: boolean;
+  routePurpose?: string;
   [key: string]: unknown;
 }
 
@@ -29763,7 +29790,12 @@ const buildPaymentMethodDedupeKey = (data: AddPaymentMethodRequest): string | nu
     const phone = normalizeDigits(data.phoneNumber);
     const network = normalizeText(data.network) || "na";
     if (!phone) return null;
-    return `mobile_${toSafeKeyPart(network)}_${toSafeKeyPart(phone)}`;
+    return mobileMoneyPaymentMethodDedupeKey(
+      network,
+      phone,
+      data.routePurpose,
+      toSafeKeyPart
+    );
   }
 
   return null;
@@ -29815,6 +29847,7 @@ const sanitizeAddPaymentMethodRequest = (requestData: AddPaymentMethodRequest): 
       dialCode: optionalString(requestData.dialCode),
       currency: optionalString(requestData.currency || requestData.localCurrency),
       institutionCode: optionalString(requestData.institutionCode),
+      routePurpose: effectiveMobileMoneyRoutePurpose(requestData.routePurpose),
     };
   default:
     return base;
@@ -29954,6 +29987,12 @@ export const addPaymentMethod = functions.runWith({enforceAppCheck: true})
         const existingSnap = await methodsRef.where("type", "==", methodType).get();
         const hasDuplicate = existingSnap.docs.some((doc) => {
           const existingData = doc.data() as AddPaymentMethodRequest;
+          if (methodType === "MOBILE_MONEY") {
+            return isDuplicateMobileMoneyRoute(
+              existingData as Record<string, unknown>,
+              normalizedData as Record<string, unknown>
+            );
+          }
           return buildPaymentMethodDedupeKey(existingData) === dedupeKey;
         });
 
@@ -29976,6 +30015,11 @@ export const addPaymentMethod = functions.runWith({enforceAppCheck: true})
         createdAt: now,
         updatedAt: now,
       };
+      if (methodType === "MOBILE_MONEY") {
+        payload.routePurpose = effectiveMobileMoneyRoutePurpose(
+          normalizedData.routePurpose
+        );
+      }
       let privateBankFields: Record<string, unknown> | null = null;
       if (methodType === "BANK") {
         const fullAccountNumber = sanitizeAfriexAccountNumber(asNonEmptyString(payload.accountNumber) || "");
@@ -30063,10 +30107,13 @@ export const addPaymentMethod = functions.runWith({enforceAppCheck: true})
         payload.providerResolvedName = resolvedRoute.accountNameVerified ? resolvedRoute.recipientName : enteredName;
         payload.accountNameVerified = resolvedRoute.accountNameVerified;
         payload.accountRouteVerified = routeConfirmed;
-        // Only mark the App User receive route live when Afriex confirmed the
-        // number+provider. Outage fallback keeps OTP proof but stays pending
+        const isAppUserReceive =
+          payload.routePurpose === APP_USER_RECEIVE_ROUTE;
+        // Remittance funding keeps provider route proof for collection.
+        // Only an App User receive save registers this number as a member
+        // receive route. Outage fallback keeps OTP proof but stays pending
         // until syncAfriexPayoutMethods / a later resolve succeeds.
-        payload.appUserReceiveRouteVerified = routeConfirmed;
+        payload.appUserReceiveRouteVerified = isAppUserReceive && routeConfirmed;
         if (routeConfirmed) {
           const routeValidation = mobileMoneyRecipientVerificationFields({
             accountRouteVerified: true,
@@ -30077,9 +30124,14 @@ export const addPaymentMethod = functions.runWith({enforceAppCheck: true})
           });
           payload.providerRouteValidation = routeValidation.providerRouteValidation;
         }
-        payload.appUserReceiveRouteLabel =
-          `${resolvedRoute.institutionName} • ${(payload.phoneNumber || "").slice(-4)}`;
-        payload.appUserReceiveRouteVerifiedAt = routeConfirmed ? now : null;
+        if (isAppUserReceive) {
+          payload.appUserReceiveRouteLabel =
+            `${resolvedRoute.institutionName} • ${(payload.phoneNumber || "").slice(-4)}`;
+          payload.appUserReceiveRouteVerifiedAt = routeConfirmed ? now : null;
+        } else {
+          payload.appUserReceiveRouteLabel = null;
+          payload.appUserReceiveRouteVerifiedAt = null;
+        }
         if (!routeConfirmed) {
           payload.verificationStatus = "PENDING_PROVIDER_VERIFICATION";
           payload.verificationMethod = "OTP_PENDING_AFRIEX_DESTINATION_RESOLVE";
@@ -30087,8 +30139,9 @@ export const addPaymentMethod = functions.runWith({enforceAppCheck: true})
           payload.providerDestinationVerified = false;
           payload.providerDestinationSyncStatus = "PENDING";
           payload.providerDestinationCheckedAt = now;
-          payload.lastVerificationError =
-            "Provider destination verification is pending. This route cannot receive transfers until activation succeeds.";
+          payload.lastVerificationError = isAppUserReceive ?
+            "Provider destination verification is pending. This route cannot receive transfers until activation succeeds." :
+            "Provider destination verification is pending. This number cannot fund transfers until activation succeeds.";
         }
       }
 

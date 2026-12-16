@@ -87,7 +87,16 @@ data class LiveStreamUiState(
     /** Remote broadcasters who turned their camera / mic off (Agora mute callbacks). */
     val mutedVideoUids: Set<Int> = emptySet(),
     val mutedAudioUids: Set<Int> = emptySet(),
+    val replayShareAccessToken: String? = null,
+    val replayHandoffSessionId: String? = null,
+    val replayHandoffTitle: String? = null,
 )
+
+class LiveShareReplayHandoffException(
+    val sessionId: String,
+    val title: String,
+    val shareAccessToken: String,
+) : IllegalStateException("This live stream has ended. Opening the replay.")
 
 data class LiveEndSummary(
     val durationMs: Long,
@@ -246,9 +255,29 @@ class LiveStreamViewModel : ViewModel() {
                     if (resolved.sessionId.isNotBlank() && resolved.sessionId != sessionId) {
                         throw IllegalStateException("This live invite link does not match the session.")
                     }
+                    if (resolved.isReplayHandoff) {
+                        throw LiveShareReplayHandoffException(
+                            sessionId = resolved.sessionId.ifBlank { sessionId },
+                            title = resolved.title.ifBlank { "Live Replay" },
+                            shareAccessToken = trimmedToken,
+                        )
+                    }
+                    val grant = LiveRepository.grantLiveShareViewerAccess(sessionId, trimmedToken)
+                    if (!grant.granted && grant.state.equals("ended", ignoreCase = true)) {
+                        throw LiveShareReplayHandoffException(
+                            sessionId = sessionId,
+                            title = resolved.title.ifBlank { "Live Replay" },
+                            shareAccessToken = trimmedToken,
+                        )
+                    }
+                    if (!grant.granted) {
+                        throw IllegalStateException("This live invite link is invalid or expired.")
+                    }
                     shareTokenValidated = true
+                    _uiState.update { it.copy(replayShareAccessToken = trimmedToken) }
                 } else {
                     shareTokenValidated = false
+                    _uiState.update { it.copy(replayShareAccessToken = null) }
                 }
                 currentSessionId = sessionId
                 // Re-entering the room must not switch the camera back on for a guest who stepped down.
@@ -259,6 +288,16 @@ class LiveStreamViewModel : ViewModel() {
                 // Initialize Agora and then listen to the session for joining logic
                 initializeAgora(context.applicationContext)
                 listenToSession(sessionId)
+            } catch (e: LiveShareReplayHandoffException) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        error = null,
+                        replayHandoffSessionId = e.sessionId,
+                        replayHandoffTitle = e.title,
+                        replayShareAccessToken = e.shareAccessToken,
+                    )
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Error joining stream", e)
                 _uiState.update { it.copy(isLoading = false, error = e.localizedMessage) }
@@ -306,8 +345,26 @@ class LiveStreamViewModel : ViewModel() {
                         sessionSnapshotSeq++
                         agoraEngine?.leaveChannel()
                         stopViewerHeartbeat()
-                        if (_uiState.value.session != null) {
-                            _uiState.update { it.copy(isLoading = false, sessionEnded = true, isOnStage = false) }
+                        if (_uiState.value.session != null || shareTokenValidated) {
+                            val handoffId = currentSessionId
+                            val shouldHandoffReplay = shareTokenValidated &&
+                                !currentShareAccessToken.isNullOrBlank() &&
+                                !handoffId.isNullOrBlank()
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    sessionEnded = true,
+                                    isOnStage = false,
+                                    error = null,
+                                    replayShareAccessToken = currentShareAccessToken,
+                                    replayHandoffSessionId = if (shouldHandoffReplay) handoffId else it.replayHandoffSessionId,
+                                    replayHandoffTitle = if (shouldHandoffReplay) {
+                                        it.session?.title?.ifBlank { null } ?: "Live Replay"
+                                    } else {
+                                        it.replayHandoffTitle
+                                    },
+                                )
+                            }
                             return@addSnapshotListener
                         }
                     }
@@ -1199,6 +1256,14 @@ class LiveStreamViewModel : ViewModel() {
             _uiState.update { it.copy(shareError = "Only the host can share this stream to MindLoom.") }
             return
         }
+        if (session.viewAccessMode == LiveViewAccessMode.INVITE_ONLY ||
+            session.viewAccessMode == LiveViewAccessMode.ACCEPTED_EVENT_VOLUNTEERS
+        ) {
+            _uiState.update {
+                it.copy(shareError = "Invite-only and event-only streams stay off MindLoom so viewers keep a working join path.")
+            }
+            return
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(mindLoomShareInProgress = true, shareError = null) }
             try {
@@ -1235,11 +1300,7 @@ class LiveStreamViewModel : ViewModel() {
         viewModelScope.launch {
             _uiState.update { it.copy(mindLoomReplayShareInProgress = true, shareError = null) }
             try {
-                val replayUrl = LiveRepository.createLiveReplayAccessLink(
-                    sessionId = session.sessionId,
-                    purpose = if (session.replayVisibility == LiveReplayVisibility.SHARED_LINK) "share" else null,
-                )
-                MindLoomLivePostWriter.postLiveReplay(session, replayUrl).getOrThrow()
+                MindLoomLivePostWriter.postLiveReplay(session).getOrThrow()
                 _uiState.update { it.copy(statusMessage = "Replay posted to MindLoom.") }
             } catch (e: Exception) {
                 Log.e(TAG, "MindLoom replay post failed", e)
@@ -1261,7 +1322,7 @@ class LiveStreamViewModel : ViewModel() {
         viewModelScope.launch {
             _uiState.update { it.copy(shareInProgress = true, shareError = null) }
             try {
-                val url = LiveRepository.createLiveReplayAccessLink(sessionId, purpose = "share")
+                val url = LiveRepository.createLiveShareAccessLink(sessionId, kind = "replay")
                 onReady(url)
             } catch (e: Exception) {
                 Log.e(TAG, "Replay share failed", e)

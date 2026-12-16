@@ -29,7 +29,7 @@ object LiveShareRouter {
             if (target.hostId != null && resolvedHostId.isNotBlank() && target.hostId != resolvedHostId) {
                 throw IllegalStateException("This live invite link does not match the host.")
             }
-            if (resolved.replayReady || resolved.status.equals("ended", ignoreCase = true)) {
+            if (resolved.isReplayHandoff) {
                 context.startActivity(
                     LiveArchivePlayerIntent.create(
                         context = context,
@@ -39,6 +39,21 @@ object LiveShareRouter {
                     )
                 )
                 return
+            }
+            val grant = LiveRepository.grantLiveShareViewerAccess(resolvedSessionId, shareToken)
+            if (!grant.granted) {
+                if (grant.state.equals("ended", ignoreCase = true) || resolved.isReplayHandoff) {
+                    context.startActivity(
+                        LiveArchivePlayerIntent.create(
+                            context = context,
+                            sessionId = resolvedSessionId,
+                            title = resolved.title.ifBlank { "Live Replay" },
+                            shareAccessToken = shareToken,
+                        )
+                    )
+                    return
+                }
+                throw IllegalStateException("This live invite link is invalid or expired.")
             }
             context.startActivity(
                 LiveLaunchIntent.liveRoomIntent(
@@ -64,7 +79,16 @@ object LiveShareRouter {
                 .toLiveSession()
         } catch (e: FirebaseFirestoreException) {
             if (e.code != FirebaseFirestoreException.Code.PERMISSION_DENIED) throw e
-            null
+            // Tokenless canonical links cannot read invite-only live docs or shared-link ended
+            // replays. Opening the archive player lets authorized replay minting decide access.
+            context.startActivity(
+                LiveArchivePlayerIntent.create(
+                    context = context,
+                    sessionId = sessionId,
+                    title = "Live Replay",
+                )
+            )
+            return
         }
 
         if (session != null) {
@@ -73,7 +97,7 @@ object LiveShareRouter {
                     throw IllegalStateException("This live session link does not match the host.")
                 }
             }
-            if (session.isEnded && session.isArchiveReady) {
+            if (session.isEnded) {
                 context.startActivity(
                     LiveArchivePlayerIntent.create(
                         context = context,

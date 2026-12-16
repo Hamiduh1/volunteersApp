@@ -432,9 +432,12 @@ fun StartStreamScreen(
                         Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
                             LiveToggleRow("Notify followers", uiState.notifyFollowersOnStart, viewModel::onNotifyFollowersChange, uiState.isLoading)
                             LiveToggleRow("Post to MindLoom", uiState.postToMindLoomOnStart, viewModel::onPostToMindLoomChange, uiState.isLoading)
-                            if (uiState.postToMindLoomOnStart && uiState.viewAccessMode != LiveViewAccessMode.PUBLIC) {
+                            if (uiState.postToMindLoomOnStart &&
+                                (uiState.viewAccessMode == LiveViewAccessMode.INVITE_ONLY ||
+                                    uiState.viewAccessMode == LiveViewAccessMode.ACCEPTED_EVENT_VOLUNTEERS)
+                            ) {
                                 Text(
-                                    "The MindLoom post won't include an invite. Only people allowed by \"${uiState.viewAccessMode.label}\" can join.",
+                                    "Invite-only and event-only streams stay off MindLoom so the post never becomes a dead join path.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = LiveStudioMuted,
                                     modifier = Modifier.padding(bottom = 6.dp),

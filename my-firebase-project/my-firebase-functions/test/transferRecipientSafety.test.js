@@ -47,7 +47,7 @@ describe("Outage customer confirmation for no-name-enquiry corridors", () => {
       mobileMoneyResolutionFallback({
         ...base, countryCode: "UG", allowOutageCustomerConfirmation: false,
       }),
-      "PENDING"
+      "CUSTOMER_CONFIRMATION"
     );
   });
 
@@ -102,7 +102,7 @@ describe("Afriex upstream outage classification", () => {
 });
 
 describe("Afriex name lookup response classification", () => {
-  it("accepts explicit unavailable wording only for HTTP 400", () => {
+  it("accepts explicit unavailable wording for 400 and name-lookup 5xx", () => {
     for (const text of [
       "Account name lookup is not available in this country",
       "Account name lookup isn't available in this country",
@@ -112,9 +112,14 @@ describe("Afriex name lookup response classification", () => {
       "Recipient name enquiry is not supported for this corridor",
     ]) {
       assert.equal(isAfriexNameLookupUnavailable(400, text), true);
-      assert.equal(isAfriexNameLookupUnavailable(500, text), false);
+      assert.equal(isAfriexNameLookupUnavailable(500, text), true);
+      assert.equal(isAfriexNameLookupUnavailable(503, text), true);
       assert.equal(isAfriexNameLookupUnavailable(401, text), false);
     }
+    assert.equal(
+      isAfriexNameLookupUnavailable(503, "It's not you, it's us, please reach out to support"),
+      false
+    );
     assert.equal(isAfriexNameLookupUnavailable(400, "invalid account"), false);
     assert.equal(
       isAfriexNameLookupUnavailable(400, "We are unable to validate the beneficiary, please try again"),
@@ -259,8 +264,15 @@ describe("mobileMoneyResolutionFallback", () => {
       "AFRIEX_API_KEY_REJECTED",
       "AFRIEX_PAYMENT_METHOD_PERMISSION_DENIED",
     ]) {
-      assert.equal(mobileMoneyResolutionFallback({countryCode: "UG", failureCode, allowOutageFallback: true, allowCustomerConfirmation: true}), "PENDING");
-      assert.equal(mobileMoneyResolutionFallback({countryCode: "UG", failureCode, allowOutageFallback: false, allowCustomerConfirmation: true}), "REJECT");
+      const expectedWhenConfirming = [
+        "AFRIEX_RESOLUTION_UPSTREAM_UNAVAILABLE",
+        "AFRIEX_RESOLUTION_TEMPORARILY_UNAVAILABLE",
+      ].includes(failureCode) ? "CUSTOMER_CONFIRMATION" : "PENDING";
+      assert.equal(mobileMoneyResolutionFallback({countryCode: "UG", failureCode, allowOutageFallback: true, allowCustomerConfirmation: true}), expectedWhenConfirming);
+      assert.equal(
+        mobileMoneyResolutionFallback({countryCode: "UG", failureCode, allowOutageFallback: false, allowCustomerConfirmation: true}),
+        expectedWhenConfirming === "CUSTOMER_CONFIRMATION" ? "CUSTOMER_CONFIRMATION" : "REJECT"
+      );
     }
     assert.equal(mobileMoneyResolutionFallback({
       countryCode: "UG", failureCode: "AFRIEX_RESOLUTION_ROUTE_REJECTED", allowOutageFallback: true, allowCustomerConfirmation: true,
@@ -274,7 +286,7 @@ describe("mobileMoneyResolutionFallback", () => {
     }), "PENDING");
   });
 
-  it("accepts a live no-name resolve for App User send without treating an outage as valid", () => {
+  it("accepts a no-name corridor confirmation even when name lookup returns 5xx", () => {
     assert.equal(mobileMoneyResolutionFallback({
       countryCode: "UG",
       failureCode: "AFRIEX_NAME_LOOKUP_UNAVAILABLE",
@@ -284,6 +296,13 @@ describe("mobileMoneyResolutionFallback", () => {
     }), "CUSTOMER_CONFIRMATION");
     assert.equal(mobileMoneyResolutionFallback({
       countryCode: "UG",
+      failureCode: "AFRIEX_RESOLUTION_UPSTREAM_UNAVAILABLE",
+      allowOutageFallback: false,
+      allowCustomerConfirmation: true,
+      allowOutageCustomerConfirmation: false,
+    }), "CUSTOMER_CONFIRMATION");
+    assert.equal(mobileMoneyResolutionFallback({
+      countryCode: "NG",
       failureCode: "AFRIEX_RESOLUTION_UPSTREAM_UNAVAILABLE",
       allowOutageFallback: false,
       allowCustomerConfirmation: true,
@@ -321,7 +340,7 @@ describe("canReuseSavedMobileMoneyVerification", () => {
     accountRouteVerified: true,
   };
 
-  it("allows reuse only for name-confirmed or AFRIEX_RESOLVED routes", () => {
+  it("allows reuse for a verified saved route, including older verified records", () => {
     assert.equal(
       canReuseSavedMobileMoneyVerification({
         ...ready,
@@ -335,6 +354,13 @@ describe("canReuseSavedMobileMoneyVerification", () => {
         ...ready,
         verificationStatus: "VERIFIED_AFRIEX_ROUTE_CUSTOMER_CONFIRMED",
         providerRouteValidation: "AFRIEX_RESOLVED",
+      }),
+      true
+    );
+    assert.equal(
+      canReuseSavedMobileMoneyVerification({
+        ...ready,
+        verificationStatus: "VERIFIED",
       }),
       true
     );

@@ -8,10 +8,28 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -19,8 +37,28 @@ import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,12 +67,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.SubcomposeAsyncImage
 import com.example.volunteersApp.models.ImgUpload
+
+private const val GALLERY_COLUMN_COUNT = 3
 
 @Composable
 fun GalleryScreen(viewModel: GalleryViewModel, onBack: () -> Unit) {
@@ -43,7 +84,7 @@ fun GalleryScreen(viewModel: GalleryViewModel, onBack: () -> Unit) {
     var eventName by remember { mutableStateOf("") }
     var search by remember { mutableStateOf("") }
     var showUpload by remember { mutableStateOf(false) }
-    var selectedPhoto by remember { mutableStateOf<ImgUpload?>(null) }
+    var selectedPhotoId by remember { mutableStateOf<String?>(null) }
     val images = remember(uiState.images, search) {
         val query = search.trim()
         if (query.isEmpty()) uiState.images else uiState.images.filter { it.name.contains(query, ignoreCase = true) }
@@ -56,71 +97,159 @@ fun GalleryScreen(viewModel: GalleryViewModel, onBack: () -> Unit) {
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = { Text("Gallery", fontWeight = FontWeight.Bold) },
+                title = {
+                    Column {
+                        Text("Event Gallery", fontWeight = FontWeight.Bold)
+                        Text(
+                            "Community photos, three across",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
-                actions = {
-                    IconButton(onClick = { showUpload = true }, enabled = !uiState.isLoading) {
-                        Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Upload a photo")
-                    }
-                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                ),
             )
         },
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = { if (!uiState.isLoading) showUpload = true },
+                containerColor = MaterialTheme.colorScheme.primary,
+            ) {
+                Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Upload a photo")
+            }
+        },
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 placeholder = { Text("Search event photos") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = if (search.isNotEmpty()) {
-                    { IconButton(onClick = { search = "" }) { Icon(Icons.Default.Close, "Clear search") } }
-                } else null,
+                    {
+                        IconButton(onClick = { search = "" }) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear search")
+                        }
+                    }
+                } else {
+                    null
+                },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                ),
             )
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Event photos", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text("${images.size} photos", style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    if (search.isBlank()) "All photos" else "Matching photos",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                ) {
+                    Text(
+                        "${images.size}",
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
             if (uiState.isLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
             uiState.error?.takeIf { it.isNotBlank() }?.let {
-                Text(it, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    it,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
-            if (images.isEmpty()) {
-                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Default.PhotoLibrary, contentDescription = null,
-                            modifier = Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.height(12.dp))
-                        Text(if (search.isBlank()) "No photos yet" else "No matching photos",
-                            style = MaterialTheme.typography.titleMedium)
-                        Text(if (search.isBlank()) "Upload an event photo to get started." else "Try another event name.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+            when {
+                uiState.isLoading && images.isEmpty() -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
                     }
                 }
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 150.dp),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(images, key = { it.id }) { image ->
-                        GalleryItemCard(image, onClick = { selectedPhoto = image })
+                images.isEmpty() -> {
+                    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(
+                                modifier = Modifier
+                                    .size(72.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Default.PhotoLibrary,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(34.dp),
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
+                            Spacer(Modifier.height(16.dp))
+                            Text(
+                                if (search.isBlank()) "No photos yet" else "No matching photos",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                if (search.isBlank()) {
+                                    "Upload an event photo to start the gallery."
+                                } else {
+                                    "Try another event name."
+                                },
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+                else -> {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(GALLERY_COLUMN_COUNT),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = 2.dp,
+                            end = 2.dp,
+                            top = 8.dp,
+                            bottom = 88.dp,
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        items(images, key = { it.id }) { image ->
+                            GalleryItemCard(image, onClick = { selectedPhotoId = image.id })
+                        }
                     }
                 }
             }
@@ -129,16 +258,37 @@ fun GalleryScreen(viewModel: GalleryViewModel, onBack: () -> Unit) {
 
     if (showUpload) {
         ModalBottomSheet(onDismissRequest = { showUpload = false }) {
-            Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 24.dp).padding(bottom = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
                 Text("Share an event photo", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text("Add the event name so others can find it.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedTextField(value = eventName, onValueChange = { eventName = it },
-                    label = { Text("Event name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Button(onClick = {
-                    if (eventName.isBlank()) Toast.makeText(context, "Enter an event name to continue", Toast.LENGTH_SHORT).show()
-                    else imagePicker.launch("image/*")
-                }, modifier = Modifier.fillMaxWidth(), enabled = !uiState.isLoading) {
+                OutlinedTextField(
+                    value = eventName,
+                    onValueChange = { eventName = it },
+                    label = { Text("Event name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                )
+                Button(
+                    onClick = {
+                        if (eventName.isBlank()) {
+                            Toast.makeText(context, "Enter an event name to continue", Toast.LENGTH_SHORT).show()
+                        } else {
+                            imagePicker.launch("image/*")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !uiState.isLoading,
+                    shape = RoundedCornerShape(14.dp),
+                ) {
                     Icon(Icons.Default.AddPhotoAlternate, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text("Choose photo")
@@ -147,39 +297,90 @@ fun GalleryScreen(viewModel: GalleryViewModel, onBack: () -> Unit) {
         }
     }
 
-    selectedPhoto?.let { photo ->
-        Dialog(onDismissRequest = { selectedPhoto = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Box(Modifier.fillMaxSize().background(Color.Black)) {
-                GalleryImage(photo, Modifier.fillMaxSize(), ContentScale.Fit)
-                Row(Modifier.fillMaxWidth().align(Alignment.TopStart).statusBarsPadding()
-                    .background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { selectedPhoto = null }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close photo", tint = Color.White)
-                    }
-                    Text(photo.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium)
-                }
-            }
-        }
+    selectedPhotoId?.let { photoId ->
+        val startIndex = images.indexOfFirst { it.id == photoId }.coerceAtLeast(0)
+        GalleryPhotoViewer(
+            photos = images,
+            initialIndex = startIndex,
+            onDismiss = { selectedPhotoId = null },
+        )
     }
 }
 
 @Composable
 fun GalleryItemCard(image: ImgUpload, onClick: () -> Unit = {}) {
-    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp))
-        .background(MaterialTheme.colorScheme.surfaceVariant).clickable(onClick = onClick)) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(4.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClick = onClick)
+    ) {
         GalleryImage(image, Modifier.fillMaxSize(), ContentScale.Crop)
         Text(
             image.name,
-            modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f))))
-                .padding(start = 10.dp, end = 10.dp, top = 24.dp, bottom = 9.dp),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))))
+                .padding(start = 6.dp, end = 6.dp, top = 16.dp, bottom = 6.dp),
             color = Color.White,
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.labelSmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun GalleryPhotoViewer(
+    photos: List<ImgUpload>,
+    initialIndex: Int,
+    onDismiss: () -> Unit,
+) {
+    if (photos.isEmpty()) return
+    val pagerState = rememberPagerState(
+        initialPage = initialIndex.coerceIn(0, photos.lastIndex),
+        pageCount = { photos.size },
+    )
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
+                GalleryImage(photos[page], Modifier.fillMaxSize(), ContentScale.Fit)
+            }
+            val current = photos[pagerState.currentPage.coerceIn(0, photos.lastIndex)]
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close photo", tint = Color.White)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        current.name,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        "${pagerState.currentPage + 1} of ${photos.size}",
+                        color = Color.White.copy(alpha = 0.75f),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -190,9 +391,21 @@ private fun GalleryImage(image: ImgUpload, modifier: Modifier, scale: ContentSca
         contentDescription = "Photo from ${image.name}",
         modifier = modifier,
         contentScale = scale,
-        loading = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() } },
-        error = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("Photo unavailable", color = if (scale == ContentScale.Fit) Color.White else MaterialTheme.colorScheme.onSurfaceVariant)
-        } },
+        loading = {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+            }
+        },
+        error = {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    "Photo unavailable",
+                    color = if (scale == ContentScale.Fit) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(6.dp),
+                )
+            }
+        },
     )
 }

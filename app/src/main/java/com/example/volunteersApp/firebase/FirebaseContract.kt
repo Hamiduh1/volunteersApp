@@ -217,6 +217,7 @@ object CallableFunction {
     // Live sessions (iOS `FirebaseContract.swift` parity)
     const val CREATE_LIVE_SHARE_ACCESS_LINK = "createLiveShareAccessLink"
     const val CREATE_LIVE_REPLAY_ACCESS_LINK = "createLiveReplayAccessLink"
+    const val GRANT_LIVE_SHARE_VIEWER_ACCESS = "grantLiveShareViewerAccess"
 
     // Social inbox push (iOS SessionManager parity)
     const val REGISTER_USER_PUSH_TOKENS = "registerUserPushTokens"

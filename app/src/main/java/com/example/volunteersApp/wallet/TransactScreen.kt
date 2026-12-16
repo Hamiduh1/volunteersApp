@@ -480,6 +480,7 @@ fun TransactScreen(
     var showSourcePicker by remember { mutableStateOf(false) }
     var showRegistrationSheet by remember { mutableStateOf(false) }
     var pendingReverifyBeneficiary by remember { mutableStateOf<Beneficiary?>(null) }
+    var reverifyError by remember { mutableStateOf<String?>(null) }
     // Saved recipient whose re-entered, server-verified details replace the existing record.
     var replacingBeneficiaryId by remember { mutableStateOf<String?>(null) }
     var isReverifyingBeneficiary by remember { mutableStateOf(false) }
@@ -1639,7 +1640,12 @@ fun TransactScreen(
         val provider = (beneficiary.bankName ?: beneficiary.network).orEmpty()
         val isMobileMoney = afriexBeneficiaryDestinationRoute(beneficiary.type) == "MOBILE_MONEY"
         AlertDialog(
-            onDismissRequest = { if (!isReverifyingBeneficiary) pendingReverifyBeneficiary = null },
+            onDismissRequest = {
+                if (!isReverifyingBeneficiary) {
+                    pendingReverifyBeneficiary = null
+                    reverifyError = null
+                }
+            },
             title = { Text("Confirm saved recipient") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1654,6 +1660,9 @@ fun TransactScreen(
                     if (destination.isNotBlank()) Text(destination)
                     if (provider.isNotBlank()) Text(provider)
                     if (beneficiary.country.isNotBlank()) Text(beneficiary.country)
+                    reverifyError?.let { message ->
+                        Text(message, color = MaterialTheme.colorScheme.error)
+                    }
                     if (isReverifyingBeneficiary) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
@@ -1664,10 +1673,12 @@ fun TransactScreen(
                     enabled = !isReverifyingBeneficiary,
                     onClick = {
                         isReverifyingBeneficiary = true
+                        reverifyError = null
                         viewModel.refreshSavedBeneficiaryVerification(beneficiary) { refreshed, error ->
                             isReverifyingBeneficiary = false
                             if (refreshed != null) {
                                 pendingReverifyBeneficiary = null
+                                reverifyError = null
                                 selectedRecipient = refreshed
                                 flowBanner = FlowBannerState(
                                     if (refreshed.accountNameVerified) {
@@ -1682,16 +1693,10 @@ fun TransactScreen(
                                     FlowBannerTone.Success,
                                 )
                             } else {
-                                val message = error.orEmpty()
-                                val needsEdit = message.contains("add", ignoreCase = true) &&
-                                    message.contains("again", ignoreCase = true)
-                                if (needsEdit) {
-                                    replacingBeneficiaryId = beneficiary.id.takeIf { it.isNotBlank() }
-                                    pendingReverifyBeneficiary = null
-                                    showRegistrationSheet = true
-                                }
+                                reverifyError = error
+                                    ?: "We could not verify this saved recipient. Try Confirm & verify again."
                                 flowBanner = FlowBannerState(
-                                    error ?: "We could not verify this saved recipient. Try Confirm & verify again.",
+                                    reverifyError.orEmpty(),
                                     FlowBannerTone.Info,
                                 )
                             }
@@ -1705,6 +1710,7 @@ fun TransactScreen(
                     onClick = {
                         replacingBeneficiaryId = beneficiary.id.takeIf { it.isNotBlank() }
                         pendingReverifyBeneficiary = null
+                        reverifyError = null
                         showRegistrationSheet = true
                     },
                 ) { Text("Edit details") }
@@ -8862,7 +8868,8 @@ private fun canFundWithCard(method: PaymentMethod.CreditCard): Boolean {
 }
 
 private fun canFundWithMobileMoney(method: PaymentMethod.MobileMoney): Boolean {
-    return method.phoneOwnershipVerified &&
+    return isRemittanceMobileMoneyRoute(method) &&
+        method.phoneOwnershipVerified &&
         method.verificationStatus.trim().uppercase() == "VERIFIED" &&
         afriexMobileMoneyDepositAvailability(method.country) == AfriexRailAvailability.LIVE
 }

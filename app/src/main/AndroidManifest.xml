@@ -170,6 +170,7 @@
                 <!-- Your domain -->
                 <data android:scheme="https" />
                 <data android:host="softsolutionstech.com" />
+                <data android:host="www.softsolutionstech.com" />
                 <!-- The path pattern for your live streams -->
                 <data android:pathPattern="/stream/.*" />
                 <data android:pathPrefix="/live" />

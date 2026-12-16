@@ -161,6 +161,7 @@ fun PaymentMethodsScreen(
     var showAddCardDialog by remember { mutableStateOf(false) }
     var showAddBankDialog by remember { mutableStateOf(false) }
     var showAddMobileMoneyDialog by remember { mutableStateOf(false) }
+    var mobileMoneyRoutePurpose by remember { mutableStateOf(REMITTANCE_FUNDING_ROUTE) }
     var showAddReceiveBankDialog by remember { mutableStateOf(false) }
     var showAddReceiveSwiftDialog by remember { mutableStateOf(false) }
     var verifyingMethodId by remember { mutableStateOf<String?>(null) }
@@ -193,22 +194,23 @@ fun PaymentMethodsScreen(
         }
     }
     val fundingMobileMethods = remember(mobileMethods) {
-        mobileMethods.filter {
-            it.phoneOwnershipVerified &&
-                it.verificationStatus.trim().uppercase(Locale.US) == "VERIFIED" &&
-                afriexMobileMoneyDepositAvailability(it.country) == AfriexRailAvailability.LIVE
-        }
-    }
-    val fundingMobileIds = remember(fundingMobileMethods) { fundingMobileMethods.map { it.id }.toSet() }
-    val receiveMobileMethods = remember(mobileMethods, fundingMobileIds) {
-        // Dual-role numbers stay under funding only so each id appears once.
         mobileMethods.filter { mobile ->
-            mobile.appUserReceiveRouteVerified && mobile.id !in fundingMobileIds
+            isRemittanceMobileMoneyRoute(mobile) &&
+                mobile.phoneOwnershipVerified &&
+                mobile.verificationStatus.trim().uppercase(Locale.US) == "VERIFIED" &&
+                afriexMobileMoneyDepositAvailability(mobile.country) == AfriexRailAvailability.LIVE
         }
     }
-    val pendingMobileMethods = remember(mobileMethods, fundingMobileIds, receiveMobileMethods) {
-        val receiveMobileIds = receiveMobileMethods.map { it.id }.toSet()
-        mobileMethods.filter { it.id !in fundingMobileIds && it.id !in receiveMobileIds }
+    val receiveMobileMethods = remember(mobileMethods) {
+        mobileMethods.filter { mobile ->
+            isAppUserMobileMoneyRoute(mobile) && isMobileMoneyMethodReadyToReceive(mobile)
+        }
+    }
+    val pendingMobileMethods = remember(mobileMethods) {
+        mobileMethods.filter { isPendingRemittanceMobileMoneyMethod(it) }
+    }
+    val pendingAppUserMobileMethods = remember(mobileMethods) {
+        mobileMethods.filter { isPendingAppUserMobileMoneyMethod(it) }
     }
     var expandedSection by remember { mutableStateOf<PaymentMethodsAccordionSection?>(PaymentMethodsAccordionSection.FUNDING) }
 
@@ -387,6 +389,7 @@ fun PaymentMethodsScreen(
                                     OutlinedButton(
                                         onClick = {
                                             expandedSection = PaymentMethodsAccordionSection.FUNDING
+                                            mobileMoneyRoutePurpose = REMITTANCE_FUNDING_ROUTE
                                             showAddMobileMoneyDialog = true
                                         },
                                         modifier = Modifier.fillMaxWidth()
@@ -433,7 +436,7 @@ fun PaymentMethodsScreen(
                                     if (fundingMobileMethods.isNotEmpty()) {
                                         PaymentMethodsInlineHeader(
                                             title = "Mobile-money funding",
-                                            subtitle = "Verified numbers in live deposit countries can fund Send Money."
+                                            subtitle = "Verified numbers in live deposit countries. Saving one here does not register an App User receive route."
                                         )
                                         fundingMobileMethods.forEach { method ->
                                             MobileMoneyItem(
@@ -449,7 +452,7 @@ fun PaymentMethodsScreen(
                                     if (pendingMobileMethods.isNotEmpty()) {
                                         PaymentMethodsInlineHeader(
                                             title = "Mobile-money setup in progress",
-                                            subtitle = "Verify these numbers before using an eligible funding or App User receive route."
+                                            subtitle = "Phone ownership can be saved while the destination stays pending. Funding stays locked until the provider confirms the number."
                                         )
                                         pendingMobileMethods.forEach { method ->
                                             MobileMoneyItem(
@@ -516,6 +519,7 @@ fun PaymentMethodsScreen(
                                     OutlinedButton(
                                         onClick = {
                                             expandedSection = PaymentMethodsAccordionSection.APP_USER_RECEIVE
+                                            mobileMoneyRoutePurpose = APP_USER_RECEIVE_ROUTE
                                             showAddMobileMoneyDialog = true
                                         },
                                         modifier = Modifier.fillMaxWidth()
@@ -529,7 +533,10 @@ fun PaymentMethodsScreen(
                                         fontWeight = FontWeight.Medium
                                     )
 
-                                    if (receiveBankMethods.isEmpty() && receiveMobileMethods.isEmpty()) {
+                                    if (receiveBankMethods.isEmpty() &&
+                                        receiveMobileMethods.isEmpty() &&
+                                        pendingAppUserMobileMethods.isEmpty()
+                                    ) {
                                         Text(
                                             "No verified receive routes yet. Add a local bank, SWIFT bank, or mobile-money route.",
                                             style = MaterialTheme.typography.bodySmall,
@@ -554,9 +561,25 @@ fun PaymentMethodsScreen(
                                     if (receiveMobileMethods.isNotEmpty()) {
                                         PaymentMethodsInlineHeader(
                                             title = "Saved mobile-money receive routes",
-                                            subtitle = "Use a provider-verified route for delivery from another app member."
+                                            subtitle = "Verified numbers that receive money from other app members. A remittance funding number is saved separately."
                                         )
                                         receiveMobileMethods.forEach { method ->
+                                            MobileMoneyItem(
+                                                mobile = method,
+                                                onDelete = { onDeleteMethod(method.id) },
+                                                onSetDefault = { onSetDefaultMethod(method.id) },
+                                                isVerifying = verifyingMethodId == method.id,
+                                                onVerifyNow = { verifyMobileMethod(method) }
+                                            )
+                                        }
+                                    }
+
+                                    if (pendingAppUserMobileMethods.isNotEmpty()) {
+                                        PaymentMethodsInlineHeader(
+                                            title = "Mobile-money setup in progress",
+                                            subtitle = "Saved for App User receive. Quote and incoming transfers stay locked until the provider confirms the number."
+                                        )
+                                        pendingAppUserMobileMethods.forEach { method ->
                                             MobileMoneyItem(
                                                 mobile = method,
                                                 onDelete = { onDeleteMethod(method.id) },
@@ -856,6 +879,7 @@ fun PaymentMethodsScreen(
             onMobileMoneySelected = {
                 expandedSection = PaymentMethodsAccordionSection.FUNDING
                 showAddOptions = false
+                mobileMoneyRoutePurpose = REMITTANCE_FUNDING_ROUTE
                 showAddMobileMoneyDialog = true
             }
         )
@@ -883,6 +907,7 @@ fun PaymentMethodsScreen(
     if (showAddMobileMoneyDialog) {
         AddMobileMoneyDialog(
             viewModel = viewModel,
+            routePurpose = mobileMoneyRoutePurpose,
             onDismiss = { showAddMobileMoneyDialog = false },
             onSaved = {
                 showAddMobileMoneyDialog = false
@@ -2540,6 +2565,7 @@ private fun Context.findActivity(): ComponentActivity? {
 @Composable
 fun AddMobileMoneyDialog(
     viewModel: PaymentsViewModel,
+    routePurpose: String,
     onDismiss: () -> Unit,
     onSaved: () -> Unit
 ) {
@@ -2583,7 +2609,15 @@ fun AddMobileMoneyDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add Mobile Money") },
+        title = {
+            Text(
+                if (routePurpose == APP_USER_RECEIVE_ROUTE) {
+                    "Add mobile money receive route"
+                } else {
+                    "Add Mobile Money"
+                }
+            )
+        },
         text = {
             Column(
                 modifier = Modifier
@@ -2875,7 +2909,8 @@ fun AddMobileMoneyDialog(
                             registeredName = name,
                             country = country,
                             dialCode = dialCode,
-                            currency = currency
+                            currency = currency,
+                            routePurpose = routePurpose
                         )
                         Toast.makeText(
                             context,

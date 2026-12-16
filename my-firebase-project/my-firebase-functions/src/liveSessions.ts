@@ -236,7 +236,7 @@ const isEndedStatus = (status: unknown): boolean => {
 };
 
 const userFollowsHost = async (viewerId: string, hostId: string): Promise<boolean> => {
-  const snap = await getDb().collection("users").doc(viewerId).collection("following").doc(hostId).get();
+  const snap = await getDb().collection("users").doc(hostId).collection("followers").doc(viewerId).get();
   return snap.exists;
 };
 

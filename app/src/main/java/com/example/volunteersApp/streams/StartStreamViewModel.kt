@@ -229,7 +229,9 @@ class StartStreamViewModel : ViewModel() {
                     )
                 }
 
-                val mindLoomMessage = if (state.postToMindLoomOnStart) {
+                val canPostLiveToMindLoom = state.viewAccessMode == LiveViewAccessMode.PUBLIC ||
+                    state.viewAccessMode == LiveViewAccessMode.FOLLOWERS_ONLY
+                val mindLoomMessage = if (state.postToMindLoomOnStart && canPostLiveToMindLoom) {
                     val sessionSnapshot = LiveSession(
                         sessionId = sessionId,
                         title = safeTitle,

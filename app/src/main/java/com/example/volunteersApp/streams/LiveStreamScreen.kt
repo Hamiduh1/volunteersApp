@@ -174,10 +174,27 @@ fun LiveStreamScreen(
         }
     }
 
+    LaunchedEffect(uiState.replayHandoffSessionId) {
+        val handoffId = uiState.replayHandoffSessionId?.trim().orEmpty()
+        if (handoffId.isBlank()) return@LaunchedEffect
+        context.startActivity(
+            LiveArchivePlayerIntent.create(
+                context = context,
+                sessionId = handoffId,
+                title = uiState.replayHandoffTitle,
+                shareAccessToken = uiState.replayShareAccessToken,
+            )
+        )
+        viewModel.leaveStream()
+        onLeave()
+    }
+
     var autoLeft by remember { mutableStateOf(false) }
     LaunchedEffect(uiState.isLoading, session, uiState.error) {
         // A second onLeave would pop the screen beneath a room that is still resolving.
-        if (!autoLeft && !uiState.isLoading && session == null && uiState.error.isNullOrBlank()) {
+        if (!autoLeft && !uiState.isLoading && session == null && uiState.error.isNullOrBlank() &&
+            uiState.replayHandoffSessionId.isNullOrBlank()
+        ) {
             autoLeft = true
             onLeave()
         }
@@ -421,6 +438,7 @@ fun LiveStreamScreen(
                                     context = context,
                                     sessionId = session.sessionId,
                                     title = session.title,
+                                    shareAccessToken = uiState.replayShareAccessToken,
                                 )
                             )
                         },
@@ -428,7 +446,12 @@ fun LiveStreamScreen(
                         onPostReplayToMindLoom = viewModel::shareReplayToMindLoom,
                         canWatchReplay = uiState.isHost ||
                             session.canWatchReplay(currentUid) ||
-                            session.replayVisibility == LiveReplayVisibility.FOLLOWERS_ONLY,
+                            session.replayVisibility == LiveReplayVisibility.PUBLIC ||
+                            session.replayVisibility == LiveReplayVisibility.FOLLOWERS_ONLY ||
+                            (
+                                session.replayVisibility == LiveReplayVisibility.SHARED_LINK &&
+                                    !uiState.replayShareAccessToken.isNullOrBlank()
+                                ),
                         onReplayVisibility = if (uiState.isHost) viewModel::updateReplayVisibility else null,
                     )
                 }

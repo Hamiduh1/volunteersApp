@@ -73,6 +73,7 @@ object FunctionsClient {
         CallableFunction.ENSURE_DATING_ELIGIBILITY,
         CallableFunction.CREATE_LIVE_SHARE_ACCESS_LINK,
         CallableFunction.CREATE_LIVE_REPLAY_ACCESS_LINK,
+        CallableFunction.GRANT_LIVE_SHARE_VIEWER_ACCESS,
         CallableFunction.REGISTER_USER_PUSH_TOKENS,
         CallableFunction.ASK_APP_ASSISTANT,
         CallableFunction.SUBMIT_AI_ASSISTANT_ESCALATION,

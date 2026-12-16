@@ -26,6 +26,9 @@ import {
   WalletRuntimeProvider,
 } from "./providerWalletModel";
 import {
+  shouldActivateAppUserReceiveOnSync,
+} from "../paymentMethodRoutePurpose.js";
+import {
   buildAfriexLiveModeDiagnostics,
   createAfriexCustomer as createAfriexCustomerRequest,
   fetchAfriexBusinessBalance,
@@ -2366,6 +2369,25 @@ const canUserWatchLiveReplay = async (
   }
 };
 
+const hasActiveMindLoomReplayPost = async (
+  hostId: string,
+  sessionId: string
+): Promise<boolean> => {
+  if (!hostId || !sessionId) return false;
+  const postsSnap = await db.collection("users")
+    .doc(hostId)
+    .collection("jokes")
+    .where("sourceLiveSessionId", "==", sessionId)
+    .limit(40)
+    .get();
+  return postsSnap.docs.some((post) => {
+    const data = post.data() || {};
+    const type = String(data.mediaType || data.sourceType || "").trim().toUpperCase();
+    const status = String(data.status || "ACTIVE").trim().toUpperCase();
+    return type === "LIVE_REPLAY" && status === "ACTIVE" && data.isDeleted !== true;
+  });
+};
+
 const LIVE_ARCHIVE_PRIVATE_COLLECTION = "server_archive";
 const LIVE_ARCHIVE_PRIVATE_DOC_ID = "runtime";
 
@@ -3040,11 +3062,24 @@ export const createLiveReplayAccessLink = functions.runWith({enforceAppCheck: tr
             hasValidReplayShareToken = false;
           }
         }
+        if (!hasValidReplayShareToken && shareAccessToken && isLiveReplayLinkShareable(replayVisibility)) {
+          try {
+            const replayClaims = verifyLiveReplayAccessToken(shareAccessToken);
+            hasValidReplayShareToken = replayClaims.sid === sessionId &&
+              (!replayClaims.hostId || replayClaims.hostId === hostId);
+          } catch {
+            hasValidReplayShareToken = false;
+          }
+        }
         if (!hasValidReplayShareToken) {
-          throw new functions.https.HttpsError(
-            "permission-denied",
-            "This replay is not available for your account."
-          );
+          const mindLoomSharedLink = replayVisibility === "shared_link" &&
+            await hasActiveMindLoomReplayPost(hostId, sessionId);
+          if (!mindLoomSharedLink) {
+            throw new functions.https.HttpsError(
+              "permission-denied",
+              "This replay is not available for your account."
+            );
+          }
         }
         via = "share_link";
       }
@@ -3370,6 +3405,19 @@ export const liveReplayMedia = functions.runWith({
   }
 });
 
+const withLiveShareClientContract = (
+  payload: Record<string, unknown>,
+  replayReady = false
+): Record<string, unknown> => {
+  const state = String(payload.state || payload.status || "").trim();
+  return {
+    ...payload,
+    valid: payload.success === true,
+    status: String(payload.status || state),
+    replayReady: payload.replayReady === true || replayReady || state === "replay",
+  };
+};
+
 export const resolveLiveShareAccess = functions.https.onRequest(async (req, res) => {
   buildLiveShareCorsHeaders(res);
   if (String(req.method || "").toUpperCase() === "OPTIONS") {
@@ -3458,6 +3506,9 @@ export const resolveLiveShareAccess = functions.https.onRequest(async (req, res)
       });
       res.status(200).json({
         success: true,
+        valid: true,
+        status: "replay",
+        replayReady: true,
         state: "replay",
         ...base,
         web: {
@@ -3476,6 +3527,9 @@ export const resolveLiveShareAccess = functions.https.onRequest(async (req, res)
             "The host has turned off link access to this replay." :
             "This live session has ended.",
           state: isReplayLink ? "restricted" : "ended",
+          status: isReplayLink ? "restricted" : "ended",
+          valid: false,
+          replayReady: false,
           replayAvailable: false,
           ...base,
         });
@@ -3488,6 +3542,9 @@ export const resolveLiveShareAccess = functions.https.onRequest(async (req, res)
       res.status(410).json({
         error: replayPending ? "The replay is still being prepared." : "Replay is not available for this broadcast.",
         state: replayPending ? "processing" : "ended",
+        status: replayPending ? "processing" : "ended",
+        valid: false,
+        replayReady: false,
         replayAvailable: false,
         ...base,
       });
@@ -3536,6 +3593,9 @@ export const resolveLiveShareAccess = functions.https.onRequest(async (req, res)
     const rtc = buildWebViewerRtcCredentials(channelName);
     res.status(200).json({
       success: true,
+      valid: true,
+      status: "live",
+      replayReady: false,
       state: "live",
       ...base,
       web: {
@@ -8982,6 +9042,7 @@ const promoteMindLoomLivePostToReplay = async (
       ...(title ? {text: `Replay: ${title}`} : {}),
       // Replace legacy, expiring browser invitations with the canonical link.
       sourceLiveShareUrl: canonicalShareUrl,
+      mediaUrl: canonicalShareUrl,
     }, {merge: true});
   }
   await batch.commit();
@@ -9388,6 +9449,14 @@ export const onLiveSessionEndedFinalizeArchive = functions.runWith({
     const isEnded = ["ended", "completed", "closed"].includes(afterStatus);
     if (!isEnded || wasEnded) return undefined;
 
+    try {
+      await promoteMindLoomLivePostToReplay(context.params.sessionId, after);
+    } catch (error) {
+      functions.logger.error("Could not promote MindLoom live post when the stream ended", {
+        sessionId: context.params.sessionId,
+        error,
+      });
+    }
     await stopLiveArchiveRecording(context.params.sessionId, after);
     return undefined;
   });
@@ -41112,11 +41181,13 @@ const syncAfriexPayoutDestinationForSavedMethod = async (params: {
       // Older records may have a provider destination but predate the
       // App User route flag. Reuse this verified number rather than asking
       // the member to add the same mobile-money method a second time.
-      patch: isVerifiedMobileMoneyRoute ? {
-        appUserReceiveRouteVerified: true,
-        appUserReceiveRouteLabel: `${network} • ${phone.slice(-4)}`,
-        appUserReceiveRouteVerifiedAt: admin.firestore.Timestamp.now(),
-      } : undefined,
+      // Explicit remittance funding saves stay funding-only.
+      patch: isVerifiedMobileMoneyRoute &&
+        shouldActivateAppUserReceiveOnSync(methodData.routePurpose) ? {
+          appUserReceiveRouteVerified: true,
+          appUserReceiveRouteLabel: `${network} • ${phone.slice(-4)}`,
+          appUserReceiveRouteVerifiedAt: admin.firestore.Timestamp.now(),
+        } : undefined,
     });
     return {paymentMethodId: methodId, state: "VERIFIED", message: "Provider payout destination is already active."};
   }
@@ -41239,12 +41310,18 @@ const syncAfriexPayoutDestinationForSavedMethod = async (params: {
         // Never copy the user-entered name into this provider-confirmed field.
         providerRecipientName: resolvedName,
         registeredName,
-        // A single verified mobile-money method is both this member's payout
-        // destination and their App User mobile-money receive route. Funding
-        // availability remains separately restricted to approved collections.
-        appUserReceiveRouteVerified: true,
-        appUserReceiveRouteLabel: `${resolvedInstitutionName || network} • ${phone.slice(-4)}`,
-        appUserReceiveRouteVerifiedAt: admin.firestore.Timestamp.now(),
+        // Older dual-role numbers and explicit App User saves stay receive
+        // routes. A remittance funding save is activated for collection only.
+        appUserReceiveRouteVerified:
+          shouldActivateAppUserReceiveOnSync(methodData.routePurpose),
+        appUserReceiveRouteLabel:
+          shouldActivateAppUserReceiveOnSync(methodData.routePurpose) ?
+            `${resolvedInstitutionName || network} • ${phone.slice(-4)}` :
+            admin.firestore.FieldValue.delete(),
+        appUserReceiveRouteVerifiedAt:
+          shouldActivateAppUserReceiveOnSync(methodData.routePurpose) ?
+            admin.firestore.Timestamp.now() :
+            admin.firestore.FieldValue.delete(),
         verificationStatus: "VERIFIED",
         verificationMethod: resolvedName ?
           "OTP_AND_AFRIEX_NAME_MATCH" :

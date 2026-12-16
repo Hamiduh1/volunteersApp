@@ -98,8 +98,41 @@ fun isMobileMoneyMethodReadyToReceive(method: PaymentMethod.MobileMoney): Boolea
 
 /** Funding still requires OTP ownership + VERIFIED + live deposit corridor (existing rule). */
 fun isMobileMoneyMethodReadyToFund(method: PaymentMethod.MobileMoney): Boolean {
+    if (!isRemittanceMobileMoneyRoute(method)) return false
     if (hasPendingMobileMoneyRoute(method)) return false
     if (!method.phoneOwnershipVerified) return false
     if (method.verificationStatus.trim().uppercase(Locale.US) != "VERIFIED") return false
     return afriexMobileMoneyDepositAvailability(method.country) == AfriexRailAvailability.LIVE
 }
+
+const val REMITTANCE_FUNDING_ROUTE = "REMITTANCE_FUNDING"
+const val APP_USER_RECEIVE_ROUTE = "APP_USER_RECEIVE"
+
+fun mobileMoneyRoutePurpose(method: PaymentMethod.MobileMoney): String =
+    method.routePurpose.orEmpty().trim().uppercase(Locale.US)
+
+/** Older records have no purpose and stay on the remittance funding list. */
+fun isRemittanceMobileMoneyRoute(method: PaymentMethod.MobileMoney): Boolean {
+    val purpose = mobileMoneyRoutePurpose(method)
+    return purpose.isEmpty() || purpose == REMITTANCE_FUNDING_ROUTE
+}
+
+/** Only an explicit App User save, or an older record already marked as a receive route. */
+fun isAppUserMobileMoneyRoute(method: PaymentMethod.MobileMoney): Boolean {
+    val purpose = mobileMoneyRoutePurpose(method)
+    if (purpose == APP_USER_RECEIVE_ROUTE) return true
+    if (purpose == REMITTANCE_FUNDING_ROUTE) return false
+    return method.appUserReceiveRouteVerified
+}
+
+fun isPendingRemittanceMobileMoneyMethod(method: PaymentMethod.MobileMoney): Boolean {
+    if (!isRemittanceMobileMoneyRoute(method)) return false
+    val verificationStatus = method.verificationStatus.trim().uppercase(Locale.US)
+    val fundingReady = method.phoneOwnershipVerified &&
+        verificationStatus == "VERIFIED" &&
+        afriexMobileMoneyDepositAvailability(method.country) == AfriexRailAvailability.LIVE
+    return !fundingReady
+}
+
+fun isPendingAppUserMobileMoneyMethod(method: PaymentMethod.MobileMoney): Boolean =
+    isAppUserMobileMoneyRoute(method) && !isMobileMoneyMethodReadyToReceive(method)

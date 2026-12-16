@@ -34,7 +34,11 @@ export const hasExplicitTransferCorridorProviderFeeOverride = (
   corridorKey: string,
   providerFeeUsd: unknown
 ): boolean => {
-  if (providerFeeUsd === null || providerFeeUsd === undefined || providerFeeUsd === "") {
+  if (
+    providerFeeUsd === null ||
+    providerFeeUsd === undefined ||
+    providerFeeUsd === ""
+  ) {
     return false;
   }
   const fee = Number(providerFeeUsd);

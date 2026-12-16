@@ -197,11 +197,26 @@ class PaymentsViewModel : ViewModel() {
                     "verificationStatus",
                     "providerVerificationStatus"
                 ).ifBlank { if (phoneOwnershipVerified) "VERIFIED" else "UNVERIFIED" }
-                val routeVerified = doc.firstBoolean(
-                    "appUserReceiveRouteVerified",
+                val routePurpose = doc.firstNonBlankString("routePurpose")
+                    .trim()
+                    .uppercase(Locale.US)
+                    .ifBlank { null }
+                val explicitReceiveVerified = doc.firstBoolean("appUserReceiveRouteVerified")
+                val explicitAccountRouteVerified = doc.firstBoolean(
                     "accountRouteVerified",
                     "providerRouteVerified"
-                ) || (phoneOwnershipVerified && isVerifiedPaymentRoute(verificationStatus))
+                )
+                val inferredRouteVerified = phoneOwnershipVerified && isVerifiedPaymentRoute(verificationStatus)
+                val accountRouteVerified = when (routePurpose) {
+                    APP_USER_RECEIVE_ROUTE, REMITTANCE_FUNDING_ROUTE ->
+                        explicitAccountRouteVerified
+                    else -> explicitAccountRouteVerified || inferredRouteVerified
+                }
+                val appUserReceiveRouteVerified = when (routePurpose) {
+                    REMITTANCE_FUNDING_ROUTE -> false
+                    APP_USER_RECEIVE_ROUTE -> explicitReceiveVerified
+                    else -> explicitReceiveVerified || inferredRouteVerified
+                }
                 doc.toObject(PaymentMethod.MobileMoney::class.java)
                     ?.copy(
                         id = doc.id,
@@ -234,9 +249,11 @@ class PaymentsViewModel : ViewModel() {
                             .ifBlank { null },
                         providerResolvedName = doc.firstNonBlankString("providerResolvedName", "accountName")
                             .ifBlank { null },
-                        accountRouteVerified = routeVerified,
-                        appUserReceiveRouteVerified = routeVerified,
-                        payoutReady = doc.firstBoolean("payoutReady", "externalAccountAttached") || routeVerified
+                        accountRouteVerified = accountRouteVerified,
+                        appUserReceiveRouteVerified = appUserReceiveRouteVerified,
+                        routePurpose = routePurpose,
+                        payoutReady = doc.firstBoolean("payoutReady", "externalAccountAttached") ||
+                            appUserReceiveRouteVerified
                     )
             }
             "CARD" -> doc.toObject(PaymentMethod.CreditCard::class.java)
@@ -304,7 +321,16 @@ class PaymentsViewModel : ViewModel() {
         val hasPendingMobileRoute = _cards.value.any { method ->
             method is PaymentMethod.MobileMoney &&
                 method.phoneOwnershipVerified &&
-                !method.appUserReceiveRouteVerified
+                (
+                    isPendingAppUserMobileMoneyMethod(method) ||
+                        (
+                            isRemittanceMobileMoneyRoute(method) &&
+                                (
+                                    method.verificationStatus.trim().uppercase(Locale.US) != "VERIFIED" ||
+                                        !method.accountRouteVerified
+                                    )
+                            )
+                    )
         }
         if (hasPendingMobileRoute) {
             viewModelScope.launch { syncAfriexPayoutMethods() }
@@ -816,8 +842,12 @@ class PaymentsViewModel : ViewModel() {
         registeredName: String,
         country: String,
         dialCode: String,
-        currency: String
+        currency: String,
+        routePurpose: String = REMITTANCE_FUNDING_ROUTE
     ): PaymentMethodActionResult {
+        val normalizedPurpose = routePurpose.trim().uppercase(Locale.US).let { purpose ->
+            if (purpose == APP_USER_RECEIVE_ROUTE) APP_USER_RECEIVE_ROUTE else REMITTANCE_FUNDING_ROUTE
+        }
         val newMobileMoney = hashMapOf(
             "type" to "MOBILE_MONEY",
             "label" to "$network ($phone)",
@@ -827,7 +857,8 @@ class PaymentsViewModel : ViewModel() {
             "country" to country,
             "dialCode" to dialCode,
             "currency" to currency,
-            "isDefault" to _cards.value.isEmpty()
+            "isDefault" to _cards.value.isEmpty(),
+            "routePurpose" to normalizedPurpose
         )
         return try {
             addPaymentMethodInternal(newMobileMoney)

@@ -109,7 +109,10 @@ fun Joke.mindLoomLiveLaunchTarget(): LiveLaunchTarget? {
 /** Signed replay links are only used to renew access for the shared-link visibility mode. */
 fun Joke.mindLoomReplayShareToken(): String? {
     if (mindLoomMediaType() != JokeType.LIVE_REPLAY) return null
-    return runCatching { Uri.parse(mediaUrl).getQueryParameter("token")?.trim() }.getOrNull()
+    val fromMedia = runCatching { Uri.parse(mediaUrl).getQueryParameter("token")?.trim() }.getOrNull()
+        ?.ifBlank { null }
+    if (!fromMedia.isNullOrBlank()) return fromMedia
+    return runCatching { Uri.parse(sourceLiveShareUrl).getQueryParameter("token")?.trim() }.getOrNull()
         ?.ifBlank { null }
 }
 

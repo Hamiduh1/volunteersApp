@@ -1936,6 +1936,13 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
           request.resource.data.authorId == request.auth.uid &&
           isAllowedJokeLiveReference(request.resource.data) &&
+          (
+            !isLiveLinkedJoke(request.resource.data) ||
+            request.resource.data.mediaUrl ==
+              'https://softsolutionstech.com/live?sessionId=' +
+              request.resource.data.sourceLiveSessionId +
+              '&hostId=' + request.auth.uid
+          ) &&
           isAllowedJokeMediaUrl(request.resource.data) &&
           (!('commentsCount' in request.resource.data) || request.resource.data.commentsCount == 0) &&
           (!('likes' in request.resource.data) || request.resource.data.likes == []) &&
@@ -1953,6 +1960,23 @@ service cloud.firestore {
             (
               !request.resource.data.diff(resource.data).affectedKeys().hasAny(['mediaUrl']) ||
               isAllowedJokeMediaUrl(request.resource.data)
+            ) &&
+            (
+              !request.resource.data.diff(resource.data).affectedKeys().hasAny(['mediaUrl', 'sourceLiveShareUrl']) ||
+              !isLiveLinkedJoke(request.resource.data) ||
+              (
+                request.resource.data.mediaUrl ==
+                  'https://softsolutionstech.com/live?sessionId=' +
+                  request.resource.data.sourceLiveSessionId +
+                  '&hostId=' + request.auth.uid &&
+                (
+                  request.resource.data.get('sourceLiveShareUrl', null) == null ||
+                  request.resource.data.sourceLiveShareUrl ==
+                    'https://softsolutionstech.com/live?sessionId=' +
+                    request.resource.data.sourceLiveSessionId +
+                    '&hostId=' + request.auth.uid
+                )
+              )
             ) &&
             (
               !request.resource.data.diff(resource.data).affectedKeys().hasAny(['likes']) ||

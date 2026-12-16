@@ -72,8 +72,8 @@ android {
         // Do not lower this without a full dependency compatibility pass.
         minSdk = 26
         targetSdk = 36
-        versionCode = 28
-        versionName = "1.0.23"
+        versionCode = 29
+        versionName = "1.0.24"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Leave ABI filters unset so the Play App Bundle can ship arm32/arm64/x86
         // splits for phones, tablets, Chromebooks, and emulators.
@@ -111,7 +111,7 @@ android {
             }
             if (stripePublishableKey.isBlank()) {
                 throw GradleException(
-                    "Missing Stripe publishable key for release build. " + 
+                    "Missing Stripe publishable key for release build. " +
                         "Add STRIPE_PUBLISHABLE_KEY to local.properties or environment before generating the AAB."
                 )
             }

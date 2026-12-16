@@ -23,6 +23,13 @@ object MindLoomLivePostWriter {
         shareUrl: String,
     ): Result<Unit> {
         val user = auth.currentUser ?: return Result.failure(IllegalStateException("Sign in to post to MindLoom."))
+        if (session.viewAccessMode == LiveViewAccessMode.INVITE_ONLY ||
+            session.viewAccessMode == LiveViewAccessMode.ACCEPTED_EVENT_VOLUNTEERS
+        ) {
+            return Result.failure(
+                IllegalStateException("Invite-only and event-only streams cannot be posted to MindLoom.")
+            )
+        }
         // Shared rules accept only the canonical web link as sourceLiveShareUrl; a signed invite
         // link would also hand its token to every MindLoom reader.
         @Suppress("NAME_SHADOWING")
@@ -65,7 +72,7 @@ object MindLoomLivePostWriter {
 
     suspend fun postLiveReplay(
         session: LiveSession,
-        replayUrl: String,
+        @Suppress("UNUSED_PARAMETER") replayUrl: String = "",
     ): Result<Unit> {
         val user = auth.currentUser ?: return Result.failure(IllegalStateException("Sign in to post to MindLoom."))
         if (!session.isArchiveReady) {
@@ -81,11 +88,8 @@ object MindLoomLivePostWriter {
                 ?.trim()
                 ?.takeIf { it.isNotBlank() }
                 ?: session.hostName.trim().ifBlank { "Host" }
-            val replayReference = if (session.replayVisibility == LiveReplayVisibility.SHARED_LINK) {
-                replayUrl
-            } else {
-                canonicalReplayReference(session)
-            }
+            // Keep the durable card tokenless. Playback is reminted after the viewer opens the post.
+            val replayReference = canonicalReplayReference(session)
             val text = buildString {
                 append("Replay: ")
                 append(session.title.ifBlank { "Live Session" })
@@ -103,6 +107,7 @@ object MindLoomLivePostWriter {
                 "sourceLiveSessionId" to session.sessionId,
                 "sourceLiveHostId" to session.hostId,
                 "sourceReplayVisibility" to session.replayVisibility.raw,
+                "sourceLiveShareUrl" to replayReference,
                 "status" to "ACTIVE",
                 "likes" to emptyList<String>(),
                 "commentsCount" to 0,

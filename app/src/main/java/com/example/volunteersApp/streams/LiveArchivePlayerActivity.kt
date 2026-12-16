@@ -70,6 +70,8 @@ import com.example.volunteersApp.ui.theme.VolunteersAppTheme
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.firestore
+import com.google.firebase.functions.FirebaseFunctionsException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 
@@ -96,19 +98,31 @@ class LiveArchivePlayerActivity : ComponentActivity() {
                     onBack = { finish() },
                     loadReplayUrl = { callback ->
                         lifecycleScope.launch {
-                            runCatching {
-                                LiveRepository.createLiveReplayAccessLink(
-                                    sessionId = sessionId,
-                                    shareAccessToken = shareAccessToken,
-                                )
-                            }.onSuccess(callback).onFailure {
-                                Toast.makeText(
-                                    this@LiveArchivePlayerActivity,
-                                    "We couldn't open this replay. Refresh and try again.",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                                finish()
+                            var lastError: Throwable? = null
+                            repeat(24) { attempt ->
+                                val minted = runCatching {
+                                    LiveRepository.createLiveReplayAccessLink(
+                                        sessionId = sessionId,
+                                        shareAccessToken = shareAccessToken,
+                                    )
+                                }
+                                minted.onSuccess {
+                                    callback(it)
+                                    return@launch
+                                }
+                                lastError = minted.exceptionOrNull()
+                                if (!isRetryableReplayMintFailure(lastError) || attempt == 23) {
+                                    return@repeat
+                                }
+                                delay(5_000)
                             }
+                            Toast.makeText(
+                                this@LiveArchivePlayerActivity,
+                                lastError?.localizedMessage?.takeIf { it.isNotBlank() }
+                                    ?: "We couldn't open this replay. Refresh and try again.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            finish()
                         }
                     }
                 )
@@ -124,6 +138,17 @@ class LiveArchivePlayerActivity : ComponentActivity() {
 }
 
 private const val CHAT_REPLAY_LIMIT = 300L
+
+private fun isRetryableReplayMintFailure(error: Throwable?): Boolean {
+    if (error is FirebaseFunctionsException) {
+        if (error.code == FirebaseFunctionsException.Code.FAILED_PRECONDITION) return true
+        val message = error.message.orEmpty()
+        return message.contains("not ready", ignoreCase = true) ||
+            message.contains("still being prepared", ignoreCase = true)
+    }
+    val message = error?.localizedMessage.orEmpty()
+    return message.contains("not ready", ignoreCase = true)
+}
 
 /** YouTube-style watch page: 16:9 player on top, details and actions underneath. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -206,7 +231,7 @@ private fun LiveArchivePlayerScreen(
                 shareBusy = true
                 runCatching {
                     when {
-                        isHost -> LiveRepository.createLiveReplayAccessLink(sessionId, purpose = "share")
+                        isHost -> LiveRepository.createLiveShareAccessLink(sessionId, kind = "replay")
                         publicReplayUrl != null -> publicReplayUrl
                         else -> throw IllegalStateException("Only the host can share this replay.")
                     }
@@ -227,11 +252,7 @@ private fun LiveArchivePlayerScreen(
                     if (current.replayVisibility == LiveReplayVisibility.OWNER_ONLY) {
                         throw IllegalStateException("Change replay visibility before posting it to MindLoom.")
                     }
-                    val replayUrl = LiveRepository.createLiveReplayAccessLink(
-                        sessionId = current.sessionId,
-                        purpose = if (current.replayVisibility == LiveReplayVisibility.SHARED_LINK) "share" else null,
-                    )
-                    MindLoomLivePostWriter.postLiveReplay(current, replayUrl).getOrThrow()
+                    MindLoomLivePostWriter.postLiveReplay(current).getOrThrow()
                 }.onSuccess {
                     Toast.makeText(context, "Replay posted to MindLoom.", Toast.LENGTH_SHORT).show()
                 }.onFailure { error ->

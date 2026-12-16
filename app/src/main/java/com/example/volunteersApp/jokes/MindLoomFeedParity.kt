@@ -794,7 +794,11 @@ fun MindLoomFeedPostCard(
                     .clickable {
                         when (mediaType) {
                             JokeType.LIVE_SESSION -> launchLive(joke.mindLoomLiveLaunchTarget())
-                            JokeType.LIVE_REPLAY -> launchReplay(joke.mindLoomLiveSessionId(), joke.authorName)
+                            JokeType.LIVE_REPLAY -> launchReplay(
+                                joke.mindLoomLiveSessionId(),
+                                joke.authorName,
+                                joke.mindLoomReplayShareToken(),
+                            )
                             JokeType.DOCUMENT -> {
                                 val url = joke.mediaUrl
                                 if (!url.isNullOrBlank()) {

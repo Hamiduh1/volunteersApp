@@ -1034,6 +1034,7 @@ class TransactViewModel : ViewModel() {
     }
 
     private fun isVerifiedMobileMoneyFundingMethod(method: PaymentMethod.MobileMoney): Boolean {
+        if (!isRemittanceMobileMoneyRoute(method)) return false
         val verificationStatus = method.verificationStatus.trim().uppercase(Locale.US)
         if (!method.phoneOwnershipVerified || verificationStatus != "VERIFIED") return false
         return afriexMobileMoneyDepositAvailability(method.country) == AfriexRailAvailability.LIVE
@@ -1499,35 +1500,7 @@ class TransactViewModel : ViewModel() {
                         "recipientDetailsConfirmed" to true,
                     ),
                 ) ?: throw IllegalStateException("The recipient could not be verified. Try again.")
-                fun text(key: String): String? = (result[key] as? String)?.trim()?.takeIf { it.isNotEmpty() }
-                fun millis(key: String): Long? = (result[key] as? Number)?.toLong()?.takeIf { it > 0L }
-                val refreshed = beneficiary.copy(
-                    name = text("recipientName") ?: beneficiary.name,
-                    phone = text("phone") ?: beneficiary.phone,
-                    network = text("institutionName") ?: beneficiary.network,
-                    country = text("country") ?: beneficiary.country,
-                    type = text("type") ?: beneficiary.type,
-                    mobileNumber = text("mobileNumber") ?: beneficiary.mobileNumber,
-                    accountNumber = text("accountNumber") ?: beneficiary.accountNumber,
-                    institutionCode = text("institutionCode") ?: beneficiary.institutionCode,
-                    bankName = text("bankName") ?: beneficiary.bankName,
-                    swiftCode = text("swiftCode") ?: beneficiary.swiftCode,
-                    routingCode = text("routingCode") ?: beneficiary.routingCode,
-                    verificationStatus = text("verificationStatus") ?: beneficiary.verificationStatus,
-                    providerResolvedName = text("providerResolvedName") ?: beneficiary.providerResolvedName,
-                    recipientDetailsConfirmed = result["recipientDetailsConfirmed"] as? Boolean
-                        ?: beneficiary.recipientDetailsConfirmed,
-                    recipientNameConfirmationSource = text("recipientNameConfirmationSource")
-                        ?: beneficiary.recipientNameConfirmationSource,
-                    recipientNameConfirmedAtMs = millis("recipientNameConfirmedAtMs")
-                        ?: beneficiary.recipientNameConfirmedAtMs,
-                    accountNameVerified = result["accountNameVerified"] as? Boolean ?: beneficiary.accountNameVerified,
-                    accountRouteVerified = result["accountRouteVerified"] as? Boolean ?: beneficiary.accountRouteVerified,
-                    providerRouteValidation = text("providerRouteValidation") ?: beneficiary.providerRouteValidation,
-                    isVerified = result["isVerified"] as? Boolean ?: beneficiary.isVerified,
-                    providerVerifiedAtMs = millis("providerVerifiedAtMs") ?: beneficiary.providerVerifiedAtMs,
-                    recipientIdentityKey = text("recipientIdentityKey") ?: beneficiary.recipientIdentityKey,
-                )
+                val refreshed = beneficiary.applySavedVerificationResult(result)
                 // Afriex outage: the server keeps the recipient pending (not
                 // verified). This is a retry notice, not a failure to add it again.
                 if (afriexBeneficiaryDestinationRoute(refreshed.type) == "MOBILE_MONEY" &&
@@ -1538,15 +1511,26 @@ class TransactViewModel : ViewModel() {
                 }
                 // Outside NG/GH, Afriex resolve confirms the route only (no
                 // recipient name). Customer confirmation + route proof is enough.
-                if (!refreshed.hasReusableProviderVerificationProof()) {
-                    throw IllegalStateException(
-                        "This saved recipient could not be verified. Add it again with the current details."
+                if (!refreshed.hasReusableProviderVerificationProof() &&
+                    !(refreshed.isVerified && refreshed.accountRouteVerified)
+                ) {
+                    onComplete(
+                        null,
+                        "We could not confirm this saved recipient yet. Try Confirm & verify again.",
                     )
+                    return@launch
                 }
+                auth.currentUser?.uid?.let(::loadBeneficiaries)
                 onComplete(refreshed, null)
             } catch (e: Exception) {
                 Log.e("TransactVM", "Saved recipient verification refresh failed", e)
-                onComplete(null, e.message ?: "We could not verify this saved recipient. Add it again.")
+                val message = (e as? com.google.firebase.functions.FirebaseFunctionsException)
+                    ?.message
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: e.message?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: "We could not verify this saved recipient. Try Confirm & verify again."
+                onComplete(null, message)
             }
         }
     }

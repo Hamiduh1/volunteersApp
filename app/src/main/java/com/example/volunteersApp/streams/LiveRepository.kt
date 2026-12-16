@@ -12,6 +12,11 @@ import java.net.URLEncoder
 /** A live RTC token plus the Agora uid it was minted for; the channel must be joined with [uid]. */
 data class LiveRtcCredentials(val token: String, val uid: Int)
 
+data class LiveShareGrantResult(
+    val granted: Boolean,
+    val state: String,
+)
+
 object LiveRepository {
 
     /**
@@ -98,30 +103,42 @@ object LiveRepository {
                     connection.errorStream
                 })?.bufferedReader()?.use { it.readText() }.orEmpty()
                 val json = runCatching { JSONObject(body) }.getOrNull()
-                LiveShareAccessResolution(
-                    valid = json?.optBoolean("valid", false) == true,
-                    sessionId = json?.optString("sessionId").orEmpty(),
-                    hostId = json?.optString("hostId").orEmpty(),
-                    status = json?.optString("status").orEmpty(),
-                    title = json?.optString("title").orEmpty(),
-                    replayReady = json?.optBoolean("replayReady", false) == true,
-                    purpose = json?.optString("purpose").orEmpty()
-                        .ifBlank { json?.optString("accessType").orEmpty() },
-                )
+                parseLiveShareAccessResolution(json, statusCode in 200..299)
             } finally {
                 connection.disconnect()
             }
         }
 
     /** Host-only signed link for app + web live viewing (`/live?...`). */
-    suspend fun createLiveShareAccessLink(sessionId: String): String =
-        extractUrl(
+    suspend fun createLiveShareAccessLink(sessionId: String, kind: String? = null): String {
+        val data = hashMapOf<String, Any>("sessionId" to sessionId)
+        kind?.trim()?.takeIf { it.isNotBlank() }?.let { data["kind"] = it }
+        return extractUrl(
             FunctionsClient.callMap(
                 CallableFunction.CREATE_LIVE_SHARE_ACCESS_LINK,
-                mapOf("sessionId" to sessionId)
+                data
             ),
             "live share"
         )
+    }
+
+    /**
+     * Invite-only and followers-only share-link viewers cannot read the session until
+     * the server writes `invited_viewers/{uid}`. Call this before Firestore listeners.
+     */
+    suspend fun grantLiveShareViewerAccess(sessionId: String, shareAccessToken: String): LiveShareGrantResult {
+        val resultMap = FunctionsClient.callMap(
+            CallableFunction.GRANT_LIVE_SHARE_VIEWER_ACCESS,
+            mapOf(
+                "sessionId" to sessionId,
+                "shareAccessToken" to shareAccessToken,
+            )
+        ) ?: throw IllegalStateException("No invite access response from server.")
+        return LiveShareGrantResult(
+            granted = resultMap["granted"] as? Boolean ?: false,
+            state = (resultMap["state"] as? String).orEmpty(),
+        )
+    }
 
     /** Short-lived replay URL. Shared-link viewers present the signed replay token for renewal. */
     suspend fun createLiveReplayAccessLink(

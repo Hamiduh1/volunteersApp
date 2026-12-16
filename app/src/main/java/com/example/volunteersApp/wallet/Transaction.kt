@@ -243,6 +243,76 @@ internal fun DocumentSnapshot.toSharedBeneficiary(): Beneficiary {
     )
 }
 
+/** Applies a callable verification payload onto a saved recipient without dropping proof fields. */
+internal fun Beneficiary.applySavedVerificationResult(result: Map<*, *>): Beneficiary {
+    fun text(vararg keys: String): String? = keys
+        .asSequence()
+        .mapNotNull { key -> result[key] as? String }
+        .map { value -> value.trim() }
+        .firstOrNull { value -> value.isNotEmpty() }
+
+    fun flag(key: String, fallback: Boolean): Boolean = when (val value = result[key]) {
+        is Boolean -> value
+        is Number -> value.toInt() != 0
+        is String -> value.equals("true", ignoreCase = true)
+        else -> fallback
+    }
+
+    fun millis(vararg keys: String): Long = keys.asSequence()
+        .mapNotNull { key ->
+            when (val value = result[key]) {
+                is Number -> value.toLong()
+                is Timestamp -> value.toDate().time
+                is Date -> value.time
+                is Map<*, *> -> {
+                    val seconds = (value["_seconds"] ?: value["seconds"]) as? Number
+                    seconds?.toLong()?.times(1000L)
+                }
+                else -> null
+            }
+        }
+        .firstOrNull { value -> value > 0L }
+        ?: 0L
+
+    val confirmedAtMs = millis(
+        "recipientNameConfirmedAtMs",
+        "recipientNameConfirmedAt",
+        "recipientConfirmedAtMs",
+        "recipientConfirmedAt",
+    )
+    val verifiedAtMs = millis(
+        "providerVerifiedAtMs",
+        "providerVerifiedAt",
+        "verifiedAtMs",
+        "verifiedAt",
+    )
+    return copy(
+        name = text("recipientName", "name") ?: name,
+        phone = text("phone", "mobileNumber") ?: phone,
+        network = text("institutionName", "network") ?: network,
+        country = text("country") ?: country,
+        type = text("type") ?: type,
+        mobileNumber = text("mobileNumber", "phone") ?: mobileNumber,
+        accountNumber = text("accountNumber") ?: accountNumber,
+        institutionCode = text("institutionCode") ?: institutionCode,
+        bankName = text("bankName") ?: bankName,
+        swiftCode = text("swiftCode") ?: swiftCode,
+        routingCode = text("routingCode") ?: routingCode,
+        verificationStatus = text("verificationStatus") ?: verificationStatus,
+        providerResolvedName = text("providerResolvedName") ?: providerResolvedName,
+        recipientDetailsConfirmed = flag("recipientDetailsConfirmed", recipientDetailsConfirmed),
+        recipientNameConfirmationSource = text("recipientNameConfirmationSource")
+            ?: recipientNameConfirmationSource,
+        recipientNameConfirmedAtMs = confirmedAtMs.takeIf { it > 0L } ?: recipientNameConfirmedAtMs,
+        accountNameVerified = flag("accountNameVerified", accountNameVerified),
+        accountRouteVerified = flag("accountRouteVerified", accountRouteVerified),
+        providerRouteValidation = text("providerRouteValidation") ?: providerRouteValidation,
+        isVerified = flag("isVerified", isVerified),
+        providerVerifiedAtMs = verifiedAtMs.takeIf { it > 0L } ?: providerVerifiedAtMs,
+        recipientIdentityKey = text("recipientIdentityKey") ?: recipientIdentityKey,
+    )
+}
+
 /** Matches the server proof contract used for a saved payout route. */
 internal fun Beneficiary.hasReusableProviderVerificationProof(): Boolean {
     // A verified-looking draft is not a saved recipient and must never opt into

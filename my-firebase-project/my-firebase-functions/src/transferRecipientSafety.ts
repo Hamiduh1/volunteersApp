@@ -11,10 +11,10 @@ export const MM_RESOLVE_UNAVAILABLE_CUSTOMER_CONFIRMED =
 
 /**
  * Match Afriex's documented "no name enquiry in this country" resolve response.
- * Docs example: "Account name lookup is not available for mobile money in
- * this country" (HTTP 400). Support also describes this as recipient name
- * enquiry limited to NG/GH — other corridors validate route only and do not
- * return recipientName.
+ * Docs: a country with no account name lookup returns 400. Support confirmed
+ * recipient name enquiry is limited to NG/GH; other corridors validate the
+ * route only and do not return recipientName. Afriex previously answered the
+ * same no-name case with 500, and name-lookup provider failures now return 503.
  * @param {number | null} status Provider HTTP status.
  * @param {string} message Provider message, kept out of logs by the caller.
  * @return {boolean} Whether this is the documented unsupported-name response.
@@ -22,7 +22,7 @@ export const MM_RESOLVE_UNAVAILABLE_CUSTOMER_CONFIRMED =
 export const isAfriexNameLookupUnavailable = (
   status: number | null, message: string
 ): boolean => {
-  if (status !== 400) return false;
+  if (status !== 400 && status !== 500 && status !== 503) return false;
   const token = message.toLowerCase().replace(/[^a-z0-9]+/g, "");
   // An invalid account/number is a destination reject, even if the provider
   // also mentions name lookup or name enquiry in the same 400 body.
@@ -113,9 +113,22 @@ export const mobileMoneyResolutionFallback = (params: {
     if (params.allowCustomerConfirmation) return "CUSTOMER_CONFIRMATION";
     return params.allowOutageFallback ? "PENDING" : "REJECT";
   }
-  // Registration may keep a pending draft when resolve is down or the live
-  // key cannot call payment-method/resolve yet. Transfer/send still fail
-  // closed because accountRouteVerified stays false.
+  // Afriex name enquiry is NG/GH only. Outside those corridors a resolve 5xx
+  // is the name-lookup provider failing, not proof the number is invalid.
+  // Sender confirmation completes verification; payout still validates later.
+  if (
+    params.allowCustomerConfirmation &&
+    /^[A-Z]{2}$/.test(country) &&
+    !["NG", "GH"].includes(country) &&
+    [
+      "AFRIEX_RESOLUTION_UPSTREAM_UNAVAILABLE",
+      "AFRIEX_RESOLUTION_TEMPORARILY_UNAVAILABLE",
+    ].includes(failure)
+  ) {
+    return "CUSTOMER_CONFIRMATION";
+  }
+  // NG/GH still need a live name. Registration may keep a pending draft when
+  // resolve is down or the live key cannot call payment-method/resolve yet.
   if (params.allowOutageFallback && [
     "AFRIEX_RESOLUTION_UPSTREAM_UNAVAILABLE",
     "AFRIEX_RESOLUTION_TEMPORARILY_UNAVAILABLE",
@@ -241,24 +254,12 @@ export const canReuseSavedMobileMoneyVerification = (stored: {
   isVerified?: unknown;
   accountRouteVerified?: unknown;
 }): boolean => {
+  // Pending drafts and outage-confirmed records are not live route proof.
+  // Any other verified saved mobile-money route can skip a second Afriex
+  // lookup at send time, including Uganda no-name confirmations.
   if (hasPendingMobileMoneyRoute(stored)) return false;
   const routeValidation = String(stored.providerRouteValidation || "")
     .trim()
     .toUpperCase();
-  if (routeValidation === MM_RESOLVE_UNAVAILABLE_CUSTOMER_CONFIRMED) {
-    return false;
-  }
-  const status = String(stored.verificationStatus || "").trim().toUpperCase();
-  // Full name enquiry confirmation (NG/GH) or a live route-only resolve.
-  if (status === "VERIFIED_AFRIEX_NAME_CONFIRMED") return true;
-  if (routeValidation === "AFRIEX_RESOLVED") return true;
-  if (
-    routeValidation === MM_NAME_LOOKUP_UNAVAILABLE &&
-    status === "VERIFIED_AFRIEX_ROUTE_CUSTOMER_CONFIRMED"
-  ) {
-    return true;
-  }
-  // Legacy exact VERIFIED with no outage marker.
-  if (status === "VERIFIED" && !routeValidation) return true;
-  return false;
+  return routeValidation !== MM_RESOLVE_UNAVAILABLE_CUSTOMER_CONFIRMED;
 };
