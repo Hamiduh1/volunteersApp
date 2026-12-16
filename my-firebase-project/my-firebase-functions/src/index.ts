@@ -4,6 +4,7 @@
 //  IMPORTS & INITIALIZATION
 // =============================================================================
 import axios from "axios";
+import {nextSandboxRemittanceState, SandboxRemittanceAction, SandboxRemittanceState} from "./afriexUsRemittanceCollection.js";
 import {createHash, createPublicKey, createVerify, randomInt, timingSafeEqual} from "crypto";
 import * as http2 from "http2";
 import * as admin from "firebase-admin";
@@ -6852,7 +6853,7 @@ const AFRIEX_CHECKOUT_CHANNELS = new Set([
   "CARD",
 ]);
 
-const getAfriexSandboxCheckoutConfiguration = (): {
+const getAfriexSandboxCheckoutConfiguration = (usCardTest = false): {
   amountMinor: number;
   channels: string[];
   currency: string;
@@ -6865,7 +6866,7 @@ const getAfriexSandboxCheckoutConfiguration = (): {
       "AFRIEX_CHECKOUT_TEST_AMOUNT_MINOR must be an integer of at least 100."
     );
   }
-  const currency = String(process.env.AFRIEX_CHECKOUT_TEST_CURRENCY || "").trim().toUpperCase();
+  const currency = usCardTest ? "USD" : String(process.env.AFRIEX_CHECKOUT_TEST_CURRENCY || "").trim().toUpperCase();
   if (!/^[A-Z]{3}$/.test(currency)) {
     throw new functions.https.HttpsError(
       "failed-precondition",
@@ -6888,7 +6889,7 @@ const getAfriexSandboxCheckoutConfiguration = (): {
       "AFRIEX_CHECKOUT_REDIRECT_URL must be an HTTPS URL without embedded credentials."
     );
   }
-  const channels = String(process.env.AFRIEX_CHECKOUT_TEST_CHANNELS || "VIRTUAL_BANK_ACCOUNT")
+  const channels = String(usCardTest ? "CARD" : process.env.AFRIEX_CHECKOUT_TEST_CHANNELS || "VIRTUAL_BANK_ACCOUNT")
     .split(",")
     .map((channel) => channel.trim().toUpperCase())
     .filter((channel) => channel.length > 0);
@@ -6949,7 +6950,7 @@ const assertTrustedAfriexCheckoutUrl = (checkoutUrl: string): void => {
  * reconciliation is implemented with verified checkout events.
  */
 export const createAfriexSandboxCheckoutSession = functions.runWith({enforceAppCheck: true})
-  .https.onCall(async (_data, context) => {
+  .https.onCall(async (data, context) => {
     const ownerUid = await assertOwnerCaller(context);
     const config = resolveAfriexBusinessApiConfig();
     if (config.environment !== "sandbox") {
@@ -6958,12 +6959,17 @@ export const createAfriexSandboxCheckoutSession = functions.runWith({enforceAppC
         "Hosted checkout UAT is sandbox-only until Afriex enables it in production."
       );
     }
-    const checkoutConfig = getAfriexSandboxCheckoutConfiguration();
+    const request = (data || {}) as Record<string, unknown>;
+    const usCardTest = request["usCardTest"] === true;
+    const checkoutConfig = getAfriexSandboxCheckoutConfiguration(usCardTest);
     const ownerSnap = await db.collection("users").doc(ownerUid).get();
     const customer = getAfriexCheckoutCustomer(
       (ownerSnap.data() || {}) as Record<string, unknown>,
       (context.auth?.token || {}) as Record<string, unknown>
     );
+    if (usCardTest && customer.countryCode !== "US") {
+      throw new functions.https.HttpsError("failed-precondition", "The USD card test requires a US owner profile.");
+    }
     const checkoutRef = db.collection("afriex_checkout_sessions").doc();
     const merchantReference = `volunteersapp-${checkoutRef.id}`;
     const timestamp = admin.firestore.Timestamp.now();
@@ -7027,6 +7033,93 @@ export const createAfriexSandboxCheckoutSession = functions.runWith({enforceAppC
       });
       throw new functions.https.HttpsError("unavailable", `Afriex sandbox checkout failed: ${message}`);
     }
+  });
+
+/** Customer-flow checkout experiment. Never creates or releases a payout. */
+export const createUsCardRemittanceSandboxCheckout = functions.runWith({enforceAppCheck: true})
+  .https.onCall(async (data, context) => {
+    const uid = await assertAccountVerified(context);
+    const config = resolveAfriexBusinessApiConfig();
+    if (config.environment !== "sandbox") {
+      throw new functions.https.HttpsError("failed-precondition", "This customer checkout test requires sandbox.");
+    }
+    const request = (data || {}) as Record<string, unknown>;
+    const beneficiaryId = asNonEmptyString(request["beneficiaryId"]);
+    if (!beneficiaryId || !/^[A-Za-z0-9_-]{8,128}$/.test(beneficiaryId)) {
+      throw new functions.https.HttpsError("invalid-argument", "Select a saved mobile money recipient.");
+    }
+    const userSnap = await db.collection("users").doc(uid).get();
+    const customer = getAfriexCheckoutCustomer(
+      (userSnap.data() || {}) as Record<string, unknown>,
+      (context.auth?.token || {}) as Record<string, unknown>
+    );
+    if (customer.countryCode !== "US") {
+      throw new functions.https.HttpsError("failed-precondition", "This test requires a US profile.");
+    }
+    const beneficiarySnap = await db.collection("users").doc(uid).collection("beneficiaries").doc(beneficiaryId).get();
+    const beneficiary = beneficiarySnap.data() || {};
+    const type = String(beneficiary.type || "MOBILE_MONEY").trim().toUpperCase();
+    if (!beneficiarySnap.exists || type !== "MOBILE_MONEY" ||
+        !hasServerIssuedBeneficiaryProof(beneficiary) || hasPendingMobileMoneyRoute(beneficiary)) {
+      throw new functions.https.HttpsError("failed-precondition", "Select a verified mobile money recipient for the test.");
+    }
+    const checkoutConfig = getAfriexSandboxCheckoutConfiguration(true);
+    const checkoutRef = db.collection("afriex_checkout_sessions").doc();
+    const merchantReference = `volunteersapp-${checkoutRef.id}`;
+    const timestamp = admin.firestore.Timestamp.now();
+    await checkoutRef.create({
+      checkoutId: checkoutRef.id, merchantReference, ownerUid: uid, beneficiaryId,
+      amountMinor: checkoutConfig.amountMinor, currency: "USD", channels: ["CARD"],
+      environment: "sandbox", status: "CREATING", purpose: "CUSTOMER_CHECKOUT_TEST_ONLY",
+      settlementStatus: "PENDING_PROVIDER_CONFIRMATION", createdAt: timestamp, updatedAt: timestamp,
+    });
+    try {
+      const response = await axios.post(`${config.baseUrl}/checkout-session`, {
+        amount: checkoutConfig.amountMinor, currency: "USD", merchantReference,
+        redirectUrl: checkoutConfig.redirectUrl, customer, channels: ["CARD"],
+        metadata: {volunteersAppCheckoutId: checkoutRef.id},
+      }, {headers: config.headers, timeout: config.timeoutMs});
+      const root = response.data && typeof response.data === "object" ? response.data as Record<string, unknown> : {};
+      const result = root.data && typeof root.data === "object" ? root.data as Record<string, unknown> : root;
+      const checkoutUrl = asNonEmptyString(result.checkoutUrl) || "";
+      assertTrustedAfriexCheckoutUrl(checkoutUrl);
+      await checkoutRef.update({status: "CREATED", simulationState: "COLLECTION_PENDING", checkoutUrlHash: createHash("sha256").update(checkoutUrl).digest("hex"), updatedAt: admin.firestore.Timestamp.now()});
+      return {checkoutId: checkoutRef.id, checkoutUrl, merchantReference, amountMinor: checkoutConfig.amountMinor, currency: "USD", simulationState: "COLLECTION_PENDING"};
+    } catch (error) {
+      await checkoutRef.update({status: "CREATE_FAILED", updatedAt: admin.firestore.Timestamp.now()});
+      functions.logger.warn("Sandbox customer checkout creation failed", {checkoutId: checkoutRef.id});
+      throw new functions.https.HttpsError("unavailable", "The sandbox checkout could not be created. Try again later.");
+    }
+  });
+
+/** A sandbox-only mock. It never consumes provider events or initiates a payout. */
+export const advanceUsCardRemittanceSandboxSimulation = functions.runWith({enforceAppCheck: true})
+  .https.onCall(async (data, context) => {
+    const uid = await assertAccountVerified(context);
+    if (resolveAfriexBusinessApiConfig().environment !== "sandbox") {
+      throw new functions.https.HttpsError("failed-precondition", "Simulation requires sandbox.");
+    }
+    const request = (data || {}) as Record<string, unknown>;
+    const checkoutId = asNonEmptyString(request.checkoutId);
+    const action = asNonEmptyString(request.action) as SandboxRemittanceAction | undefined;
+    if (!checkoutId || !/^[A-Za-z0-9_-]{8,128}$/.test(checkoutId) || !action ||
+        !["COLLECTION_SUCCEEDS", "COLLECTION_FAILS", "PAYOUT_SUCCEEDS", "PAYOUT_FAILS"].includes(action)) {
+      throw new functions.https.HttpsError("invalid-argument", "Invalid sandbox simulation request.");
+    }
+    const ref = db.collection("afriex_checkout_sessions").doc(checkoutId);
+    return db.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      const stored = snapshot.data() || {};
+      if (!snapshot.exists || stored.ownerUid !== uid || stored.environment !== "sandbox" ||
+          stored.purpose !== "CUSTOMER_CHECKOUT_TEST_ONLY" || !stored.simulationState) {
+        throw new functions.https.HttpsError("not-found", "Sandbox checkout test not found.");
+      }
+      const state = String(stored.simulationState || "") as SandboxRemittanceState;
+      const next = nextSandboxRemittanceState(state, action);
+      if (!next) throw new functions.https.HttpsError("failed-precondition", "This simulated step is no longer available.");
+      transaction.update(ref, {simulationState: next, simulationUpdatedAt: admin.firestore.Timestamp.now()});
+      return {checkoutId, simulationState: next, amountMinor: stored.amountMinor, currency: "USD", simulated: true};
+    });
   });
 
 export const ownerSaveFeeSettings = functions.runWith({enforceAppCheck: true})
