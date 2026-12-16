@@ -137,13 +137,13 @@ private val afriexBankPayoutProviderCatalogIsos = setOf(
 /**
  * Local-bank countries approved for this product's current Afriex account.
  *
- * The provider documentation is broader than the production agreement. Keep
- * the Android picker aligned with the server's explicit production allowlist
- * so a customer is not allowed to complete a recipient form that Functions
- * must reject before funding. SWIFT remains a separately selected rail.
+ * Schedule 1 prices EG/GH/KE/NG/ZA. United States local bank is the sixth
+ * approved corridor: it settles in USD and is identified by ABA routing
+ * number. Live quotes, including a successful omitted provider fee of 0,
+ * remain the price authority. SWIFT stays a separately selected rail.
  */
 private val afriexLocalBankProductPayoutIsos = setOf(
-    "EG", "GH", "KE", "NG", "ZA"
+    "EG", "GH", "KE", "NG", "US", "ZA"
 )
 
 /** Afriex local-bank settlement currencies; SWIFT settlement is always USD. */
@@ -233,6 +233,15 @@ fun afriexSwiftPayoutLiveCountries(): List<String> =
 /** Local bank only — excludes SWIFT-only corridors. */
 fun afriexLocalBankPayoutLiveCountries(): List<String> =
     afriexBankPayoutLiveCountries()
+
+/**
+ * App User local-bank receive picker. United States stays available even if a
+ * later send allowlist is narrower, matching the iOS receive-bank union.
+ */
+fun afriexLocalBankReceiveCountries(): List<String> =
+    (afriexLocalBankPayoutLiveCountries() + listOfNotNull(displayCountryNameForIso("US")))
+        .distinctBy { it.lowercase(Locale.US) }
+        .sortedWith(String.CASE_INSENSITIVE_ORDER)
 
 /**
  * Countries available in the selected bank rail's recipient form.

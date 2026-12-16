@@ -1596,7 +1596,12 @@ class TransactViewModel : ViewModel() {
                     beneficiary.providerVerifiedAtMs > 0L &&
                         beneficiary.recipientNameConfirmedAtMs > 0L &&
                         !beneficiary.recipientNameConfirmationSource.isNullOrBlank()
-                if (isAfriexLocalBankPayoutCountry(beneficiary.country)) {
+                // Keep the current US SWIFT send path. United States also has
+                // local-bank delivery, so SWIFT recipients there stay on SWIFT.
+                if (
+                    isAfriexLocalBankPayoutCountry(beneficiary.country) &&
+                    normalizeGlobalCountryIso(beneficiary.country) != "US"
+                ) {
                     _uiState.update {
                         it.copy(
                             error = "${beneficiary.country} uses Local Bank delivery. Re-add this recipient as a Local Bank recipient before sending.",
@@ -1789,6 +1794,8 @@ class TransactViewModel : ViewModel() {
             // Match bank first so a bank route is never labelled mobile money.
             raw.contains("afriex bank provider fee") ->
                 "Bank transfers to this country need an agreed fee configured before they can be quoted."
+            raw.contains("afriex swift provider fee") ->
+                "SWIFT transfers to this country need an agreed fee configured before they can be quoted."
             raw.contains("agreed msa mobile money fee") ||
                 ((raw.contains("provider fee") || raw.contains("mobile-money provider fee")) &&
                     raw.contains("not configured")) ->
@@ -4165,13 +4172,16 @@ class TransactViewModel : ViewModel() {
         recipientCountry: String?,
     ): WalletTransferQuote? {
         if (quote == null) return null
+        // A successful live quote, including a US bank fee of 0, is authoritative.
+        if (quote.corridorFee != null) {
+            return quote.withCorridorFee(feeUsd = quote.corridorFee, sendAmount = amount)
+        }
         val catalogFee = TransferCorridorFeeCatalog.lookupTransferFeeUsd(
             countryRaw = recipientCountry,
             route = destinationRoute,
             amountUsd = amount,
         )
-        val fee = quote.corridorFee ?: catalogFee
-        return quote.withCorridorFee(feeUsd = fee, sendAmount = amount)
+        return quote.withCorridorFee(feeUsd = catalogFee, sendAmount = amount)
     }
 
 }

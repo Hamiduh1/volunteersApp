@@ -1555,7 +1555,7 @@ private fun AddBankReceiveRouteDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     // Only Nigeria and Ghana banks return the holder name; elsewhere the member confirms the account is theirs.
-    val countries = remember { afriexLocalBankPayoutLiveCountries() }
+    val countries = remember { afriexLocalBankReceiveCountries() }
     var selectedCountry by remember { mutableStateOf(countries.firstOrNull().orEmpty()) }
     var accountHolderName by remember { mutableStateOf("") }
     var accountNumber by remember { mutableStateOf("") }

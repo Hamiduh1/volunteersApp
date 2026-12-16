@@ -82,15 +82,19 @@ class TransferCorridorFeeCatalogTest {
     fun bankPayoutsStayWithinThePricedProductScope() {
         val countries = afriexBankPayoutLiveCountries()
 
-        assertEquals(5, countries.size)
+        assertEquals(6, countries.size)
         assertTrue("Nigeria" in countries)
         assertTrue("Ghana" in countries)
         assertTrue("Kenya" in countries)
         assertTrue("South Africa" in countries)
         assertTrue("Egypt" in countries)
-        assertFalse("United States" in countries)
+        assertTrue("United States" in countries)
+        assertTrue("United States" in afriexLocalBankReceiveCountries())
         assertEquals(1.40, TransferCorridorFeeCatalog.lookupTransferFeeUsd("Ghana", "BANK"), 0.001)
         assertEquals(1.60, TransferCorridorFeeCatalog.lookupTransferFeeUsd("Egypt", "BANK"), 0.001)
+        // US bank provider commercial comes from the live quote. A successful
+        // omitted fee is 0; the catalog must not invent a Schedule 1 amount.
+        assertEquals(0.0, TransferCorridorFeeCatalog.lookupTransferFeeUsd("United States", "BANK"), 0.001)
     }
 
     @Test

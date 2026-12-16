@@ -54,4 +54,34 @@ class TransferPayloadTest {
         assertEquals("saved-recipient-id", nested["id"])
         assertEquals(true, request["reuseSavedRecipientVerification"])
     }
+
+    @Test
+    fun successfulUsBankQuoteKeepsAnOmittedProviderFeeAsZero() {
+        val quote = WalletTransferQuote.fromMap(
+            mapOf(
+                "quoteId" to "quote-us-bank",
+                "amount" to 25.0,
+                "fxRate" to 1.0,
+                "recipientAmount" to 25.0,
+                "recipientCurrency" to "USD",
+                "transferFeeUsd" to 0.0,
+                "transferFeeAmount" to 0.0,
+                "providerFeeUsd" to 0.0,
+                "ownerFeeUsd" to 0.0,
+                "topUpFeeUsd" to 0.50,
+                "fundingFeeAmount" to 0.50,
+                "totalFee" to 0.50,
+                "corridorFee" to 0.50,
+                "totalDebit" to 25.50,
+                "debitCurrency" to "USD",
+            )
+        )
+
+        assertEquals(0.50, quote?.corridorFee ?: -1.0, 0.001)
+        assertEquals(0.0, quote?.transferFeeAmount ?: -1.0, 0.001)
+        assertEquals(0.0, quote?.customerTransferFee() ?: -1.0, 0.001)
+        assertEquals(0.50, quote?.customerTopUpFee() ?: -1.0, 0.001)
+        assertEquals(0.50, quote?.customerTotalFee() ?: -1.0, 0.001)
+        assertEquals(25.50, quote?.resolvedTotalDebit(25.0) ?: -1.0, 0.001)
+    }
 }
