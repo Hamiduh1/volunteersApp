@@ -29,6 +29,22 @@ object WalletProductReleasePolicy {
             "Transfers, balance, and payout history in one place."
         }
 
+    val directTransferSummary: String =
+        "Use a saved card, verified US bank (ACH), or mobile-money funding method to send to members, banks, and verified mobile-money routes. This app does not hold customer funds."
+
+    const val noHeldFundsTitle: String = "No stored balance"
+    const val noHeldFundsMessage: String = "This app does not hold customer funds."
+    const val noHeldFundsDetail: String =
+        "Money is collected from your funding method and paid out to the recipient. Fund with a card, a verified US bank (ACH, debits USD), or mobile money; SWIFT banks are payout-only."
+    const val walletFundingUnavailableMessage: String =
+        "This app does not hold funds. Fund Send Money with a saved card, a verified US bank (ACH), or mobile money (not SWIFT)."
+    const val bankDeliveryFundingHint: String =
+        "Fund this bank or SWIFT delivery with a charge-ready card or a verified US bank (ACH). Mobile money, SWIFT banks, and unverified local banks cannot fund this route."
+    const val agentServicesUnavailableMessage: String =
+        "Direct send is live while cash pickup and agent cash routes stay off."
+    const val transferToolsSubtitle: String =
+        "Send to members, bank accounts, or mobile money, manage recipients, and track delivery."
+
     val comingSoonMessage: String
         get() = "Coming soon — stored balance, add money, withdraw, and agent cash unlock with the full wallet release."
 

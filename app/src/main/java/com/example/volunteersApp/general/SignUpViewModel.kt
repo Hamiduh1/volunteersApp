@@ -154,9 +154,10 @@ class SignUpViewModel : ViewModel() {
                 createdUserId = firebaseUser.uid
 
                 // 5. Prepare Firestore User Document with role-specific fields
-                val userData = mutableMapOf(
+                val userData = mutableMapOf<String, Any?>(
                     "uid" to firebaseUser.uid,
                     "name" to normalizedUsername,
+                    "username" to normalizedUsername,
                     "email" to normalizedEmail,
                     "phoneNumber" to normalizedPhone,
                     "country" to country,
@@ -208,6 +209,11 @@ class SignUpViewModel : ViewModel() {
                     userProfileRef.set(userData).await()
                 }
                 profileSaved = true
+                runCatching {
+                    SharedDirectoryProfile.ensure(db, firebaseUser.uid)
+                }.onFailure { error ->
+                    Log.w(TAG, "Shared directory fields were not copied after signup.", error)
+                }
                 signUpStage = "preparing email verification"
                 runCatching {
                     FunctionsClient.callMap(CallableFunction.REQUEST_EMAIL_VERIFICATION_CODE)

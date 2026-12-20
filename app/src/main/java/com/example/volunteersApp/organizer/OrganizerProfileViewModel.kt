@@ -21,6 +21,7 @@ import com.example.volunteersApp.firebase.CallableFunction
 import com.example.volunteersApp.firebase.FirestoreCollection
 import com.example.volunteersApp.firebase.RoleCompanionEnrollment
 import com.example.volunteersApp.firebase.StorageFolder
+import com.example.volunteersApp.general.SharedDirectoryProfile
 
 data class OrganizerProfileUiState(
     val profile: UserProfile? = null,
@@ -56,7 +57,7 @@ class OrganizerProfileViewModel : ViewModel() {
                     username = snapshot.getString("name") ?: "N/A",
                     email = auth.currentUser?.email ?: "N/A",
                     phone = snapshot.getString("phone") ?: "N/A",
-                    profilePictureUrl = snapshot.getString("profileImageUrl"),
+                    profilePictureUrl = SharedDirectoryProfile.photoUrl(snapshot.data.orEmpty()),
                     role = snapshot.getString("role")
                         ?: snapshot.getString("userRole")
                         ?: snapshot.getString("userType")
@@ -82,17 +83,22 @@ class OrganizerProfileViewModel : ViewModel() {
 
     fun saveProfile(name: String, bio: String, organization: String) {
         val userId = auth.currentUser?.uid ?: return
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) {
+            viewModelScope.launch {
+                _saveResult.emit(Resource.Error("Enter a name before saving."))
+            }
+            return
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             try {
-                val userProfileUpdates = mapOf(
-                    "name" to name,
-                    "organizationName" to organization
-                )
+                val userProfileUpdates = SharedDirectoryProfile.nameFields(name = cleanName) +
+                    mapOf("organizationName" to organization)
 
                 val organizerProfileData = mapOf(
                     "uid" to userId,
-                    "name" to name,
+                    "name" to cleanName,
                     "email" to (_uiState.value.profile?.email ?: auth.currentUser?.email),
                     "bio" to bio,
                     "organizationName" to organization,
@@ -121,7 +127,7 @@ class OrganizerProfileViewModel : ViewModel() {
                     it.copy(
                         bio = bio,
                         organizationName = organization,
-                        profile = it.profile?.copy(username = name)
+                        profile = it.profile?.copy(username = cleanName)
                     )
                 }
                 _saveResult.emit(Resource.Success(Unit))
@@ -158,7 +164,7 @@ class OrganizerProfileViewModel : ViewModel() {
                 db.runBatch { batch ->
                     val userRef = db.collection(FirestoreCollection.USERS).document(userId)
                     val organizerRef = db.collection(FirestoreCollection.ORGANIZERS).document(userId)
-                    batch.set(userRef, mapOf("profileImageUrl" to url), SetOptions.merge())
+                    batch.set(userRef, SharedDirectoryProfile.photoFields(url), SetOptions.merge())
                     batch.set(organizerRef, mapOf("profileImageUrl" to url), SetOptions.merge())
                 }.await()
 

@@ -72,8 +72,8 @@ android {
         // Do not lower this without a full dependency compatibility pass.
         minSdk = 26
         targetSdk = 36
-        versionCode = 30
-        versionName = "1.0.25"
+        versionCode = 31
+        versionName = "1.0.26"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Leave ABI filters unset so the Play App Bundle can ship arm32/arm64/x86
         // splits for phones, tablets, Chromebooks, and emulators.

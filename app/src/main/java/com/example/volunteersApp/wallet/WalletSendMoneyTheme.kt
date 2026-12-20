@@ -123,7 +123,7 @@ internal fun bankOutlinedFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedPlaceholderColor = WalletTextSecondary,
     unfocusedPlaceholderColor = WalletTextSecondary,
     focusedBorderColor = BankAccent,
-    unfocusedBorderColor = WalletCardBorder,
+    unfocusedBorderColor = Color.Black.copy(alpha = 0.28f),
     cursorColor = BankAccent,
     focusedLeadingIconColor = BankAccent,
     unfocusedLeadingIconColor = WalletTextSecondary,

@@ -13,6 +13,7 @@ import com.google.firebase.firestore.firestore
 import com.google.firebase.messaging.FirebaseMessaging
 import com.example.volunteersApp.firebase.FirestoreCollection
 import com.example.volunteersApp.general.AccountDeviceSessionManager
+import com.example.volunteersApp.general.SharedDirectoryProfile
 import com.example.volunteersApp.notifications.PushTokenRegistrar
 import com.example.volunteersApp.notifications.SocialInboxPushDiagnosticsRepository
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -144,11 +145,13 @@ class MainViewModel : ViewModel() {
                 return@launch
             }
 
+            var profileDataForDirectory: Map<String, Any>? = null
             try {
                 val completed = withTimeoutOrNull(PROFILE_FETCH_TIMEOUT_MS) {
                     val snap = db.collection(FirestoreCollection.USERS).document(resolvedUid).get().await()
                     if (snap.exists()) {
                         mergeUserProfile(snap)
+                        profileDataForDirectory = snap.data
                     } else {
                         markProfileFetchFinishedWithoutDoc()
                     }
@@ -161,6 +164,11 @@ class MainViewModel : ViewModel() {
             } catch (e: Exception) {
                 Log.w("MainViewModel", "Profile get() failed for uid=$resolvedUid", e)
                 markProfileFetchFinishedWithoutDoc()
+            }
+            profileDataForDirectory?.let { profileData ->
+                launch {
+                    runCatching { SharedDirectoryProfile.ensure(db, resolvedUid, profileData) }
+                }
             }
 
             refreshFcmToken()
@@ -204,8 +212,7 @@ class MainViewModel : ViewModel() {
             it.copy(
                 username = snapshot.getString("username") ?: snapshot.getString("name") ?: it.username,
                 email = snapshot.getString("email") ?: auth.currentUser?.email ?: it.email,
-                profileUrl = snapshot.getString("profilePictureUrl")
-                    ?: snapshot.getString("profileImageUrl"),
+                profileUrl = SharedDirectoryProfile.photoUrl(snapshot.data.orEmpty()),
                 role = normalizedRole,
                 isLoggedIn = true,
                 isLoading = false

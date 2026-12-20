@@ -1036,6 +1036,7 @@ class TransactViewModel : ViewModel() {
     private fun isSwiftBankFundingBlocked(method: PaymentMethod.BankAccount): Boolean {
         val deliveryRoute = method.deliveryRoute?.trim()?.uppercase(Locale.US).orEmpty()
         if (deliveryRoute == "SWIFT" || deliveryRoute == "WIRE") return true
+        if (deliveryRoute == "BANK" || deliveryRoute == "BANK_ACCOUNT") return false
         if (method.type.contains("SWIFT", ignoreCase = true)) return true
         if (!method.swiftBic.isNullOrBlank() && method.chargeSourceId.isNullOrBlank()) return true
         return isAfriexSwiftOnlyPayoutCountry(method.country) && method.chargeSourceId.isNullOrBlank()
@@ -1618,20 +1619,8 @@ class TransactViewModel : ViewModel() {
                     beneficiary.providerVerifiedAtMs > 0L &&
                         beneficiary.recipientNameConfirmedAtMs > 0L &&
                         !beneficiary.recipientNameConfirmationSource.isNullOrBlank()
-                // Keep the current US SWIFT send path. United States also has
-                // local-bank delivery, so SWIFT recipients there stay on SWIFT.
-                if (
-                    isAfriexLocalBankPayoutCountry(beneficiary.country) &&
-                    normalizeGlobalCountryIso(beneficiary.country) != "US"
-                ) {
-                    _uiState.update {
-                        it.copy(
-                            error = "${beneficiary.country} uses Local Bank delivery. Re-add this recipient as a Local Bank recipient before sending.",
-                            transferQuote = null,
-                        )
-                    }
-                    return
-                }
+                // A saved SWIFT recipient stays on SWIFT even when the country
+                // also has a local bank rail. Missing wire details fail on the server.
                 if (
                     !beneficiary.hasReusableProviderVerificationProof()
                 ) {
@@ -4013,9 +4002,11 @@ class TransactViewModel : ViewModel() {
                     route == "MOBILE_MONEY" && !beneficiary.registrationVerificationId.isNullOrBlank()
                 val isBankRecipientRegistration = route in setOf("BANK", "SWIFT")
                 val confirmedInstitutionCode = when (route) {
-                    "SWIFT" -> beneficiary.swiftCode
-                        ?: beneficiary.institutionCode
-                        ?: beneficiary.routingCode
+                    "SWIFT" -> if (normalizeGlobalCountryIso(beneficiary.country) == "US") {
+                        beneficiary.routingCode ?: beneficiary.institutionCode ?: beneficiary.swiftCode
+                    } else {
+                        beneficiary.swiftCode ?: beneficiary.institutionCode ?: beneficiary.routingCode
+                    }
                     "BANK" -> beneficiary.institutionCode ?: beneficiary.routingCode
                     else -> beneficiary.institutionCode
                 }
@@ -4032,7 +4023,8 @@ class TransactViewModel : ViewModel() {
                     "routingCode" to (
                         beneficiary.routingCode?.takeIf { it.isNotBlank() }
                             ?: beneficiary.institutionCode?.takeIf {
-                                route == "BANK" && normalizeGlobalCountryIso(beneficiary.country) == "US"
+                                normalizeGlobalCountryIso(beneficiary.country) == "US" &&
+                                    route in setOf("BANK", "SWIFT")
                             }
                         ),
                     "recipientEmail" to beneficiary.recipientEmail,

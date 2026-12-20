@@ -20,7 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -113,15 +113,14 @@ fun SponsoredAdvertiserProfileScreen(
                     )
                 }
             } else {
-                itemsIndexed(ads, key = { _, ad -> stableAdvertisementKey(ad) }) { index, ad ->
+                items(ads, key = { ad -> stableAdvertisementKey(ad) }) { ad ->
                     SponsoredAdCard(
                         advertisement = ad,
                         isOwner = ad.ownerId == currentUserId,
                         onEdit = { onEditAd(ad) },
                         onDelete = { onDeleteAd(ad) },
                         onChat = { onChat(ad) },
-                        showSponsorLine = false,
-                        bold = index % 2 == 0
+                        showSponsorLine = false
                     )
                 }
             }

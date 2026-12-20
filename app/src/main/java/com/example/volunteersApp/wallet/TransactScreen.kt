@@ -312,7 +312,7 @@ private fun reviewBlockingMessage(
             }
         }
         if (beneficiaryRoute in setOf("BANK", "SWIFT")) {
-            return "Local bank and SWIFT delivery use card or verified US ACH bank funding, not mobile money."
+            return WalletProductReleasePolicy.bankDeliveryFundingHint
         }
     }
     if (selectedSource != null) {
@@ -3158,7 +3158,12 @@ fun BeneficiaryRegistrationSheet(
         }
     }
 
-    val selectedProviderCode = if (bankRailKind == BankRailKind.SWIFT) swiftCode else institutionCode
+    val isUsSwift = bankRailKind == BankRailKind.SWIFT && normalizeGlobalCountryIso(country) == "US"
+    val selectedProviderCode = when {
+        isUsSwift -> swiftRoutingCode
+        bankRailKind == BankRailKind.SWIFT -> swiftCode
+        else -> institutionCode
+    }
     val selectedProviderInstitution = uiState.bankInstitutions.firstOrNull { institution ->
         institution.code.equals(selectedProviderCode, ignoreCase = true) &&
             institution.name == bankName
@@ -3167,14 +3172,14 @@ fun BeneficiaryRegistrationSheet(
         (resolvedBankInstitution?.institutionCode?.equals(selectedProviderCode, ignoreCase = true) == true) ||
         (bankRailKind == BankRailKind.LOCAL &&
             resolvedBankRecipient?.institutionCode?.equals(selectedProviderCode, ignoreCase = true) == true)
-    val isUsSwift = bankRailKind == BankRailKind.SWIFT && normalizeGlobalCountryIso(country) == "US"
     val isUsLocal = bankRailKind == BankRailKind.LOCAL && normalizeGlobalCountryIso(country) == "US"
     val accountsMatch = accountNumber.isNotBlank() &&
         accountNumberConfirmation.isNotBlank() &&
         accountNumber == accountNumberConfirmation
-    val hasValidUsRouting = swiftRoutingCode.length in 8..9 && swiftRoutingCode.all { it.isDigit() }
+    val hasValidUsRouting = isValidAbaRouting(swiftRoutingCode)
     val hasValidSwiftBic = swiftCode.length in setOf(8, 11) &&
-        swiftCode.all { it.isLetterOrDigit() }
+        swiftCode.all { it.isLetterOrDigit() } &&
+        swiftBicMatchesCountry(swiftCode, country)
     val nameIsProviderVerified =
         (!isBank && resolvedMobileRecipient?.accountNameVerified == true) ||
             (isBank && bankRailKind == BankRailKind.LOCAL &&
@@ -3506,6 +3511,108 @@ fun BeneficiaryRegistrationSheet(
                 colors = bankOutlinedFieldColors(),
             )
             if (bankRailKind == BankRailKind.SWIFT) {
+                if (isUsSwift) {
+                    Text(
+                        "A US bank is identified by its routing number. Enter the 9-digit ABA number, then tap Resolve bank.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SendMoneyTextSecondary,
+                    )
+                    OutlinedTextField(
+                        value = swiftRoutingCode,
+                        onValueChange = {
+                            swiftRoutingCode = it.filter { ch -> ch.isDigit() }.take(9)
+                            institutionCode = swiftRoutingCode
+                            swiftCode = ""
+                            clearSwiftInstitutionVerification()
+                        },
+                        label = { Text("US routing number") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        isError = swiftRoutingCode.isNotBlank() && !hasValidUsRouting,
+                        supportingText = { Text("Required: enter a valid 9-digit US bank routing number.") },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = bankOutlinedFieldColors(),
+                    )
+                    if (resolvedBankInstitution == null) {
+                        Button(
+                            onClick = {
+                                if (!hasValidUsRouting) {
+                                    bankInstitutionResolutionError =
+                                        "Enter a valid 9-digit US bank routing number before resolving it."
+                                    return@Button
+                                }
+                                isResolvingBankInstitution = true
+                                bankInstitutionResolutionError = null
+                                val requestedCountry = country
+                                val requestedCode = swiftRoutingCode
+                                viewModel.verifySwiftInstitution(
+                                    country = requestedCountry,
+                                    institutionCode = requestedCode,
+                                ) { verified, error ->
+                                    isResolvingBankInstitution = false
+                                    if (
+                                        verified != null &&
+                                        requestedCountry == country &&
+                                        requestedCode == swiftRoutingCode
+                                    ) {
+                                        bankName = verified.institutionName
+                                        bankSearchQuery = verified.institutionName
+                                        institutionCode = verified.institutionCode
+                                        swiftRoutingCode = verified.institutionCode.filter { it.isDigit() }
+                                            .ifBlank { requestedCode }
+                                        resolvedBankInstitution = verified
+                                        isSwiftRecipientConfirmed = false
+                                    } else {
+                                        bankInstitutionResolutionError = error
+                                            ?: "The bank details changed while verification was in progress. Verify again."
+                                    }
+                                }
+                            },
+                            enabled = !isResolvingBankInstitution && hasValidUsRouting,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BankAccent,
+                                contentColor = Color.White
+                            ),
+                        ) {
+                            Text(if (isResolvingBankInstitution) "Resolving bank..." else "Resolve bank")
+                        }
+                    } else if (accountsMatch) {
+                        Text(
+                            "Verified: ${resolvedBankInstitution?.institutionName.orEmpty()}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SendMoneyTextPrimary,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { isSwiftRecipientConfirmed = !isSwiftRecipientConfirmed }
+                        ) {
+                            Checkbox(
+                                checked = isSwiftRecipientConfirmed,
+                                onCheckedChange = { isSwiftRecipientConfirmed = it }
+                            )
+                            Text(
+                                "I confirm the recipient, account ending ${accountNumber.takeLast(4)}, and verified bank are correct.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SendMoneyTextPrimary
+                            )
+                        }
+                    } else if (resolvedBankInstitution != null) {
+                        Text(
+                            "Bank found. Enter and confirm the account number below to continue.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SendMoneyTextSecondary,
+                        )
+                    }
+                } else {
+                Text(
+                    "Search a bank, or type the SWIFT/BIC and tap Resolve bank.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SendMoneyTextSecondary,
+                )
                 if (uiState.isBankInstitutionsLoading) {
                     CircularProgressIndicator(modifier = Modifier.size(22.dp))
                 }
@@ -3566,11 +3673,22 @@ fun BeneficiaryRegistrationSheet(
                 }
                 OutlinedTextField(
                     value = swiftCode,
-                    onValueChange = {
-                        swiftCode = it.uppercase(Locale.US)
+                    onValueChange = { raw ->
+                        val sanitized = raw.uppercase(Locale.US)
                             .filter { ch -> ch.isLetterOrDigit() }
                             .take(11)
-                        bankName = ""
+                        if (sanitized == swiftCode) return@OutlinedTextField
+                        val matched = uiState.bankInstitutions.firstOrNull {
+                            it.code.equals(sanitized, ignoreCase = true)
+                        }
+                        swiftCode = sanitized
+                        institutionCode = sanitized
+                        if (matched != null) {
+                            bankName = matched.name
+                            bankSearchQuery = matched.name
+                        } else {
+                            bankName = ""
+                        }
                         clearSwiftInstitutionVerification()
                     },
                     label = { Text("SWIFT / BIC") },
@@ -3578,7 +3696,15 @@ fun BeneficiaryRegistrationSheet(
                     shape = RoundedCornerShape(16.dp),
                     colors = bankOutlinedFieldColors(),
                     isError = swiftCode.isNotBlank() && !hasValidSwiftBic,
-                    supportingText = { Text("Enter the bank's 8- or 11-character SWIFT/BIC code, then resolve it.") }
+                    supportingText = {
+                        Text(
+                            if (swiftCode.length in setOf(8, 11) && !swiftBicMatchesCountry(swiftCode, country)) {
+                                "That SWIFT/BIC belongs to ${swiftCode.drop(4).take(2)}, but the bank country is ${normalizeGlobalCountryIso(country)}."
+                            } else {
+                                "8 or 11 characters, matching the bank country. Then tap Resolve bank."
+                            }
+                        )
+                    }
                 )
                 TextButton(
                     onClick = { viewModel.loadBankInstitutions(country, channel = "SWIFT") },
@@ -3596,13 +3722,13 @@ fun BeneficiaryRegistrationSheet(
                     )
                 }
                 if (resolvedBankInstitution == null) {
-                    OutlinedButton(
+                    Button(
                         onClick = {
                             val code = swiftCode.trim()
                             if (code.isBlank()) {
                                 bankInstitutionResolutionError =
                                     "Enter the bank's SWIFT/BIC code before resolving it."
-                                return@OutlinedButton
+                                return@Button
                             }
                             isResolvingBankInstitution = true
                             bankInstitutionResolutionError = null
@@ -3618,11 +3744,11 @@ fun BeneficiaryRegistrationSheet(
                                     requestedCountry == country &&
                                     requestedCode.equals(swiftCode.trim(), ignoreCase = true)
                                 ) {
-                                    resolvedBankInstitution = verified
                                     bankName = verified.institutionName
                                     bankSearchQuery = verified.institutionName
                                     swiftCode = verified.institutionCode
                                     institutionCode = verified.institutionCode
+                                    resolvedBankInstitution = verified
                                     isSwiftRecipientConfirmed = false
                                 } else {
                                     bankInstitutionResolutionError = error
@@ -3632,17 +3758,19 @@ fun BeneficiaryRegistrationSheet(
                         },
                         enabled = !isResolvingBankInstitution && hasValidSwiftBic,
                         modifier = Modifier.fillMaxWidth(),
-                        border = BorderStroke(1.dp, BankAccent),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BankText),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BankAccent,
+                            contentColor = Color.White
+                        ),
                     ) {
                         if (isResolvingBankInstitution) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = BankAccent)
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
                             Spacer(Modifier.width(8.dp))
-                            Text("Resolving bank")
+                            Text("Resolving bank...")
                         } else {
-                            Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = BankAccent)
+                            Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = Color.White)
                             Spacer(Modifier.width(8.dp))
-                            Text("Resolve SWIFT bank")
+                            Text("Resolve bank")
                         }
                     }
                 } else if (accountsMatch) {
@@ -3720,6 +3848,8 @@ fun BeneficiaryRegistrationSheet(
                         color = SendMoneyTextSecondary,
                     )
                 }
+                }
+                if (!isUsSwift) {
                 OutlinedTextField(
                     value = swiftRoutingCode,
                     onValueChange = {
@@ -3736,13 +3866,12 @@ fun BeneficiaryRegistrationSheet(
                     colors = bankOutlinedFieldColors(),
                     supportingText = {
                         Text(
-                            if (isUsSwift) "Required: enter the nine-digit US bank routing number."
+                            if (isUsSwift) "Required: enter a valid 9-digit US bank routing number."
                             else "Optional when the selected SWIFT/BIC route already supplies clearing details."
                         )
                     }
                 )
-                if (!isUsSwift) {
-                    RecipientAddressAutocompleteField(
+                RecipientAddressAutocompleteField(
                         value = swiftBankAddress,
                         onValueChange = {
                             swiftBankAddress = it.take(240)
@@ -3912,7 +4041,7 @@ fun BeneficiaryRegistrationSheet(
                     supportingText = {
                         Text(
                             if (isUsLocal) {
-                                "Enter the bank's 8- or 9-digit ABA routing number, then resolve the bank."
+                                "Enter a valid 9-digit ABA routing number, then resolve the bank."
                             } else {
                                 "Enter a provider bank code, or choose one from search, then resolve the bank."
                             }
@@ -3934,7 +4063,7 @@ fun BeneficiaryRegistrationSheet(
                         val requestedCode = localBankCode.trim()
                         if (requestedCode.isBlank() || (isUsLocal && !hasValidUsRouting)) {
                             bankInstitutionResolutionError = if (isUsLocal) {
-                                "Enter a valid 8- or 9-digit ABA routing number first."
+                                "Enter a valid 9-digit ABA routing number first."
                             } else {
                                 "Enter a bank or institution code first."
                             }
@@ -4129,7 +4258,7 @@ fun BeneficiaryRegistrationSheet(
                             }
                             if (isUsLocal && !hasValidUsRouting) {
                                 bankRecipientResolutionError =
-                                    "Enter the bank's 8- or 9-digit ABA routing number before verifying."
+                                    "Enter a valid 9-digit ABA routing number before verifying."
                                 return@OutlinedButton
                             }
                             val phoneValidation = if (phone.isBlank()) {
@@ -4682,19 +4811,16 @@ fun BeneficiaryRegistrationSheet(
                     name.isNotBlank() &&
                         bankName.isNotBlank() &&
                         hasCurrentProviderInstitution &&
-                        swiftCode.isNotBlank() &&
-                        (isUsSwift || hasValidSwiftBic) &&
+                        (if (isUsSwift) hasValidUsRouting else swiftCode.isNotBlank() && hasValidSwiftBic) &&
                         accountNumber.isNotBlank() &&
                         accountsMatch &&
                         phone.isNotBlank() &&
                         bankPhoneError == null &&
-                        (if (isUsSwift) {
-                            swiftRoutingCode.length in 8..9 && swiftRoutingCode.all { it.isDigit() }
-                        } else {
+                        (isUsSwift || (
                             swiftEmail.isNotBlank() &&
-                            swiftAddress.isNotBlank() &&
+                                swiftAddress.isNotBlank() &&
                                 swiftBankAddress.isNotBlank()
-                        }) &&
+                        )) &&
                         swiftCorrespondentBankName.isNotBlank() &&
                         swiftCorrespondentAccountNumber.isNotBlank() &&
                         country.isNotBlank() &&
@@ -4765,7 +4891,7 @@ fun BeneficiaryRegistrationSheet(
                     if (isUsLocal && !hasValidUsRouting) {
                         Toast.makeText(
                             context,
-                            "Enter the bank's 8- or 9-digit ABA routing number before saving.",
+                            "Enter a valid 9-digit ABA routing number before saving.",
                             Toast.LENGTH_LONG
                         ).show()
                         return@Button
@@ -4787,10 +4913,10 @@ fun BeneficiaryRegistrationSheet(
                             ).show()
                             return@Button
                         }
-                        if (isUsSwift && (swiftRoutingCode.length !in 8..9 || swiftRoutingCode.any { !it.isDigit() })) {
+                        if (isUsSwift && !hasValidUsRouting) {
                             Toast.makeText(
                                 context,
-                                "Enter the 8- or 9-digit US bank routing number before saving.",
+                                "Enter a valid 9-digit US bank routing number before saving.",
                                 Toast.LENGTH_LONG
                             ).show()
                             return@Button
@@ -4798,7 +4924,15 @@ fun BeneficiaryRegistrationSheet(
                         if (!isUsSwift && !hasValidSwiftBic) {
                             Toast.makeText(
                                 context,
-                                "Choose a bank with a valid 8 or 11 character SWIFT/BIC.",
+                                "Choose a bank with a valid 8 or 11 character SWIFT/BIC for this country.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            return@Button
+                        }
+                        if (!isUsSwift && (swiftEmail.isBlank() || swiftAddress.isBlank() || swiftBankAddress.isBlank())) {
+                            Toast.makeText(
+                                context,
+                                "Enter the recipient email, recipient address, and bank address before saving.",
                                 Toast.LENGTH_LONG
                             ).show()
                             return@Button
@@ -4888,8 +5022,11 @@ fun BeneficiaryRegistrationSheet(
                         resolvedRecipient?.institutionName ?: return@Button
                     }
                     val recipientInstitutionCode = if (isSwift) {
-                        swiftCode.trim().takeIf { it.isNotBlank() }
-                            ?: swiftRoutingCode.trim().takeIf { it.isNotBlank() }
+                        if (isUsSwift) {
+                            swiftRoutingCode.trim().takeIf { it.isNotBlank() }
+                        } else {
+                            swiftCode.trim().takeIf { it.isNotBlank() }
+                        }
                     } else {
                         resolvedRecipient?.institutionCode ?: return@Button
                     }
@@ -4915,7 +5052,7 @@ fun BeneficiaryRegistrationSheet(
                         institutionCode = recipientInstitutionCode,
                         mobileNumber = fullPhone.takeIf { it.isNotBlank() },
                         bankName = recipientInstitutionName.takeIf { it.isNotBlank() },
-                        swiftCode = swiftCode.trim().takeIf { it.isNotBlank() },
+                        swiftCode = swiftCode.trim().takeIf { !isUsSwift && it.isNotBlank() },
                         routingCode = swiftRoutingCode.trim().takeIf { it.isNotBlank() },
                         recipientEmail = swiftEmail.trim().takeIf { it.isNotBlank() },
                         recipientAddress = swiftAddress.trim().takeIf { it.isNotBlank() },

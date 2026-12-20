@@ -1669,7 +1669,7 @@ private fun AddBankReceiveRouteDialog(
                         onValueChange = { routingNumber = it.filter { ch -> ch.isDigit() }.take(9) },
                         label = { Text("Routing number (9 digits)") },
                         singleLine = true,
-                        isError = routingNumber.isNotEmpty() && routingNumber.length != 9,
+                        isError = routingNumber.isNotEmpty() && !isValidAbaRouting(routingNumber),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1726,7 +1726,7 @@ private fun AddBankReceiveRouteDialog(
         confirmButton = {
             Button(
                 enabled = !isSaving && accountInMyName &&
-                    (if (isUsBank) routingNumber.length == 9 else selectedInstitution != null) &&
+                    (if (isUsBank) isValidAbaRouting(routingNumber) else selectedInstitution != null) &&
                     accountHolderName.isNotBlank() && accountNumber.isNotBlank(),
                 onClick = {
                     val institutionCode = if (isUsBank) routingNumber else selectedInstitution?.code ?: return@Button
@@ -1736,7 +1736,8 @@ private fun AddBankReceiveRouteDialog(
                             country = selectedCountry,
                             accountHolderName = accountHolderName,
                             accountNumber = accountNumber,
-                            institutionCode = institutionCode
+                            institutionCode = institutionCode,
+                            routingCode = routingNumber.takeIf { isUsBank },
                         )
                         isSaving = false
                         Toast.makeText(
@@ -1783,9 +1784,8 @@ private fun AddSwiftReceiveRouteDialog(
     val isUsSwift = remember(selectedCountry) {
         normalizeGlobalCountryIso(selectedCountry) == "US"
     }
-    val hasValidSwiftBic = remember(swiftCode) {
-        val code = swiftCode.trim().uppercase(Locale.US)
-        code.length == 8 || code.length == 11
+    val hasValidSwiftBic = remember(swiftCode, selectedCountry) {
+        swiftBicMatchesCountry(swiftCode, selectedCountry)
     }
 
     LaunchedEffect(selectedCountry) {
@@ -1850,6 +1850,48 @@ private fun AddSwiftReceiveRouteDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (isUsSwift) {
+                    Text(
+                        "A US bank is identified by its routing number. SWIFT delivery still needs the correspondent bank.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = routingCode,
+                        onValueChange = {
+                            routingCode = it.filter { ch -> ch.isDigit() }.take(9)
+                            resolvedInstitution = null
+                            resolveError = null
+                        },
+                        label = { Text("US routing number (9 digits)") },
+                        singleLine = true,
+                        isError = routingCode.isNotEmpty() && !isValidAbaRouting(routingCode),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        enabled = !isResolving && !isSaving && isValidAbaRouting(routingCode),
+                        onClick = {
+                            isResolving = true
+                            resolveError = null
+                            scope.launch {
+                                try {
+                                    resolvedInstitution = viewModel.resolveAfriexSwiftInstitution(
+                                        country = selectedCountry,
+                                        institutionCode = routingCode
+                                    )
+                                } catch (e: Exception) {
+                                    resolvedInstitution = null
+                                    resolveError = e.message ?: "Could not verify this US routing number."
+                                } finally {
+                                    isResolving = false
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (isResolving) "Resolving…" else "Resolve bank")
+                    }
+                } else {
                 OutlinedTextField(
                     value = swiftCode,
                     onValueChange = {
@@ -1861,13 +1903,7 @@ private fun AddSwiftReceiveRouteDialog(
                     singleLine = true,
                     isError = swiftCode.isNotBlank() && !hasValidSwiftBic,
                     supportingText = {
-                        Text(
-                            if (isUsSwift) {
-                                "Enter the bank SWIFT/BIC, then resolve it. US routes also need ABA routing."
-                            } else {
-                                "Enter the 8- or 11-character SWIFT/BIC, then resolve it."
-                            }
-                        )
+                        Text("Enter the 8- or 11-character SWIFT/BIC, then resolve it.")
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1895,6 +1931,7 @@ private fun AddSwiftReceiveRouteDialog(
                 ) {
                     Text(if (isResolving) "Resolving…" else "Resolve SWIFT bank")
                 }
+                }
                 resolveError?.let { message ->
                     Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
@@ -1914,15 +1951,7 @@ private fun AddSwiftReceiveRouteDialog(
                     prefix = { Text("${countryDialCode(selectedCountry)} ") },
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (isUsSwift) {
-                    OutlinedTextField(
-                        value = routingCode,
-                        onValueChange = { routingCode = it.filter { ch -> ch.isDigit() }.take(9) },
-                        label = { Text("ABA routing number") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else {
+                if (!isUsSwift) {
                     OutlinedTextField(
                         value = recipientEmail,
                         onValueChange = { recipientEmail = it },
@@ -1962,13 +1991,12 @@ private fun AddSwiftReceiveRouteDialog(
                     accountHolderName.isNotBlank() &&
                     accountNumber.isNotBlank() &&
                     phone.isNotBlank() &&
-                    (if (isUsSwift) {
-                        routingCode.length in 8..9
-                    } else {
+                    (!isUsSwift || isValidAbaRouting(routingCode)) &&
+                    (isUsSwift || (
                         recipientEmail.isNotBlank() &&
                             recipientAddress.isNotBlank() &&
                             bankAddress.isNotBlank()
-                    }),
+                    )),
                 onClick = {
                     val institution = resolvedInstitution ?: return@Button
                     isSaving = true
@@ -1977,12 +2005,12 @@ private fun AddSwiftReceiveRouteDialog(
                             country = selectedCountry,
                             accountHolderName = accountHolderName,
                             accountNumber = accountNumber,
-                            swiftCode = institution.code,
+                            swiftCode = if (isUsSwift) routingCode else institution.code,
                             phone = phone,
                             routingCode = routingCode.takeIf { isUsSwift && it.isNotBlank() },
-                            recipientEmail = recipientEmail.takeUnless { isUsSwift || it.isBlank() },
-                            recipientAddress = recipientAddress.takeUnless { isUsSwift || it.isBlank() },
-                            bankAddress = bankAddress.takeUnless { isUsSwift || it.isBlank() },
+                            recipientEmail = recipientEmail.takeIf { !isUsSwift && it.isNotBlank() },
+                            recipientAddress = recipientAddress.takeIf { !isUsSwift && it.isNotBlank() },
+                            bankAddress = bankAddress.takeIf { !isUsSwift && it.isNotBlank() },
                             correspondentBankName = correspondentBankName,
                             correspondentBankAccountNumber = correspondentBankAccountNumber,
                         )
@@ -2484,8 +2512,8 @@ fun AddBankDialog(viewModel: PaymentsViewModel, onDismiss: () -> Unit, onSaved: 
                     Toast.makeText(context, numberError, Toast.LENGTH_LONG).show()
                     return@Button
                 }
-                if (selectedCountryCode == "US" && routingNumber.length < 9) {
-                    Toast.makeText(context, "Routing number is required for US accounts.", Toast.LENGTH_LONG).show()
+                if (selectedCountryCode == "US" && !isValidAbaRouting(routingNumber)) {
+                    Toast.makeText(context, "Enter a valid 9-digit US routing number.", Toast.LENGTH_LONG).show()
                     return@Button
                 }
                 if (!isSupportedBankCountry) {

@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -19,7 +17,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material3.Icon
@@ -79,159 +76,129 @@ internal fun MarketplaceGridCard(
     val statusLabel = marketplaceStatusLabel(item.status)
     val title = item.title.ifBlank { "Untitled" }
 
+    val locationLine = distanceText?.takeIf { it.isNotBlank() } ?: item.locationName
+    val metaLine = listOfNotNull(
+        MarketplaceCondition.fromValue(item.condition)?.label ?: item.condition,
+        locationLine.takeIf { it.isNotBlank() },
+        if (isOwner) "Yours" else null,
+        statusLabel
+    ).joinToString(" · ")
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .aspectRatio(1f)
             .clickable(onClick = onClick)
             .semantics { contentDescription = "$title, ${marketplacePriceLabel(item.price)}" },
-        shape = RoundedCornerShape(18.dp),
-        color = MarketplaceA11yPalette.cardSurface,
-        border = BorderStroke(1.dp, MarketplaceA11yPalette.cardBorder),
-        shadowElevation = 2.dp
+        shape = RoundedCornerShape(12.dp),
+        color = MarketplaceA11yPalette.cardSurfaceSoft,
+        border = BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f))
     ) {
-        Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f)
-                    .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                MarketplaceA11yPalette.cardSurfaceSoft,
-                                MarketplaceA11yPalette.categoryChipBackground
-                            )
-                        )
-                    )
-            ) {
-                if (coverUrl != null) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(context).data(coverUrl).crossfade(200).build(),
-                        contentDescription = null,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop
-                    )
-                } else {
-                    Icon(
-                        imageVector = if (hasVideo) Icons.Default.PlayCircle else Icons.Default.Storefront,
-                        contentDescription = null,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .size(44.dp),
-                        tint = MarketplaceA11yPalette.textTertiary
-                    )
-                }
-                if (hasVideo) {
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(8.dp),
-                        shape = RoundedCornerShape(999.dp),
-                        color = Color.Black.copy(alpha = 0.55f)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.PlayCircle,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                "Video",
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-                if (!isOwner && onToggleSave != null) {
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp)
-                            .size(36.dp),
-                        shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.92f),
-                        shadowElevation = 2.dp
-                    ) {
-                        IconButton(onClick = onToggleSave) {
-                            Icon(
-                                imageVector = if (isSaved) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                contentDescription = if (isSaved) "Remove from Saved" else "Save listing",
-                                tint = if (isSaved) MaterialTheme.colorScheme.error else MarketplaceA11yPalette.textSecondary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                }
-                MarketplaceMediaPriceBadge(
-                    priceLabel = marketplacePriceLabel(item.price),
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (coverUrl != null) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context).data(coverUrl).crossfade(200).build(),
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            } else {
+                Icon(
+                    imageVector = if (hasVideo) Icons.Default.PlayCircle else Icons.Default.Storefront,
+                    contentDescription = null,
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(8.dp)
+                        .align(Alignment.Center)
+                        .size(32.dp),
+                    tint = MarketplaceA11yPalette.textTertiary
                 )
             }
-
-            Column(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp)
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MarketplaceA11yPalette.textPrimary,
-                    minLines = 2,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val locationLine = distanceText?.takeIf { it.isNotBlank() } ?: item.locationName
-                if (locationLine.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
+                        )
+                    )
+            )
+            if (hasVideo) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.Black.copy(alpha = 0.55f)
+                ) {
                     Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Icon(
-                            Icons.Default.LocationOn,
+                            Icons.Default.PlayCircle,
                             contentDescription = null,
-                            modifier = Modifier.size(13.dp),
-                            tint = MarketplaceA11yPalette.accentTeal
+                            tint = Color.White,
+                            modifier = Modifier.size(12.dp)
                         )
                         Text(
-                            text = locationLine,
+                            "Video",
+                            color = Color.White,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MarketplaceA11yPalette.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
-                if (item.condition != null || isOwner || statusLabel != null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        MarketplaceConditionBadge(condition = item.condition)
-                        if (isOwner) {
-                            MarketplaceSmallChip(
-                                text = "Yours",
-                                background = MarketplaceA11yPalette.selfBadgeBackground,
-                                border = MarketplaceA11yPalette.selfBadgeBorder,
-                                textColor = MarketplaceA11yPalette.selfBadgeText
-                            )
-                        }
-                        statusLabel?.let {
-                            MarketplaceSmallChip(
-                                text = it,
-                                background = MarketplaceA11yPalette.timeChipBackground,
-                                border = MarketplaceA11yPalette.timeChipBorder,
-                                textColor = MarketplaceA11yPalette.timeChipText
-                            )
-                        }
+            }
+            if (!isOwner && onToggleSave != null) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .size(32.dp),
+                    shape = CircleShape,
+                    color = Color.White.copy(alpha = 0.92f)
+                ) {
+                    IconButton(onClick = onToggleSave) {
+                        Icon(
+                            imageVector = if (isSaved) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = if (isSaved) "Remove from Saved" else "Save listing",
+                            tint = if (isSaved) MaterialTheme.colorScheme.error else MarketplaceA11yPalette.textSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = marketplacePriceLabel(item.price),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White.copy(alpha = 0.95f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (metaLine.isNotBlank()) {
+                    Text(
+                        text = metaLine,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.82f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -310,37 +277,11 @@ internal fun MarketplaceSellerAvatar(
 internal fun MarketplaceGridSkeletonCard() {
     val placeholder = MarketplaceA11yPalette.cardSurfaceSoft
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MarketplaceA11yPalette.cardSurface,
-        border = BorderStroke(1.dp, MarketplaceA11yPalette.cardBorder.copy(alpha = 0.7f))
-    ) {
-        Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f)
-                    .background(placeholder)
-            )
-            Column(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp).padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.8f)
-                        .height(14.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(placeholder)
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.5f)
-                        .height(10.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(placeholder)
-                )
-            }
-        }
-    }
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(1f),
+        shape = RoundedCornerShape(12.dp),
+        color = placeholder,
+        border = BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f))
+    ) {}
 }

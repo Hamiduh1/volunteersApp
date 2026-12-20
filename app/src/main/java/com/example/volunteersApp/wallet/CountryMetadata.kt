@@ -370,6 +370,25 @@ fun afriexSwiftPayoutAvailability(countryRaw: String?): AfriexRailAvailability {
 fun isAfriexLocalBankPayoutCountry(countryRaw: String?): Boolean =
     afriexBankPayoutAvailability(countryRaw) == AfriexRailAvailability.LIVE
 
+/** ABA routing numbers are exactly 9 digits and must pass the checksum. */
+fun isValidAbaRouting(raw: String?): Boolean {
+    val digits = raw.orEmpty().filter { it.isDigit() }
+    if (digits.length != 9 || digits == "000000000") return false
+    val values = digits.map { it - '0' }
+    val checksum = 3 * (values[0] + values[3] + values[6]) +
+        7 * (values[1] + values[4] + values[7]) +
+        values[2] + values[5] + values[8]
+    return checksum % 10 == 0
+}
+
+/** SWIFT/BIC characters 5–6 are the bank country. */
+fun swiftBicMatchesCountry(bic: String?, countryRaw: String?): Boolean {
+    val code = bic.orEmpty().trim().uppercase(Locale.US)
+    if (code.length != 8 && code.length != 11) return false
+    val iso = normalizeGlobalCountryIso(countryRaw)
+    return iso.isNotBlank() && code.substring(4, 6) == iso
+}
+
 /** True when country is in the 100-country USD SWIFT list. */
 fun isAfriexSwiftPayoutCountry(countryRaw: String?): Boolean =
     afriexSwiftPayoutAvailability(countryRaw) == AfriexRailAvailability.LIVE

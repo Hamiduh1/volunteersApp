@@ -194,7 +194,7 @@ fun WalletScreen(
                     transactions = transactions,
                     transactionsLoading = isHistoryLoading,
                     viewModel = viewModel,
-                    padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    padding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 12.dp),
                     statusMessage = statusMessage ?: uiState.error,
                     statusIsError = if (statusMessage != null) statusIsError else (uiState.error != null),
                     onDismissStatus = ::dismissStatus,
@@ -1417,7 +1417,7 @@ private fun UserWalletContent(
             .fillMaxSize()
             .padding(padding)
             .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         if (state.isLoading) {
             Box(
@@ -1454,13 +1454,6 @@ private fun UserWalletContent(
                 )
             }
 
-            calculatorCard()
-            if (!transactionOnly) {
-                LocalCurrencySummaryCard(
-                    state = state,
-                    onCountrySelected = viewModel::onLocalComparisonCountryChanged
-                )
-            }
             WalletServicesCard(
                 isWalletReady = if (transactionOnly) true else state.isProviderWalletReady,
                 isAgentEnrolled = isAgentEnrolled,
@@ -1484,6 +1477,13 @@ private fun UserWalletContent(
                 },
                 onStatus = onStatus
             )
+            calculatorCard()
+            if (!transactionOnly) {
+                LocalCurrencySummaryCard(
+                    state = state,
+                    onCountrySelected = viewModel::onLocalComparisonCountryChanged
+                )
+            }
         }
         // Activity is reporting-only and remains available while wallet setup is incomplete.
         RecentTransactionsSection(
@@ -1496,6 +1496,9 @@ private fun UserWalletContent(
                 selectedHubReceipt = tx.toWalletReceiptUi()
             }
         )
+        if (transactionOnly && !state.isLoading) {
+            TransfersBalanceNoticeCard()
+        }
     }
 
     selectedHubReceipt?.let { receipt ->
@@ -1526,9 +1529,9 @@ private fun WalletQuickActionsBar(
     onRecipientsClick: () -> Unit = {}
 ) {
     Surface(
-        color = Color(0xFFF4F6FB),
-        tonalElevation = 2.dp,
-        shadowElevation = 1.dp
+        color = WalletSurface,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
         Row(
             modifier = Modifier
@@ -1586,64 +1589,148 @@ private fun WalletQuickActionsBar(
 }
 
 @Composable
-private fun TransfersHeroCard() {
-    ElevatedCard(
+private fun WalletHomeCard(content: @Composable () -> Unit) {
+    Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.elevatedCardColors(containerColor = WalletSurface),
-        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp)
+        color = WalletSurface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f))
     ) {
         Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
-            Text(
-                text = WalletProductReleasePolicy.hubTitle,
-                style = MaterialTheme.typography.labelLarge,
-                color = WalletAccent,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = "Send with linked funding",
-                style = MaterialTheme.typography.headlineSmall,
-                color = WalletTextPrimary,
-                fontWeight = FontWeight.Black
-            )
-            Text(
-                text = WalletProductReleasePolicy.hubSubtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = WalletTextSecondary,
-                fontWeight = FontWeight.SemiBold
-            )
-            Surface(
-                color = WalletAccentContainer,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
+            content()
+        }
+    }
+}
+
+@Composable
+private fun WalletHomeIconTile(icon: ImageVector, tint: Color) {
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .background(tint.copy(alpha = 0.12f), RoundedCornerShape(12.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+    }
+}
+
+@Composable
+private fun TransfersHeroCard() {
+    WalletHomeCard {
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        Icons.Default.Schedule,
-                        contentDescription = null,
-                        tint = WalletAccent,
-                        modifier = Modifier.size(16.dp)
+                WalletHomeIconTile(icon = Icons.AutoMirrored.Filled.Send, tint = WalletAccent)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = WalletProductReleasePolicy.hubTitle,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = WalletTextSecondary,
+                        fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Direct funding pays this recipient. No app balance is stored.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = WalletTextPrimary,
-                        fontWeight = FontWeight.SemiBold
+                        text = "No stored balance",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = WalletTextSecondary
                     )
                 }
             }
             Text(
-                text = "Use Send Money above to choose App User, Mobile Money, or Bank Account.",
-                style = MaterialTheme.typography.bodySmall,
-                color = WalletTextSecondary,
+                text = "Send Money",
+                style = MaterialTheme.typography.headlineSmall,
+                color = WalletTextPrimary,
+                fontWeight = FontWeight.Bold
+            )
+            CollapsedCopyDisclosure(
+                title = "How sending works",
+                text = WalletProductReleasePolicy.directTransferSummary
+            )
+        }
+    }
+}
+
+@Composable
+private fun TransfersBalanceNoticeCard() {
+    WalletHomeCard {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                WalletHomeIconTile(icon = Icons.Default.Info, tint = Color(0xFF9A6700))
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = WalletProductReleasePolicy.noHeldFundsTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = WalletTextPrimary
+                    )
+                    Text(
+                        text = WalletProductReleasePolicy.noHeldFundsMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = WalletTextSecondary
+                    )
+                }
+            }
+            CollapsedCopyDisclosure(
+                title = "More about balances",
+                text = WalletProductReleasePolicy.noHeldFundsDetail
+            )
+        }
+    }
+}
+
+@Composable
+private fun CollapsedCopyDisclosure(
+    title: String,
+    text: String,
+    prominent: Boolean = false
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { expanded = !expanded },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = title,
+                modifier = Modifier.weight(1f),
+                style = if (prominent) {
+                    MaterialTheme.typography.bodyMedium
+                } else {
+                    MaterialTheme.typography.labelMedium
+                },
                 fontWeight = FontWeight.SemiBold,
+                color = if (prominent) WalletTextPrimary else WalletTextSecondary
+            )
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .background(Color(0xFFE9EEF5), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Hide details" else "Show details",
+                    tint = WalletTextSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+        if (expanded) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                color = WalletTextSecondary
             )
         }
     }
@@ -1663,8 +1750,8 @@ private fun WalletQuickActionButton(
         modifier = modifier.height(48.dp),
         shape = RoundedCornerShape(14.dp),
         colors = ButtonDefaults.filledTonalButtonColors(
-            containerColor = WalletAccentContainer,
-            contentColor = WalletAccent
+            containerColor = Color(0xFFF4F6FB),
+            contentColor = WalletTextPrimary
         ),
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
     ) {
@@ -1687,16 +1774,8 @@ private fun WalletHeroBalanceCard(
 ) {
     val pendingDeposits = state.pendingDeposits.size
 
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.elevatedCardColors(containerColor = WalletSurface),
-        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
+    WalletHomeCard {
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text(
                 text = "Available Balance",
                 style = MaterialTheme.typography.labelLarge,
@@ -1842,15 +1921,8 @@ private fun WalletActivationGateCard(
         WalletActivationState.ACTIVATE -> Color(0xFF1D4ED8)
     }
 
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFFFFFEFF))
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+    WalletHomeCard {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1938,45 +2010,31 @@ private fun WalletServicesCard(
     onAuthorizeAgent: () -> Unit,
     onStatus: (String, Boolean) -> Unit
 ) {
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFFFFFEFF))
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+    WalletHomeCard {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Default.Dashboard,
-                    contentDescription = null,
-                    tint = WalletTextPrimary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(6.dp))
+                WalletHomeIconTile(icon = Icons.Default.Dashboard, tint = WalletAccent)
+                Spacer(Modifier.width(10.dp))
                 Text(
-                    text = if (transactionOnly) "Transfer Services" else "Wallet Services",
+                    text = if (transactionOnly) "Transfer tools" else "Wallet Services",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = WalletTextPrimary
                 )
             }
-            Text(
+            CollapsedCopyDisclosure(
+                title = "About these tools",
                 text = if (transactionOnly) {
-                    "Send money, funding methods, recipients, and activity."
+                    WalletProductReleasePolicy.transferToolsSubtitle
                 } else {
                     "Send money, cash pickup, routes, activity, and agent workspace in one place."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = WalletTextSecondary,
-                fontWeight = FontWeight.SemiBold
+                }
             )
 
             WalletActionRow(
                 title = "Send Money",
                 subtitle = if (transactionOnly) {
-                    "Three lanes: member, mobile money, or bank / SWIFT"
+                    "Send directly to members or saved recipients."
                 } else {
                     "App user or mobile money routes"
                 },
@@ -2002,33 +2060,56 @@ private fun WalletServicesCard(
                 )
             }
             WalletActionRow(
+                title = "Activity",
+                subtitle = if (transactionOnly) {
+                    "Receipts and transfer activity"
+                } else {
+                    "Receipts, pending states, and delivery history"
+                },
+                icon = Icons.Default.History,
+                tint = Color(0xFF0D9488),
+                onClick = onNavigateToHistory
+            )
+            WalletActionRow(
                 title = "Payment Methods",
                 subtitle = if (transactionOnly) {
-                    "Fund remittances; Business Payouts setup is separate"
+                    "Cards, banks, and mobile money"
                 } else {
                     "Remittance funding methods and separate business payouts"
                 },
                 icon = Icons.Default.Payment,
+                tint = Color(0xFF1D4ED8),
                 onClick = onNavigateToPayments
             )
             WalletActionRow(
                 title = "Recipients",
-                subtitle = "Verified local bank, SWIFT, and mobile money destinations",
+                subtitle = if (transactionOnly) {
+                    "Saved members, banks, and mobile money"
+                } else {
+                    "Verified local bank, SWIFT, and mobile money destinations"
+                },
                 icon = Icons.Default.People,
+                tint = Color(0xFF7C3AED),
                 onClick = onManageBeneficiaries
             )
-            WalletActionRow(
-                title = "Activity",
-                subtitle = "Receipts, pending states, and delivery history",
-                icon = Icons.Default.History,
-                onClick = onNavigateToHistory
-            )
             if (transactionOnly) {
-                WalletActionRow(
-                    title = "Wallet balance & agent",
-                    subtitle = "Coming soon with the full hosted wallet",
-                    icon = Icons.Default.Schedule,
-                    onClick = { onStatus(WalletProductReleasePolicy.comingSoonMessage, false) }
+                UnavailableTransferNote(
+                    title = WalletProductReleasePolicy.noHeldFundsTitle,
+                    text = WalletProductReleasePolicy.noHeldFundsMessage,
+                    icon = Icons.Default.AccountBalanceWallet,
+                    tint = Color(0xFFEA580C)
+                )
+                UnavailableTransferNote(
+                    title = "No Add Money or Withdraw balance",
+                    text = WalletProductReleasePolicy.walletFundingUnavailableMessage,
+                    icon = Icons.Default.SwapVert,
+                    tint = Color(0xFFDB2777)
+                )
+                UnavailableTransferNote(
+                    title = "Cash pickup and agent services coming soon",
+                    text = WalletProductReleasePolicy.agentServicesUnavailableMessage,
+                    icon = Icons.Default.SupportAgent,
+                    tint = Color(0xFF0F766E)
                 )
             } else {
                 WalletActionRow(
@@ -2076,9 +2157,9 @@ private fun AgentEnrollmentSubCard(
     }
 
     Surface(
-        color = Color(0xFFFFF6E6),
+        color = Color(0xFFF4F6FB),
         shape = RoundedCornerShape(16.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE7D6A5))
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f))
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -2213,23 +2294,11 @@ private fun LocalCurrencySummaryCard(
         else -> "FX rate unavailable"
     }
 
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFFF6FAFF))
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+    WalletHomeCard {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Default.CurrencyExchange,
-                    contentDescription = null,
-                    tint = WalletTextPrimary,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(6.dp))
+                WalletHomeIconTile(icon = Icons.Default.CurrencyExchange, tint = WalletSuccess)
+                Spacer(Modifier.width(10.dp))
                 Text(
                     text = "Local Currency Snapshot",
                     style = MaterialTheme.typography.titleSmall,
@@ -2357,28 +2426,16 @@ private fun RecentTransactionsSection(
         transactions.sortedByDescending { it.activityTimestampMillis() }.take(10)
     }
 
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFFFFFFFF))
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+    WalletHomeCard {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Default.ReceiptLong,
-                        contentDescription = null,
-                        tint = WalletTextPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
+                    WalletHomeIconTile(icon = Icons.Default.ReceiptLong, tint = WalletAccent)
+                    Spacer(Modifier.width(10.dp))
                     Text(
                         "Recent Activity",
                         style = MaterialTheme.typography.titleSmall,
@@ -2590,20 +2647,19 @@ private fun GlobalCalculatorCard(
         }
     }
 
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFFF6F7FB))
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+    WalletHomeCard {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                WalletHomeIconTile(icon = Icons.Default.Calculate, tint = WalletAccent)
                 Column {
                     Text(
                         "FX Calculator",
@@ -2622,8 +2678,9 @@ private fun GlobalCalculatorCard(
                     Icon(
                         if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                         contentDescription = if (expanded) "Collapse FX Calculator" else "Expand FX Calculator",
-                        tint = Color(0xFF1E88E5)
+                        tint = WalletTextSecondary
                     )
+                }
                 }
             }
 
@@ -3326,10 +3383,10 @@ private fun WalletDashboardHalfTile(
     modifier: Modifier = Modifier,
     emphasized: Boolean
 ) {
-    val background = if (emphasized) Color(0xFFF4C542) else Color(0xFFFFFFFF)
-    val border = if (emphasized) Color(0xFFB98500) else Color(0xFFD0D7DE)
-    val iconBg = if (emphasized) Color(0xFFFFF3C2) else Color(0xFFE9EEF5)
-    val iconTint = if (emphasized) Color(0xFF5F4300) else Color(0xFF1F3A8A)
+    val background = Color(0xFFF4F6FB)
+    val border = Color.Black.copy(alpha = 0.06f)
+    val iconBg = if (emphasized) WalletAccent.copy(alpha = 0.12f) else Color(0xFFE9EEF5)
+    val iconTint = if (emphasized) WalletAccent else Color(0xFF1F3A8A)
     Surface(
         onClick = onClick,
         modifier = modifier
@@ -3371,40 +3428,52 @@ private fun WalletDashboardHalfTile(
 }
 
 @Composable
+private fun UnavailableTransferNote(
+    title: String,
+    text: String,
+    icon: ImageVector,
+    tint: Color
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        WalletHomeIconTile(icon = icon, tint = tint)
+        Column(modifier = Modifier.weight(1f)) {
+            CollapsedCopyDisclosure(title = title, text = text, prominent = true)
+        }
+    }
+}
+
+@Composable
 fun WalletActionRow(
     title: String,
     subtitle: String,
     icon: ImageVector,
     onClick: () -> Unit,
-    highlight: Boolean = false
+    highlight: Boolean = false,
+    tint: Color? = null
 ) {
-    val containerColor = if (highlight) Color(0xFFF4C542) else Color(0xFFFFFFFF)
-    val borderColor = if (highlight) Color(0xFFB98500) else Color(0xFFD0D7DE)
-    val iconBackground = if (highlight) Color(0xFFFFF3C2) else Color(0xFFE9EEF5)
-    val iconTint = if (highlight) Color(0xFF5F4300) else Color(0xFF1F3A8A)
-    val chevronTint = if (highlight) Color(0xFF5F4300) else Color(0xFF6B7280)
+    val containerColor = Color(0xFFF4F6FB)
+    val borderColor = Color.Black.copy(alpha = 0.06f)
+    val iconTint = tint ?: if (highlight) WalletAccent else WalletTextSecondary
+    val chevronTint = WalletTextSecondary
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 3.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick),
         color = containerColor,
         border = androidx.compose.foundation.BorderStroke(1.dp, borderColor)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .background(iconBackground, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, title, tint = iconTint, modifier = Modifier.size(18.dp))
-            }
+            WalletHomeIconTile(icon = icon, tint = iconTint)
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(

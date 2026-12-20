@@ -5,7 +5,6 @@ import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.LocationServices
@@ -38,6 +37,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Garage
 import androidx.compose.material.icons.filled.ImageNotSupported
@@ -101,9 +102,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -151,11 +149,12 @@ class AdvertisementFragment : Fragment() {
 }
 
 enum class AdSection(val title: String, val shortLabel: String) {
+    Overview(title = "Sponsored", shortLabel = "Home"),
     Ads(title = "Sponsored ads", shortLabel = "Ads"),
     GarageSales(title = "Garage sales", shortLabel = "Garage")
 }
 
-private enum class AdsBrowseLayout { Advertisers, Discover }
+private enum class AdsBrowseLayout { Board, Discover }
 private enum class GarageBrowseLayout { Shops, Discover }
 
 private data class SponsoredAdOwnerGroup(
@@ -173,8 +172,8 @@ private data class SponsoredGarageOwnerGroup(
 private fun Advertisement.matchesSponsoredSearch(query: String): Boolean {
     val t = query.trim().lowercase(Locale.getDefault())
     if (t.isEmpty()) return true
-    return listOf(title, description, sponsor, ownerPhone, targetUrl)
-        .any { it.lowercase(Locale.getDefault()).contains(t) }
+    return bulletinSearchText().contains(t) ||
+        listOf(ownerPhone, targetUrl).any { it.lowercase(Locale.getDefault()).contains(t) }
 }
 
 private fun GarageSale.matchesGarageSearch(query: String): Boolean {
@@ -274,7 +273,7 @@ fun AdvertisementFeatureScreen(
     viewModel: AdvertisementViewModel
 ) {
     val context = LocalContext.current
-    var selectedSection by rememberSaveable { mutableStateOf(AdSection.Ads) }
+    var selectedSection by rememberSaveable { mutableStateOf(AdSection.Overview) }
     var showCreateAd by rememberSaveable { mutableStateOf(false) }
     var showCreateGarageSale by rememberSaveable { mutableStateOf(false) }
     var editingAd by remember { mutableStateOf<Advertisement?>(null) }
@@ -286,6 +285,7 @@ fun AdvertisementFeatureScreen(
     var shopProfileOwnerKey by remember { mutableStateOf<String?>(null) }
     var shopProfileTitle by remember { mutableStateOf("") }
     var garageDetailSaleId by rememberSaveable { mutableStateOf<String?>(null) }
+    var bulletinDetailAdId by rememberSaveable { mutableStateOf<String?>(null) }
     var awaitingAdCheckoutReturn by remember { mutableStateOf(false) }
     var showAdCheckoutReturn by remember { mutableStateOf(false) }
     val adCheckoutLifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
@@ -342,6 +342,7 @@ fun AdvertisementFeatureScreen(
                     editingAd = null
                     editingGarageSale = null
                     selectedSection = if (completedGarageFlow) AdSection.GarageSales else AdSection.Ads
+                    bulletinDetailAdId = null
                 }
             }
         }
@@ -362,7 +363,7 @@ fun AdvertisementFeatureScreen(
 
     when {
         showCreateAd || editingAd != null -> {
-            PostAdvertisementScreen(
+            PostBulletinAdScreen(
                 existingAd = editingAd,
                 viewModel = viewModel,
                 publicFees = publicFees,
@@ -402,6 +403,24 @@ fun AdvertisementFeatureScreen(
                 onDeleteAd = { adToDelete = it },
                 onChat = viewModel::sendChatInvitation
             )
+        }
+
+        bulletinDetailAdId != null -> {
+            val advertisements by viewModel.advertisements.collectAsState()
+            val detailAd = advertisements.firstOrNull { it.id == bulletinDetailAdId }
+            if (detailAd == null) {
+                LaunchedEffect(bulletinDetailAdId) { bulletinDetailAdId = null }
+            } else {
+                BulletinAdDetailScreen(
+                    ad = detailAd,
+                    isOwner = detailAd.ownerId == FirebaseAuth.getInstance().currentUser?.uid.orEmpty(),
+                    onNavigateUp = { bulletinDetailAdId = null },
+                    onEdit = { editingAd = detailAd },
+                    onDelete = { adToDelete = detailAd },
+                    onResolve = { viewModel.resolveBulletinAd(detailAd.id) },
+                    onChat = { viewModel.sendChatInvitation(detailAd) }
+                )
+            }
         }
 
         garageDetailSaleId != null -> {
@@ -481,25 +500,10 @@ fun AdvertisementFeatureScreen(
                     shopProfileOwnerKey = ownerKey
                     shopProfileTitle = title
                 },
-                onOpenGarageSale = { garageDetailSaleId = it.id }
+                onOpenGarageSale = { garageDetailSaleId = it.id },
+                onOpenAd = { bulletinDetailAdId = it.id }
             )
         }
-    }
-
-    if (showAdCheckoutReturn) {
-        AlertDialog(
-            onDismissRequest = { showAdCheckoutReturn = false },
-            title = { Text("Ad checkout") },
-            text = {
-                Text("If you paid, your ad goes live once Stripe confirms. If you cancelled, you weren't charged and nothing was posted.")
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showAdCheckoutReturn = false
-                    viewModel.refresh()
-                }) { Text("OK") }
-            }
-        )
     }
 
     if (showAdCheckoutReturn) {
@@ -584,6 +588,7 @@ private fun SponsoredHubScreen(
     onOpenAdvertiserProfile: (ownerKey: String, title: String) -> Unit,
     onOpenShopProfile: (ownerKey: String, title: String) -> Unit,
     onOpenGarageSale: (GarageSale) -> Unit = {},
+    onOpenAd: (Advertisement) -> Unit = {},
 ) {
     val context = LocalContext.current
     val advertisements by viewModel.advertisements.collectAsState()
@@ -603,10 +608,22 @@ private fun SponsoredHubScreen(
     val pullToRefreshState = rememberPullToRefreshState()
     var adSearchQuery by remember { mutableStateOf("") }
     var garageSearchQuery by remember { mutableStateOf("") }
-    var adsBrowseLayout by remember { mutableStateOf(AdsBrowseLayout.Advertisers) }
+    var adsBrowseLayout by remember { mutableStateOf(AdsBrowseLayout.Board) }
+    var bulletinTypeFilter by remember { mutableStateOf<BulletinAdType?>(null) }
     var garageBrowseLayout by remember { mutableStateOf(GarageBrowseLayout.Discover) }
-    val filteredAds = remember(advertisements, adSearchQuery) {
-        advertisements.filter { it.matchesSponsoredSearch(adSearchQuery) }
+    val pendingAds = remember(advertisements, currentUserId) {
+        advertisements.filter { it.isPendingForOwner(currentUserId) }
+    }
+    val visibleAds = remember(advertisements, currentUserId) {
+        advertisements.filter { ad ->
+            ad.isPubliclyVisibleAd() && !ad.isPendingForOwner(currentUserId)
+        }
+    }
+    val filteredAds = remember(visibleAds, adSearchQuery, bulletinTypeFilter) {
+        visibleAds.filter { ad ->
+            ad.matchesSponsoredSearch(adSearchQuery) &&
+                (bulletinTypeFilter == null || ad.bulletinType == bulletinTypeFilter)
+        }
     }
     var garageDayFilter by rememberSaveable { mutableStateOf(GarageDayFilter.ALL) }
     var garageNearMe by rememberSaveable { mutableStateOf(false) }
@@ -700,14 +717,20 @@ private fun SponsoredHubScreen(
             .map { group -> group.copy(sales = group.sales.sortedBy { order[stableGarageSaleKey(it)] ?: Int.MAX_VALUE }) }
             .sortedBy { group -> group.sales.firstOrNull()?.let { order[stableGarageSaleKey(it)] } ?: Int.MAX_VALUE }
     }
-    val discoverGarageRows = remember(filteredGarage) { filteredGarage.chunked(2) }
     val discoverAds = remember(filteredAds) { filteredAds.sortedByDescending { it.sortTimeMs() } }
-    val discoverGarage = remember(filteredGarage) { filteredGarage.sortedByDescending { it.sortTimeMs() } }
-    val adLazyEntries = remember(adCollections) { flattenAdsForLazyList(adCollections) }
-    val adListPositions = remember(adLazyEntries) {
-        adLazyEntries.filterIsInstance<SponsoredAdsListEntry.AdItem>()
-            .withIndex()
-            .associate { (index, entry) -> stableAdvertisementKey(entry.advertisement) to index }
+    val discoverAdTiles = remember(discoverAds) { advertisementMediaTiles(discoverAds) }
+    val discoverAdRows = remember(discoverAdTiles) { discoverAdTiles.chunked(3) }
+    val discoverGarageTiles = remember(filteredGarage) { garageMediaTiles(filteredGarage) }
+    val discoverGarageMediaRows = remember(discoverGarageTiles) { discoverGarageTiles.chunked(3) }
+    val boardSections = remember(filteredAds) { bulletinBoardSections(filteredAds) }
+    val boardPositions = remember(boardSections) {
+        boardSections.flatMap { it.ads }.mapIndexed { index, ad -> ad.id to index }.toMap()
+    }
+    val myAdCount = remember(advertisements, currentUserId) {
+        advertisements.count { it.ownerId == currentUserId && !it.isDeleted }
+    }
+    val myGarageCount = remember(garageSales, currentUserId) {
+        garageSales.count { it.ownerId == currentUserId }
     }
 
     if (showFeeEducation) {
@@ -722,6 +745,7 @@ private fun SponsoredHubScreen(
             )
         }
     }
+
 
     androidx.compose.material3.Scaffold(
         containerColor = SponsoredA11yPalette.pageBackground,
@@ -739,7 +763,7 @@ private fun SponsoredHubScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(scaffoldPadding)
-                .background(Brush.verticalGradient(colors = SponsoredA11yPalette.pageGradient))
+                .background(SponsoredA11yPalette.pageBackground)
         ) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -801,6 +825,67 @@ private fun SponsoredHubScreen(
                     }
                 }
 
+                if (selectedSection == AdSection.Overview) {
+                    item {
+                        SponsoredHeroDashboardCard(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            advertisementCount = visibleAds.size,
+                            garageCount = garageSales.size,
+                            isLoading = isLoading,
+                            publicFees = publicFees,
+                            feeSettingsUnavailable = feeSettingsUnavailable,
+                            onFeesExplained = { showFeeEducation = true },
+                            onNewAd = onAddAdClicked,
+                            onNewGarageSale = onAddGarageClicked
+                        )
+                    }
+                    item {
+                        SponsoredLoopNavigatorCard(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            title = "Ads",
+                            subtitle = "Lost & found, notices, documents and local ads.",
+                            countText = "${visibleAds.size}",
+                            icon = Icons.Default.Campaign,
+                            gradient = listOf(Color(0xFF0F4770), Color(0xFF1C73AB)),
+                            onClick = { onSectionSelected(AdSection.Ads) }
+                        )
+                    }
+                    item {
+                        SponsoredLoopNavigatorCard(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            title = "Garage Sale",
+                            subtitle = "Yard, moving and estate sales near you, soonest first.",
+                            countText = "${garageSales.size}",
+                            icon = Icons.Default.Storefront,
+                            gradient = listOf(Color(0xFF1F4D3D), Color(0xFF2B7A64)),
+                            onClick = { onSectionSelected(AdSection.GarageSales) }
+                        )
+                    }
+                    if (myAdCount > 0 || myGarageCount > 0) {
+                        item {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (myAdCount > 0) {
+                                    OutlinedButton(
+                                        onClick = { onSectionSelected(AdSection.Ads) },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("My ads ($myAdCount)") }
+                                }
+                                if (myGarageCount > 0) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            onOpenShopProfile(currentUserId, "My Garage")
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("My garage ($myGarageCount)") }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (selectedSection == AdSection.Ads) {
                     item {
                         SponsoredAdsLoopHeader(
@@ -814,40 +899,80 @@ private fun SponsoredHubScreen(
                             modifier = Modifier.padding(horizontal = 16.dp),
                             query = adSearchQuery,
                             onQueryChange = { adSearchQuery = it },
-                            placeholder = "Search ads..."
+                            placeholder = "Search lost items, notices, places…"
                         )
+                    }
+                    if (pendingAds.isNotEmpty()) {
+                        item {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("Pending ads (${pendingAds.size})", fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "These posts stay private until payment completes.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SponsoredA11yPalette.textSecondary
+                                )
+                                pendingAds.forEach { ad ->
+                                    BulletinAdCard(
+                                        ad = ad,
+                                        isOwner = true,
+                                        bold = false,
+                                        onOpen = { onOpenAd(ad) }
+                                    )
+                                }
+                            }
+                        }
                     }
                     item {
                         SponsoredBrowseLayoutToggle(
                             modifier = Modifier.padding(horizontal = 16.dp),
-                            leftLabel = "Advertisers",
+                            leftLabel = "Board",
                             rightLabel = "Discover",
-                            leftSelected = adsBrowseLayout == AdsBrowseLayout.Advertisers,
-                            onLeftSelected = { adsBrowseLayout = AdsBrowseLayout.Advertisers },
+                            leftSelected = adsBrowseLayout == AdsBrowseLayout.Board,
+                            onLeftSelected = { adsBrowseLayout = AdsBrowseLayout.Board },
                             onRightSelected = { adsBrowseLayout = AdsBrowseLayout.Discover }
                         )
+                    }
+                    if (adsBrowseLayout == AdsBrowseLayout.Board) {
+                        item {
+                            BulletinFilterChips(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                ads = visibleAds.filter { it.matchesSponsoredSearch(adSearchQuery) },
+                                selected = bulletinTypeFilter,
+                                onSelected = { bulletinTypeFilter = it }
+                            )
+                        }
                     }
                     item {
                         Spacer(modifier = Modifier.height(2.dp))
                     }
                     if (isLoading && filteredAds.isEmpty()) {
                         item {
-                            SponsoredSkeletonListBlock(modifier = Modifier.padding(horizontal = 16.dp))
+                            if (adsBrowseLayout == AdsBrowseLayout.Discover) {
+                                SponsoredDiscoverSkeletonGrid(modifier = Modifier.padding(horizontal = 16.dp))
+                            } else {
+                                SponsoredSkeletonListBlock(modifier = Modifier.padding(horizontal = 16.dp))
+                            }
                         }
                     } else if (filteredAds.isEmpty()) {
                         item {
                             Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                                 EmptySectionCard(
                                     icon = Icons.Default.Campaign,
-                                    title = if (adSearchQuery.isNotBlank()) "No matching ads" else "No ads available",
-                                    body = if (adSearchQuery.isNotBlank()) {
-                                        "Try another search."
+                                    title = if (adSearchQuery.isNotBlank() || bulletinTypeFilter != null) "No matching posts" else "The board is empty",
+                                    body = if (adSearchQuery.isNotBlank() || bulletinTypeFilter != null) {
+                                        "Try another search or type."
                                     } else {
-                                        "Post your first ad."
+                                        "Lost something, found something or have news for your area? Post it here."
                                     },
-                                    actionLabel = if (adSearchQuery.isNotBlank()) "Clear search" else "Create Ad",
-                                    onAction = if (adSearchQuery.isNotBlank()) {
-                                        { adSearchQuery = "" }
+                                    actionLabel = if (adSearchQuery.isNotBlank() || bulletinTypeFilter != null) "Clear filters" else "Post an ad",
+                                    onAction = if (adSearchQuery.isNotBlank() || bulletinTypeFilter != null) {
+                                        {
+                                            adSearchQuery = ""
+                                            bulletinTypeFilter = null
+                                        }
                                     } else {
                                         onAddAdClicked
                                     }
@@ -855,54 +980,42 @@ private fun SponsoredHubScreen(
                             }
                         }
                     } else if (adsBrowseLayout == AdsBrowseLayout.Discover) {
-                        itemsIndexed(discoverAds, key = { _, ad -> stableAdvertisementKey(ad) }) { index, ad ->
-                            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                                SponsoredAdCard(
-                                    advertisement = ad,
-                                    isOwner = ad.ownerId == currentUserId,
-                                    onEdit = { onEditAdClicked(ad) },
-                                    onDelete = { onDeleteAdClicked(ad) },
-                                    onChat = { viewModel.sendChatInvitation(ad) },
-                                    showSponsorLine = true,
-                                    bold = index % 2 == 0
+                        if (discoverAdTiles.isEmpty()) {
+                            item {
+                                Text(
+                                    "No photos or videos match your search.",
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    color = SponsoredA11yPalette.textSecondary
+                                )
+                            }
+                        } else {
+                            items(discoverAdRows, key = { row -> row.joinToString("|") { "${it.ad.id}_${it.mediaIndex}" } }) { row ->
+                                SponsoredAdMediaDiscoverRow(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    tiles = row,
+                                    onOpen = onOpenAd
                                 )
                             }
                         }
                     } else {
-                        items(adLazyEntries, key = { e ->
-                            when (e) {
-                                is SponsoredAdsListEntry.CollectionHeader -> "ad_hdr_${e.ownerKey}"
-                                is SponsoredAdsListEntry.AdItem -> stableAdvertisementKey(e.advertisement)
+                        boardSections.forEach { section ->
+                            item(key = "board_${section.id}") {
+                                Text(
+                                    section.title,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (section.id == "urgent") Color(0xFFDC2626) else SponsoredA11yPalette.textSecondary
+                                )
                             }
-                        }) { entry ->
-                            when (entry) {
-                                is SponsoredAdsListEntry.CollectionHeader -> {
-                                    SponsoredCollectionSectionHeader(
-                                        modifier = Modifier
-                                            .padding(horizontal = 16.dp)
-                                            .clickable {
-                                                onOpenAdvertiserProfile(entry.ownerKey, entry.title)
-                                            },
-                                        collectionLabel = "Advertiser",
-                                        title = entry.title,
-                                        subtitle = "${entry.subtitle} • View profile",
-                                        accentBlue = true
-                                    )
-                                }
-                                is SponsoredAdsListEntry.AdItem -> {
-                                    val ad = entry.advertisement
-                                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                                        SponsoredAdCard(
-                                            advertisement = ad,
-                                            isOwner = ad.ownerId == currentUserId,
-                                            onEdit = { onEditAdClicked(ad) },
-                                            onDelete = { onDeleteAdClicked(ad) },
-                                            onChat = { viewModel.sendChatInvitation(ad) },
-                                            showSponsorLine = false,
-                                            bold = (adListPositions[stableAdvertisementKey(ad)] ?: 0) % 2 == 0
-                                        )
-                                    }
-                                }
+                            items(section.ads, key = { ad -> "board_ad_${ad.id.ifBlank { ad.title }}" }) { ad ->
+                                BulletinAdCard(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    ad = ad,
+                                    isOwner = ad.ownerId == currentUserId,
+                                    bold = (boardPositions[ad.id] ?: 0) % 2 == 0,
+                                    onOpen = { onOpenAd(ad) }
+                                )
                             }
                         }
                     }
@@ -945,7 +1058,7 @@ private fun SponsoredHubScreen(
                         GarageSummaryLine(
                             modifier = Modifier.padding(horizontal = 16.dp),
                             text = if (garageBrowseLayout == GarageBrowseLayout.Discover) {
-                                garageDiscoverSummary(filteredGarage.size)
+                                garageDiscoverSummary(discoverGarageTiles.size)
                             } else {
                                 garageShopsSummary(filteredGarage.size, garageCollections.size)
                             }
@@ -956,7 +1069,11 @@ private fun SponsoredHubScreen(
                     }
                     if (isLoading && filteredGarage.isEmpty()) {
                         item {
-                            SponsoredSkeletonListBlock(modifier = Modifier.padding(horizontal = 16.dp))
+                            if (garageBrowseLayout == GarageBrowseLayout.Discover) {
+                                SponsoredDiscoverSkeletonGrid(modifier = Modifier.padding(horizontal = 16.dp))
+                            } else {
+                                SponsoredSkeletonListBlock(modifier = Modifier.padding(horizontal = 16.dp))
+                            }
                         }
                     } else if (filteredGarage.isEmpty()) {
                         item {
@@ -989,15 +1106,22 @@ private fun SponsoredHubScreen(
                             }
                         }
                     } else if (garageBrowseLayout == GarageBrowseLayout.Discover) {
-                        items(discoverGarageRows, key = { row -> row.joinToString("|") { stableGarageSaleKey(it) } }) { row ->
-                            GarageDiscoverGridRow(
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                                sales = row,
-                                nowMs = garageNowMs,
-                                distanceFor = garageDistanceFor,
-                                savedIds = garageSavedIds,
-                                onOpen = onOpenGarageSale
-                            )
+                        if (discoverGarageTiles.isEmpty()) {
+                            item {
+                                Text(
+                                    "No photos or videos match your search.",
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    color = SponsoredA11yPalette.textSecondary
+                                )
+                            }
+                        } else {
+                            items(discoverGarageMediaRows, key = { row -> row.joinToString("|") { "${it.sale.id}_${it.mediaIndex}" } }) { row ->
+                                SponsoredGarageMediaDiscoverRow(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    tiles = row,
+                                    onOpen = onOpenGarageSale
+                                )
+                            }
                         }
                     } else {
                         garageCollections.forEach { collection ->
@@ -1193,8 +1317,8 @@ private fun SponsoredBottomCapsuleBar(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = SponsoredA11yPalette.pageBackground,
-        shadowElevation = 6.dp,
-        tonalElevation = 2.dp
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp
     ) {
         Row(
             modifier = Modifier
@@ -1207,15 +1331,16 @@ private fun SponsoredBottomCapsuleBar(
                 modifier = Modifier.weight(1f),
                 label = "New ad",
                 icon = Icons.Default.Campaign,
-                gradient = listOf(SponsoredA11yPalette.accentAds, SponsoredA11yPalette.accentAdsLight),
+                gradient = listOf(SponsoredA11yPalette.accentAds.copy(alpha = 0.12f), SponsoredA11yPalette.accentAds.copy(alpha = 0.12f)),
+                contentColor = SponsoredA11yPalette.accentAds,
                 onClick = onNewAd
             )
             SponsoredGradientCapsule(
                 modifier = Modifier.weight(1f),
                 label = "Garage sale",
                 icon = Icons.Default.Storefront,
-                gradient = SponsoredA11yPalette.garageCapsuleGradient,
-                contentColor = Color.White,
+                gradient = listOf(SponsoredA11yPalette.accentGarage.copy(alpha = 0.12f), SponsoredA11yPalette.accentGarage.copy(alpha = 0.12f)),
+                contentColor = SponsoredA11yPalette.accentGarage,
                 onClick = onGarageSale
             )
         }
@@ -1239,12 +1364,12 @@ private fun SponsoredGradientCapsule(
             .semantics { contentDescription = "$label action" },
         shape = RoundedCornerShape(999.dp),
         color = Color.Transparent,
-        shadowElevation = 2.dp
+        shadowElevation = 0.dp
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Brush.horizontalGradient(gradient))
+                .background(gradient.first())
                 .padding(horizontal = 12.dp, vertical = 14.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -1288,7 +1413,7 @@ private fun SponsoredSearchBar(
                 tint = SponsoredA11yPalette.accentAds
             )
         },
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(22.dp),
         colors = OutlinedTextFieldDefaults.colors(
             focusedTextColor = SponsoredA11yPalette.textPrimary,
             unfocusedTextColor = SponsoredA11yPalette.textPrimary,
@@ -1317,39 +1442,29 @@ private fun SponsoredAdsLoopHeader(
     }
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        color = Color.Transparent
+        shape = RoundedCornerShape(24.dp),
+        color = SponsoredA11yPalette.cardSurface,
+        border = BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f))
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    brush = Brush.linearGradient(
-                        colors = SponsoredA11yPalette.adsSectionGradient
-                    ),
-                    shape = RoundedCornerShape(22.dp)
-                )
                 .padding(18.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Sponsored Ads",
+                    text = "Ads",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = SponsoredA11yPalette.textPrimary
                 )
                 Text(
-                    text = "Community ad listings.",
+                    text = "Lost & found, notices, documents and local ads.",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                     color = SponsoredA11yPalette.textSecondary
                 )
-                Text(
-                    text = footnote,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = SponsoredA11yPalette.textSecondary
-                )
+                CollapsedCopyDisclosure(title = "Fees", text = footnote)
             }
         }
     }
@@ -1372,18 +1487,13 @@ private fun SponsoredGarageLoopHeader(
     }
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        color = Color.Transparent
+        shape = RoundedCornerShape(24.dp),
+        color = SponsoredA11yPalette.cardSurface,
+        border = BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f))
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    brush = Brush.linearGradient(
-                        colors = SponsoredA11yPalette.garageSectionGradient
-                    ),
-                    shape = RoundedCornerShape(22.dp)
-                )
                 .padding(18.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1399,12 +1509,7 @@ private fun SponsoredGarageLoopHeader(
                     fontWeight = FontWeight.Medium,
                     color = SponsoredA11yPalette.textSecondary
                 )
-                Text(
-                    text = footnote,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = SponsoredA11yPalette.textSecondary
-                )
+                CollapsedCopyDisclosure(title = "Fees", text = footnote)
             }
         }
     }
@@ -1423,9 +1528,9 @@ private fun SponsoredCollectionSectionHeader(
     val chipBorder = if (accentBlue) SponsoredA11yPalette.adsChipBorder else SponsoredA11yPalette.garageChipBorder
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = SponsoredA11yPalette.ownerHeaderSurface,
-        border = BorderStroke(1.5.dp, SponsoredA11yPalette.ownerHeaderBorder)
+        shape = RoundedCornerShape(20.dp),
+        color = SponsoredA11yPalette.cardSurface,
+        border = BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f))
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -1539,6 +1644,129 @@ private fun SponsoredMetaChip(text: String, garageStyle: Boolean = false, onBold
             fontWeight = FontWeight.SemiBold,
             color = fg
         )
+    }
+}
+
+@Composable
+private fun SponsoredDiscoverSkeletonGrid(modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        repeat(3) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                repeat(3) {
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .aspectRatio(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        color = SponsoredA11yPalette.cardSurfaceSoft
+                    ) {}
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SponsoredAdDiscoverGridRow(
+    ads: List<Advertisement>,
+    onOpen: (Advertisement) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ads.forEach { ad ->
+            SponsoredAdDiscoverTile(
+                advertisement = ad,
+                onClick = { onOpen(ad) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+        repeat((3 - ads.size).coerceAtLeast(0)) {
+            Spacer(modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun SponsoredAdDiscoverTile(
+    advertisement: Advertisement,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val media = remember(advertisement) { resolveAdvertisementMedia(advertisement) }
+    val cover = media.firstOrNull { item ->
+        item.url.isNotBlank() && (
+            item.type.equals("image", ignoreCase = true) ||
+                item.type.isBlank()
+            )
+    }?.url ?: media.firstOrNull { it.url.isNotBlank() }?.url
+    val title = advertisement.title.ifBlank { "Ad" }
+    val advertiser = advertisement.sponsor.ifBlank { "Volunteer App Partner" }
+    Surface(
+        modifier = modifier
+            .aspectRatio(1f)
+            .semantics { contentDescription = "$title, $advertiser" },
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = SponsoredA11yPalette.accentAds.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f))
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (cover != null) {
+                AsyncImage(
+                    model = cover,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            } else {
+                Icon(
+                    Icons.Default.Campaign,
+                    contentDescription = null,
+                    tint = SponsoredA11yPalette.accentAds,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(28.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
+                        )
+                    )
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White.copy(alpha = 0.95f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    advertiser,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.82f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 
@@ -1742,22 +1970,14 @@ private fun SponsoredHeroDashboardCard(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Ads and neighborhood sales",
+                        text = "Board posts and neighborhood sales",
                         style = MaterialTheme.typography.headlineSmall,
                         color = SponsoredA11yPalette.textPrimary,
                         fontWeight = FontWeight.Bold
                     )
-                    Text(
-                        text = "Manage campaigns and local listings in one place.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = SponsoredA11yPalette.textSecondary
-                    )
-                    Text(
-                        text = feeSummaryLine,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = SponsoredA11yPalette.textSecondary
+                    CollapsedCopyDisclosure(
+                        title = "How fees work",
+                        text = "Open Ads for lost and found, notices, documents and local ads, or Garage Sale for nearby sales. Lost, found, notice and document posts are free. Paid ads and garage checkout fees come from Owner Fee Settings.\n\n$feeSummaryLine"
                     )
                 }
 
@@ -1804,6 +2024,52 @@ private fun SponsoredHeroDashboardCard(
 }
 
 @Composable
+private fun CollapsedCopyDisclosure(
+    title: String,
+    text: String
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { expanded = !expanded },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = title,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = SponsoredA11yPalette.textSecondary
+            )
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .background(SponsoredA11yPalette.cardSurfaceSoft, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Hide details" else "Show details",
+                    tint = SponsoredA11yPalette.textSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+        if (expanded) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                color = SponsoredA11yPalette.textSecondary
+            )
+        }
+    }
+}
+
+@Composable
 private fun SponsoredHubStatPill(label: String, value: String, accent: Color) {
     Surface(
         shape = RoundedCornerShape(999.dp),
@@ -1840,9 +2106,9 @@ private fun SponsoredDashboardTabsCard(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
         color = SponsoredA11yPalette.cardSurface,
-        tonalElevation = 1.dp,
-        shadowElevation = 3.dp,
-        border = BorderStroke(1.dp, SponsoredA11yPalette.cardBorder)
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f))
     ) {
         Row(
             modifier = Modifier
@@ -1855,8 +2121,16 @@ private fun SponsoredDashboardTabsCard(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight(),
+                selected = selectedSection == AdSection.Overview,
+                title = "Home",
+                onClick = { onSectionSelected(AdSection.Overview) }
+            )
+            SponsoredSectionTab(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
                 selected = selectedSection == AdSection.Ads,
-                title = "Sponsored ads",
+                title = "Ads",
                 onClick = { onSectionSelected(AdSection.Ads) }
             )
             SponsoredSectionTab(
@@ -1864,7 +2138,7 @@ private fun SponsoredDashboardTabsCard(
                     .weight(1f)
                     .fillMaxHeight(),
                 selected = selectedSection == AdSection.GarageSales,
-                title = "Garage sales",
+                title = "Garage",
                 onClick = { onSectionSelected(AdSection.GarageSales) }
             )
         }
@@ -2041,11 +2315,6 @@ private fun SponsoredOpenLoopCard(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
-private val AdCardGradientStart = Color(0.98f, 0.47f, 0.20f)
-private val AdCardGradientEnd = Color(0.91f, 0.26f, 0.47f)
-
-/** Lists alternate by position across the whole list: even positions bold, odd positions soft. */
 @Composable
 internal fun SponsoredAdCard(
     advertisement: Advertisement,
@@ -2053,12 +2322,9 @@ internal fun SponsoredAdCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onChat: () -> Unit,
-    showSponsorLine: Boolean = true,
-    bold: Boolean = false
+    showSponsorLine: Boolean = true
 ) {
-    val onBoldPrimary = Color.White
-    val onBoldSecondary = Color.White.copy(alpha = 0.8f)
-    val cardShape = RoundedCornerShape(18.dp)
+    val cardShape = RoundedCornerShape(20.dp)
     val context = LocalContext.current
     var expanded by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
@@ -2073,38 +2339,12 @@ internal fun SponsoredAdCard(
         mutableStateOf<Pair<List<GarageSaleMedia>, Int>?>(null)
     }
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(
-                if (bold) {
-                    Modifier.shadow(
-                        elevation = 10.dp,
-                        shape = cardShape,
-                        ambientColor = AdCardGradientEnd.copy(alpha = 0.3f),
-                        spotColor = AdCardGradientEnd.copy(alpha = 0.3f)
-                    )
-                } else {
-                    Modifier
-                }
-            ),
+        modifier = Modifier.fillMaxWidth(),
         shape = cardShape,
-        color = if (bold) {
-            Color.Transparent
-        } else {
-            AdCardGradientStart.copy(alpha = 0.07f).compositeOver(SponsoredA11yPalette.cardSurface)
-        },
-        border = BorderStroke(
-            1.dp,
-            if (bold) Color.White.copy(alpha = 0.12f) else AdCardGradientStart.copy(alpha = 0.22f)
-        )
+        color = SponsoredA11yPalette.cardSurface,
+        border = BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f))
     ) {
-        Column(
-            modifier = if (bold) {
-                Modifier.background(Brush.linearGradient(listOf(AdCardGradientStart, AdCardGradientEnd)))
-            } else {
-                Modifier
-            }
-        ) {
+        Column {
             MediaPager(
                 media = media,
                 modifier = Modifier
@@ -2112,8 +2352,8 @@ internal fun SponsoredAdCard(
                     .aspectRatio(4f / 3f)
                     .clip(
                         RoundedCornerShape(
-                            topStart = 18.dp,
-                            topEnd = 18.dp,
+                            topStart = 20.dp,
+                            topEnd = 20.dp,
                             bottomStart = 0.dp,
                             bottomEnd = 0.dp
                         )
@@ -2148,7 +2388,7 @@ internal fun SponsoredAdCard(
                             text = advertisement.title.ifBlank { "Advertisement" },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = if (bold) onBoldPrimary else SponsoredA11yPalette.textPrimary,
+                            color = SponsoredA11yPalette.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -2157,7 +2397,7 @@ internal fun SponsoredAdCard(
                                 text = "Sponsored by ${advertisement.sponsor.ifBlank { "Volunteer App Partner" }}",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (bold) onBoldSecondary else SponsoredA11yPalette.textSecondary
+                                color = SponsoredA11yPalette.textSecondary
                             )
                         }
                     }
@@ -2167,8 +2407,7 @@ internal fun SponsoredAdCard(
                             IconButton(onClick = { showMenu = true }) {
                                 Icon(
                                     Icons.Default.MoreVert,
-                                    contentDescription = "Advertisement actions",
-                                    tint = if (bold) onBoldPrimary else LocalContentColor.current
+                                    contentDescription = "Advertisement actions"
                                 )
                             }
                             DropdownMenu(
@@ -2199,8 +2438,7 @@ internal fun SponsoredAdCard(
                         Icon(
                             imageVector = Icons.Default.ExpandMore,
                             contentDescription = if (expanded) "Collapse" else "Expand",
-                            modifier = Modifier.graphicsLayer(rotationZ = rotation),
-                            tint = if (bold) onBoldPrimary else LocalContentColor.current
+                            modifier = Modifier.graphicsLayer(rotationZ = rotation)
                         )
                     }
                 }
@@ -2211,23 +2449,20 @@ internal fun SponsoredAdCard(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    SponsoredMetaChip("Sponsored", onBoldTextColor = AdCardGradientEnd.takeIf { bold })
+                    SponsoredMetaChip("Sponsored")
                     if (isOwner) {
                         advertisementOwnerStatusLabel(advertisement.status)?.let { statusLabel ->
-                            SponsoredMetaChip(statusLabel, onBoldTextColor = AdCardGradientEnd.takeIf { bold })
+                            SponsoredMetaChip(statusLabel)
                         }
                     }
-                    SponsoredMetaChip(
-                        formatPostedLabel(advertisement.timestamp),
-                        onBoldTextColor = AdCardGradientEnd.takeIf { bold }
-                    )
+                    SponsoredMetaChip(formatPostedLabel(advertisement.timestamp))
                 }
 
                 if (!expanded && advertisement.description.isNotBlank()) {
                     Text(
                         text = advertisement.description,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (bold) onBoldSecondary else SponsoredA11yPalette.textSecondary,
+                        color = SponsoredA11yPalette.textSecondary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -2235,15 +2470,11 @@ internal fun SponsoredAdCard(
 
                 AnimatedVisibility(visible = expanded) {
                     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        if (bold) {
-                            Divider(thickness = 0.5.dp, color = Color.White.copy(alpha = 0.2f))
-                        } else {
-                            Divider()
-                        }
+                        Divider()
                         Text(
                             text = advertisement.description.ifBlank { "No description available." },
                             style = MaterialTheme.typography.bodyLarge,
-                            color = if (bold) onBoldSecondary else SponsoredA11yPalette.textSecondary
+                            color = SponsoredA11yPalette.textSecondary
                         )
 
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2256,15 +2487,7 @@ internal fun SponsoredAdCard(
                                             fallbackMessage = "Invalid link."
                                         )
                                     },
-                                    modifier = Modifier.weight(1f),
-                                    colors = if (bold) {
-                                        ButtonDefaults.buttonColors(
-                                            containerColor = Color.White,
-                                            contentColor = AdCardGradientEnd
-                                        )
-                                    } else {
-                                        ButtonDefaults.buttonColors()
-                                    }
+                                    modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(Icons.Default.Link, contentDescription = null)
                                     Spacer(Modifier.width(8.dp))
@@ -2275,17 +2498,7 @@ internal fun SponsoredAdCard(
                             if (canInviteChat) {
                                 OutlinedButton(
                                     onClick = onChat,
-                                    modifier = Modifier.weight(1f),
-                                    colors = if (bold) {
-                                        ButtonDefaults.outlinedButtonColors(contentColor = onBoldPrimary)
-                                    } else {
-                                        ButtonDefaults.outlinedButtonColors()
-                                    },
-                                    border = if (bold) {
-                                        BorderStroke(1.dp, Color.White.copy(alpha = 0.5f))
-                                    } else {
-                                        ButtonDefaults.outlinedButtonBorder(enabled = true)
-                                    }
+                                    modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null)
                                     Spacer(Modifier.width(8.dp))
@@ -2302,16 +2515,6 @@ internal fun SponsoredAdCard(
                                         intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${advertisement.ownerPhone}")),
                                         fallbackMessage = "No phone number available."
                                     )
-                                },
-                                colors = if (bold) {
-                                    ButtonDefaults.outlinedButtonColors(contentColor = onBoldPrimary)
-                                } else {
-                                    ButtonDefaults.outlinedButtonColors()
-                                },
-                                border = if (bold) {
-                                    BorderStroke(1.dp, Color.White.copy(alpha = 0.5f))
-                                } else {
-                                    ButtonDefaults.outlinedButtonBorder(enabled = true)
                                 }
                             ) {
                                 Icon(Icons.Default.Phone, contentDescription = null)
@@ -2369,9 +2572,9 @@ internal fun GarageSaleCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         color = SponsoredA11yPalette.cardSurface,
-        tonalElevation = 1.dp,
-        shadowElevation = 2.dp,
-        border = BorderStroke(1.5.dp, SponsoredA11yPalette.cardBorder)
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f))
     ) {
         Column {
             MediaPager(
@@ -2738,14 +2941,7 @@ private fun MediaPager(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                SponsoredA11yPalette.cardSurfaceSoft,
-                                SponsoredA11yPalette.mediaPlaceholderEnd
-                            )
-                        )
-                    ),
+                    .background(SponsoredA11yPalette.accentAds.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(

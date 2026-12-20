@@ -962,18 +962,21 @@ class PaymentsViewModel : ViewModel() {
         country: String,
         accountHolderName: String,
         accountNumber: String,
-        institutionCode: String
+        institutionCode: String,
+        routingCode: String? = null,
     ): PaymentMethodActionResult {
         return try {
+            val payload = hashMapOf<String, Any>(
+                "type" to "BANK",
+                "country" to country,
+                "accountHolderName" to accountHolderName.trim(),
+                "accountNumber" to accountNumber.trim(),
+                "institutionCode" to institutionCode.trim(),
+            )
+            routingCode?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["routingCode"] = it }
             val rawMap = FunctionsClient.callMap(
                 CallableFunction.SAVE_APP_USER_RECEIVE_ROUTE,
-                mapOf(
-                    "type" to "BANK",
-                    "country" to country,
-                    "accountHolderName" to accountHolderName.trim(),
-                    "accountNumber" to accountNumber.trim(),
-                    "institutionCode" to institutionCode.trim()
-                )
+                payload
             ) ?: throw IllegalStateException("No response from server.")
             val resultMap = unwrapCallableData(rawMap) ?: rawMap
             PaymentMethodActionResult(
@@ -1004,16 +1007,23 @@ class PaymentsViewModel : ViewModel() {
         correspondentBankAccountNumber: String? = null,
     ): PaymentMethodActionResult {
         return try {
+            val usRoute = normalizeGlobalCountryIso(country) == "US"
+            val routeCode = if (usRoute) {
+                routingCode?.filter { it.isDigit() }.orEmpty().ifBlank { swiftCode.filter { it.isDigit() } }
+            } else {
+                swiftCode.trim().uppercase(Locale.US)
+            }
             val payload = hashMapOf<String, Any>(
                 "type" to "SWIFT",
                 "country" to country,
                 "accountHolderName" to accountHolderName.trim(),
                 "accountNumber" to accountNumber.trim(),
-                "institutionCode" to swiftCode.trim().uppercase(Locale.US),
-                "swiftCode" to swiftCode.trim().uppercase(Locale.US),
+                "institutionCode" to routeCode,
                 "phone" to phone.trim(),
             )
+            if (!usRoute) payload["swiftCode"] = routeCode
             routingCode?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["routingCode"] = it }
+            if (usRoute) payload["routingCode"] = routeCode
             recipientEmail?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["recipientEmail"] = it }
             recipientAddress?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["recipientAddress"] = it }
             bankAddress?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["bankAddress"] = it }

@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.volunteersApp.firebase.FirestoreCollection
 import com.example.volunteersApp.firebase.FirestoreSubcollection
+import com.example.volunteersApp.general.SharedDirectoryProfile
+import com.google.firebase.firestore.FieldPath
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
@@ -61,6 +63,7 @@ class UserDirectoryViewModel : ViewModel() {
                         Log.w(TAG, "Blocked list unavailable; continuing with empty blocks", it)
                         emptySet()
                     }
+                runCatching { SharedDirectoryProfile.ensure(db, currentUid) }
                 val users = fetchDirectoryUsers(currentUid)
                 val sentInvitations = fetchSentInvitationRecipientIds()
                 _uiState.update {
@@ -274,19 +277,29 @@ class UserDirectoryViewModel : ViewModel() {
     }
 
     private suspend fun fetchDirectoryUsers(currentUid: String): List<DirectoryUser> {
-        val snapshot = db.collection(FirestoreCollection.USERS)
-            .limit(500)
-            .get()
-            .await()
-
-        val users = snapshot.documents
-            .mapNotNull { document -> document.toDirectoryUser(currentUid) }
-            .sortedByDescending { it.id == it.uid }
-            .distinctBy { it.uid }
-            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
-        val skipped = snapshot.size() - users.size - (if (snapshot.documents.any { it.id == currentUid }) 1 else 0)
+        val usersRef = db.collection(FirestoreCollection.USERS)
+        val merged = linkedMapOf<String, DirectoryUser>()
+        var lastDocument: DocumentSnapshot? = null
+        val pageSize = 200
+        val maxCount = 2000
+        var scanned = 0
+        while (merged.size < maxCount) {
+            var query = usersRef.orderBy(FieldPath.documentId()).limit(pageSize.toLong())
+            lastDocument?.let { query = query.startAfter(it) }
+            val snapshot = query.get().await()
+            if (snapshot.isEmpty) break
+            scanned += snapshot.size()
+            snapshot.documents.forEach { document ->
+                document.toDirectoryUser(currentUid)?.let { user ->
+                    if (merged.size < maxCount) merged[user.uid] = user
+                }
+            }
+            lastDocument = snapshot.documents.last()
+            if (snapshot.size() < pageSize) break
+        }
+        val skipped = scanned - merged.size - 1
         if (skipped > 0) Log.i(TAG, "Directory skipped $skipped user docs without an active member profile.")
-        return users
+        return merged.values.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
     }
 
     private suspend fun fetchSentInvitationRecipientIds(): Set<String> {

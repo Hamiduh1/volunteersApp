@@ -7,7 +7,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,6 +44,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -270,76 +270,87 @@ internal fun GarageSaleDiscoverTile(
     modifier: Modifier = Modifier,
 ) {
     val timing = sale.timing(nowMs)
+    val typeColor = sale.saleTypeValue.tint()
+    val title = sale.title.ifBlank { "Garage sale" }
+    val whereLine = listOfNotNull(sale.areaLabel().takeIf { it.isNotBlank() }, distanceText).joinToString(" · ")
+        .ifBlank { sale.saleTypeValue.label }
     Surface(
-        modifier = modifier.alpha(if (timing == GarageSaleTiming.Ended) 0.55f else 1f),
+        modifier = modifier
+            .aspectRatio(1f)
+            .alpha(if (timing == GarageSaleTiming.Ended) 0.55f else 1f)
+            .semantics { contentDescription = "$title, $whereLine" },
         onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = SponsoredA11yPalette.cardSurface,
-        shadowElevation = 2.dp,
-        border = BorderStroke(1.dp, SponsoredA11yPalette.cardBorder)
+        shape = RoundedCornerShape(12.dp),
+        color = typeColor.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f))
     ) {
-        Column {
-            val typeColor = sale.saleTypeValue.tint()
+        Box(modifier = Modifier.fillMaxSize()) {
+            val thumb = sale.thumbnailUrl()
+            if (thumb != null) {
+                AsyncImage(
+                    model = thumb,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            } else {
+                Icon(
+                    sale.saleTypeValue.icon(),
+                    contentDescription = null,
+                    tint = typeColor,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(28.dp)
+                )
+            }
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f)
+                    .fillMaxSize()
                     .background(
-                        Brush.linearGradient(listOf(typeColor.copy(alpha = 0.75f), typeColor.copy(alpha = 0.40f)))
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                val thumb = sale.thumbnailUrl()
-                if (thumb != null) {
-                    AsyncImage(
-                        model = thumb,
-                        contentDescription = sale.title,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop
-                    )
-                } else {
-                    Icon(
-                        sale.saleTypeValue.icon(),
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(40.dp)
-                    )
-                }
-                Box(modifier = Modifier.align(Alignment.TopStart).padding(6.dp)) {
-                    GarageStatusBadge(timing, nowMs, compact = true)
-                }
-                if (isSaved) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp)
-                            .size(26.dp)
-                            .background(Color.Black.copy(alpha = 0.45f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Default.Bookmark,
-                            contentDescription = "Saved",
-                            tint = Color.White,
-                            modifier = Modifier.size(15.dp)
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
                         )
-                    }
+                    )
+            )
+            Box(modifier = Modifier.align(Alignment.TopStart).padding(6.dp)) {
+                GarageStatusBadge(timing, nowMs, compact = true)
+            }
+            if (isSaved) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(26.dp)
+                        .background(Color.Black.copy(alpha = 0.45f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.Bookmark,
+                        contentDescription = "Saved",
+                        tint = Color.White,
+                        modifier = Modifier.size(15.dp)
+                    )
                 }
             }
-            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Text(
-                    sale.title.ifBlank { "Garage sale" },
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = SponsoredA11yPalette.textPrimary,
-                    maxLines = 1,
+                    title,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White.copy(alpha = 0.95f),
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                val whereLine = listOfNotNull(sale.areaLabel().takeIf { it.isNotBlank() }, distanceText).joinToString(" · ")
                 Text(
-                    whereLine.ifBlank { sale.saleTypeValue.label },
+                    whereLine,
                     style = MaterialTheme.typography.labelSmall,
-                    color = SponsoredA11yPalette.textSecondary,
+                    color = Color.White.copy(alpha = 0.82f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -485,7 +496,7 @@ internal fun GarageDiscoverGridRow(
     onOpen: (GarageSale) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         sales.forEach { sale ->
             GarageSaleDiscoverTile(
                 sale = sale,
@@ -496,8 +507,8 @@ internal fun GarageDiscoverGridRow(
                 modifier = Modifier.weight(1f)
             )
         }
-        if (sales.size == 1) {
-            Box(modifier = Modifier.weight(1f).width(0.dp))
+        repeat((3 - sales.size).coerceAtLeast(0)) {
+            Spacer(modifier = Modifier.weight(1f))
         }
     }
 }
@@ -530,13 +541,13 @@ internal fun GarageSaleTile(
     Surface(
         modifier = modifier.alpha(if (ended) 0.65f else 1f),
         onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         color = SponsoredA11yPalette.cardSurface,
-        shadowElevation = if (ended) 0.dp else 3.dp,
+        shadowElevation = 0.dp,
         border = if (live) {
-            BorderStroke(1.5.dp, GarageOpenGreen.copy(alpha = 0.55f))
+            BorderStroke(1.5.dp, GarageOpenGreen.copy(alpha = 0.45f))
         } else {
-            BorderStroke(1.dp, SponsoredA11yPalette.cardBorder)
+            BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f))
         }
     ) {
         Column {
@@ -557,18 +568,14 @@ internal fun GarageSaleTile(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(typeColor.copy(alpha = 0.75f), typeColor.copy(alpha = 0.40f))
-                                )
-                            ),
+                            .background(typeColor.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             type.icon(),
                             contentDescription = type.label,
-                            tint = Color.White,
-                            modifier = Modifier.size(30.dp)
+                            tint = typeColor,
+                            modifier = Modifier.size(28.dp)
                         )
                     }
                 }
@@ -676,7 +683,7 @@ internal fun GarageSaleTile(
     }
 }
 
-/** Two-column grid of [GarageSaleTile]s, 10dp spacing both ways. */
+/** Two-column grid of [GarageSaleTile]s for shop previews, 10dp spacing both ways. */
 @Composable
 internal fun GarageSaleTileGrid(
     sales: List<GarageSale>,
@@ -749,8 +756,7 @@ internal fun GarageShopSection(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         color = SponsoredA11yPalette.cardSurface,
-        shadowElevation = 2.dp,
-        border = BorderStroke(1.dp, SponsoredA11yPalette.cardBorder)
+        border = BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f))
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
@@ -806,31 +812,26 @@ internal fun GarageShopSection(
                 onOpen = onOpenSale
             )
             if (sales.size > 4) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = onOpenShop,
-                    shape = RoundedCornerShape(12.dp),
-                    color = GarageOpenGreen.copy(alpha = 0.10f)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenShop)
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(vertical = 10.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "View all ${sales.size} sales",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = GarageOpenGreen
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = null,
-                            tint = GarageOpenGreen,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
+                    Text(
+                        "View all ${sales.size} sales",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SponsoredA11yPalette.textSecondary
+                    )
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = null,
+                        tint = SponsoredA11yPalette.textSecondary,
+                        modifier = Modifier.size(14.dp)
+                    )
                 }
             }
         }

@@ -443,15 +443,15 @@ fun MarketplaceScreen(
                     .padding(innerPadding)
             ) {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
+                    columns = GridCells.Fixed(3),
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Transparent)
                         .navigationBarsPadding(),
-                    contentPadding = PaddingValues(start = 16.dp, top = 0.dp, end = 16.dp, bottom = 100.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    contentPadding = PaddingValues(start = 12.dp, top = 0.dp, end = 12.dp, bottom = 100.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     statusMessage?.let { msg ->
                         item(span = { GridItemSpan(maxLineSpan) }) {
@@ -497,7 +497,7 @@ fun MarketplaceScreen(
                     when (val state = uiState) {
                         is MarketplaceUiState.Loading -> {
                             if (browseLayout == MarketplaceBrowseLayout.Discover) {
-                                items(6) { MarketplaceGridSkeletonCard() }
+                                items(9) { MarketplaceGridSkeletonCard() }
                             } else {
                                 items(3, span = { GridItemSpan(maxLineSpan) }) { MarketplaceSkeletonCard() }
                             }

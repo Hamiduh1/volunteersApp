@@ -1266,7 +1266,8 @@ service cloud.firestore {
         'isMinor',
         'requiresParentalConsent',
         'canAccessDating',
-        'businessRegistered'
+        'businessRegistered',
+        'profileStatus'
       ])
         // Dating contact information belongs in users/{uid}/dating_private.
         // Permit a legacy mirror to be removed, but never created or changed

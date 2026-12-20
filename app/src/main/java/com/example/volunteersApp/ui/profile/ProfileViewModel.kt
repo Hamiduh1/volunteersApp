@@ -18,6 +18,7 @@ import java.util.UUID
 import com.example.volunteersApp.firebase.FirestoreCollection
 import com.example.volunteersApp.firebase.StorageFolder
 import com.example.volunteersApp.general.AccountDeviceSessionManager
+import com.example.volunteersApp.general.SharedDirectoryProfile
 
 /**
  * Data class to hold the complete user profile state for the UI.
@@ -74,9 +75,7 @@ class ProfileViewModel : ViewModel() {
                     ?: snapshot.getString("phoneNumber")
                     ?.takeIf { it.isNotBlank() }
                     ?: "N/A"
-                val profileUrl = snapshot.getString("profilePictureUrl")
-                    ?.takeIf { it.isNotBlank() }
-                    ?: snapshot.getString("profileImageUrl")
+                val profileUrl = SharedDirectoryProfile.photoUrl(snapshot.data.orEmpty())
 
                 _userProfile.value = UserProfile(
                     uid = userId,
@@ -121,12 +120,7 @@ class ProfileViewModel : ViewModel() {
                 ).await()
                 val downloadUrl = imageRef.downloadUrl.await().toString()
                 db.collection(FirestoreCollection.USERS).document(currentUser.uid)
-                    .update(
-                        mapOf(
-                            "profilePictureUrl" to downloadUrl,
-                            "profileImageUrl" to downloadUrl
-                        )
-                    )
+                    .set(SharedDirectoryProfile.photoFields(downloadUrl), com.google.firebase.firestore.SetOptions.merge())
                     .await()
                 Log.d("ProfileViewModel", "Profile image updated successfully.")
             } catch (e: Exception) {

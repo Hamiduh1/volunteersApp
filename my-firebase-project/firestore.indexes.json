@@ -543,6 +543,20 @@
           "order": "ASCENDING"
         }
       ]
+    },
+    {
+      "collectionGroup": "payout_requests",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "status",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "destinationRoute",
+          "order": "ASCENDING"
+        }
+      ]
     }
   ],
   "fieldOverrides": [

@@ -20,6 +20,7 @@ import {hasActiveStripeTransferCapability} from "./stripeConnectReadiness.js";
 import {
   bankRecipientQuoteFingerprint,
   fundingMethodQuoteFingerprint,
+  isValidAbaRouting,
 } from "./bankRecipientIntegrity.js";
 import {
   isStripeTransfersWithoutCardPaymentsError,
@@ -12302,6 +12303,8 @@ const buildRecipientPayoutMethodPublicPayload = (
       country: asNonEmptyString(data.country, data.countryCode, fallbackCountry) || "",
       institutionCode: asNonEmptyString(data.institutionCode, data.swiftCode, data.swiftBic) || "",
       swiftBic: asNonEmptyString(data.swiftCode, data.swiftBic) || "",
+      providerChannel: deliveryRoute === "SWIFT" ? "SWIFT" : "BANK_ACCOUNT",
+      afriexProviderChannel: deliveryRoute === "SWIFT" ? "SWIFT" : "BANK_ACCOUNT",
     };
   }
 
@@ -13474,10 +13477,10 @@ const assertSwiftBeneficiaryDetails = (beneficiary: RecipientBeneficiary): void 
     );
   }
   if (country.iso2 === "US") {
-    if (!routing || !/^\d{8,9}$/.test(routing)) {
+    if (!routing || !isValidAbaRouting(routing)) {
       throw new functions.https.HttpsError(
         "invalid-argument",
-        "US SWIFT bank payouts require a valid 8- or 9-digit routing number."
+        "US SWIFT bank payouts require a valid 9-digit routing number."
       );
     }
     return;
@@ -13489,6 +13492,12 @@ const assertSwiftBeneficiaryDetails = (beneficiary: RecipientBeneficiary): void 
     throw new functions.https.HttpsError(
       "invalid-argument",
       "Enter a valid 8 or 11 character SWIFT/BIC for international delivery."
+    );
+  }
+  if (bic.toUpperCase().slice(4, 6) !== country.iso2) {
+    throw new functions.https.HttpsError(
+      "invalid-argument",
+      "The SWIFT/BIC country must match the recipient bank country."
     );
   }
   if (!email || !recipientAddress || !bankAddress) {
@@ -14635,7 +14644,8 @@ const verifyAfriexSwiftInstitution = async (params: {
     config: params.config,
     countryCode,
     institutionCode: requestedInstitutionCode,
-    codeType: "swift_code",
+    codeType: countryCode === "US" && isValidAbaRouting(requestedInstitutionCode) ?
+      "routing_number" : "swift_code",
   });
 };
 
@@ -15130,6 +15140,9 @@ const hasServerIssuedBeneficiaryProof = (stored: Record<string, unknown>): boole
   // Owners can edit route fields on their saved recipients. A stored identity
   // that no longer matches means the route changed after verification.
   if (asNonEmptyString(stored.recipientIdentityKey) && !hasServerRouteIdentity) return false;
+  // Bank and SWIFT sends need the server-written route identity. A legacy
+  // verified status alone is not enough to quote or pay that recipient.
+  if (type === "BANK_ACCOUNT" || type === "SWIFT_BANK") return false;
 
   const hasCompleteLegacyRoute = (() => {
     try {
@@ -15468,17 +15481,24 @@ const verifyBeneficiaryForServerSave = async (
         "Confirm the recipient name, phone, account number, and bank before saving this local bank recipient."
       );
     }
-    if (country.iso2 === "US" && !/^\d{8,9}$/.test(routingCode)) {
+    if (country.iso2 === "US" && !isValidAbaRouting(routingCode)) {
       throw new functions.https.HttpsError(
         "invalid-argument",
-        "US local-bank delivery requires a valid 8- or 9-digit ABA routing number."
+        "US local-bank delivery requires a valid 9-digit ABA routing number."
+      );
+    }
+    const requestedInstitutionCode = asNonEmptyString(request.institutionCode) || "";
+    if (country.iso2 === "US" && normalizeAfriexToken(requestedInstitutionCode) !== normalizeAfriexToken(routingCode)) {
+      throw new functions.https.HttpsError(
+        "invalid-argument",
+        "US local-bank delivery must use the same routing number as the bank code."
       );
     }
     const resolved = await resolveAfriexBankAccount({
       config,
       countryCode: country.iso2,
       accountNumber,
-      institutionCode: asNonEmptyString(request.institutionCode) || "",
+      institutionCode: country.iso2 === "US" ? routingCode : requestedInstitutionCode,
     });
     const storedRecipientName = resolved.accountNameVerified ?
       resolved.recipientName : requestedRecipientName;
@@ -15583,11 +15603,9 @@ const verifyBeneficiaryForServerSave = async (
         "Confirm the recipient phone for SWIFT delivery."
       );
     }
-    const requestedInstitutionCode = asNonEmptyString(
-      request.swiftCode,
-      request.institutionCode,
-      request.routingCode
-    ) || "";
+    const requestedInstitutionCode = country.iso2 === "US" ?
+      (asNonEmptyString(request.routingCode, request.institutionCode, request.swiftCode) || "") :
+      (asNonEmptyString(request.swiftCode, request.institutionCode, request.routingCode) || "");
     if (
       !recipientDetailsConfirmed ||
       !confirmedRecipientName ||
@@ -15599,6 +15617,9 @@ const verifyBeneficiaryForServerSave = async (
         "Confirm the recipient name, account number, and verified SWIFT bank before saving."
       );
     }
+    const usSwiftRouting = country.iso2 === "US" ?
+      (asNonEmptyString(request.routingCode, requestedInstitutionCode) || "") :
+      (asNonEmptyString(request.routingCode) || "");
     assertSwiftBeneficiaryDetails({
       name: recipientName,
       accountNumber,
@@ -15607,7 +15628,7 @@ const verifyBeneficiaryForServerSave = async (
       network: asNonEmptyString(request.network, requestedInstitutionCode),
       bankName: asNonEmptyString(request.network, requestedInstitutionCode),
       swiftCode: requestedInstitutionCode,
-      routingCode: asNonEmptyString(request.routingCode),
+      routingCode: usSwiftRouting || undefined,
       recipientEmail,
       recipientAddress,
       bankAddress,
@@ -15648,7 +15669,9 @@ const verifyBeneficiaryForServerSave = async (
       institutionCode: verifiedInstitution.institutionCode,
       bankName: verifiedInstitution.institutionName,
       swiftCode: verifiedInstitution.institutionCode,
-      routingCode: asNonEmptyString(request.routingCode) || null,
+      routingCode: country.iso2 === "US" ?
+        (asNonEmptyString(request.routingCode, requestedInstitutionCode) || null) :
+        (asNonEmptyString(request.routingCode) || null),
       recipientEmail: recipientEmail || null,
       recipientAddress: recipientAddress || null,
       bankAddress: bankAddress || null,
@@ -16061,18 +16084,22 @@ export const refreshSavedBeneficiaryVerification = functions.runWith({enforceApp
         const accountNumber = sanitizeAfriexAccountNumber(
           asNonEmptyString(legacy.accountNumber, legacy.phone) || ""
         );
-        const routingCode = asNonEmptyString(legacy.routingCode, legacy.routingNumber) || "";
-        if (country.iso2 === "US" && !/^\d{8,9}$/.test(routingCode)) {
+        const routingCode = asNonEmptyString(legacy.routingCode, legacy.routingNumber, legacy.institutionCode) || "";
+        const savedInstitutionCode = asNonEmptyString(legacy.institutionCode) || "";
+        if (country.iso2 === "US" && (
+          !isValidAbaRouting(routingCode) ||
+          normalizeAfriexToken(savedInstitutionCode) !== normalizeAfriexToken(routingCode)
+        )) {
           throw new functions.https.HttpsError(
             "failed-precondition",
-            "This saved US bank recipient needs a valid 8- or 9-digit ABA routing number. Add it again before sending."
+            "This saved US bank recipient needs a valid 9-digit ABA routing number. Add it again before sending."
           );
         }
         const bankName = asNonEmptyString(legacy.bankName, legacy.network);
         const institution = await resolveAfriexBankSwiftInstitution(config, "BANK_ACCOUNT", country.iso2, {
           name: storedName,
           accountNumber,
-          bankCode: asNonEmptyString(legacy.institutionCode) || undefined,
+          bankCode: country.iso2 === "US" ? routingCode : savedInstitutionCode || undefined,
           country: country.country,
           network: bankName || undefined,
           bankName: bankName || undefined,
@@ -16133,7 +16160,10 @@ export const refreshSavedBeneficiaryVerification = functions.runWith({enforceApp
           network: bankName || undefined,
           bankName: bankName || undefined,
           swiftCode: asNonEmptyString(legacy.swiftCode, legacy.institutionCode) || undefined,
-          routingCode: asNonEmptyString(legacy.routingCode) || undefined,
+          routingCode: asNonEmptyString(
+            legacy.routingCode,
+            country.iso2 === "US" ? asNonEmptyString(legacy.institutionCode, legacy.swiftCode) : undefined
+          ) || undefined,
           recipientEmail: asNonEmptyString(legacy.recipientEmail) || undefined,
           recipientAddress: asNonEmptyString(legacy.recipientAddress) || undefined,
           bankAddress: asNonEmptyString(legacy.bankAddress) || undefined,
@@ -17643,7 +17673,12 @@ const loadVerifiedBankSwiftBeneficiary = async (
     network: bankName,
     bankName,
     swiftCode: route === "SWIFT" ? institutionCode : undefined,
-    routingCode: asNonEmptyString(stored.routingCode, stored.routingNumber, stored.abaRoutingNumber) || undefined,
+    routingCode: asNonEmptyString(
+      stored.routingCode,
+      stored.routingNumber,
+      stored.abaRoutingNumber,
+      route === "SWIFT" && country.iso2 === "US" ? institutionCode : undefined
+    ) || undefined,
     recipientEmail: asNonEmptyString(stored.recipientEmail, stored.beneficiaryEmail) || undefined,
     recipientAddress: asNonEmptyString(stored.recipientAddress, stored.recipientMailingAddress) || undefined,
     bankAddress: asNonEmptyString(stored.bankAddress, stored.institutionAddress, stored.bankMailingAddress) || undefined,
@@ -17652,6 +17687,15 @@ const loadVerifiedBankSwiftBeneficiary = async (
     invoiceReference: asNonEmptyString(stored.invoiceReference) || undefined,
   };
   if (route === "SWIFT") assertSwiftBeneficiaryDetails(beneficiary);
+  if (route === "BANK" && country.iso2 === "US") {
+    const routing = asNonEmptyString(beneficiary.routingCode, institutionCode) || "";
+    if (!isValidAbaRouting(routing) || normalizeAfriexToken(institutionCode) !== normalizeAfriexToken(routing)) {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "This saved US bank recipient needs a valid 9-digit ABA routing number. Add it again before sending."
+      );
+    }
+  }
   // Optional bank fields are omitted rather than stored as undefined, because
   // Firestore rejects undefined values on payout documents.
   return omitUndefinedDeep(beneficiary);
@@ -17751,10 +17795,12 @@ const resolveAfriexBankSwiftInstitution = async (
   countryCode: string,
   beneficiary: RecipientBeneficiary
 ): Promise<AfriexInstitution & {institutionAddress?: string}> => {
-  const suppliedCode = asNonEmptyString(
-    channel === "SWIFT" ? beneficiary.swiftCode : beneficiary.bankCode,
-    channel === "SWIFT" ? beneficiary.routingCode : undefined
-  );
+  const suppliedCode = channel === "SWIFT" && countryCode.trim().toUpperCase() === "US" ?
+    asNonEmptyString(beneficiary.routingCode, beneficiary.swiftCode, beneficiary.bankCode) :
+    asNonEmptyString(
+      channel === "SWIFT" ? beneficiary.swiftCode : beneficiary.bankCode,
+      channel === "SWIFT" ? beneficiary.routingCode : undefined
+    );
   const suppliedName = asNonEmptyString(beneficiary.bankName, beneficiary.network);
   if (!suppliedCode && !suppliedName) {
     throw new functions.https.HttpsError(
@@ -20379,10 +20425,113 @@ const markExternalFundingReconciliationRequired = async (params: {
   });
 };
 
+const finalizeSucceededExternalFundingRefund = async (params: {
+  payoutRef: FirebaseFirestore.DocumentReference;
+  data: FirebaseFirestore.DocumentData;
+  senderId: string;
+  reason: string;
+  refundId: string;
+  refundAmount: number;
+  refundStatus: string | null;
+}): Promise<void> => {
+  const now = admin.firestore.Timestamp.now();
+  await params.payoutRef.set({
+    status: "REFUNDED",
+    providerStatus: "PAYOUT_REJECTED_FUNDING_REFUNDED",
+    refundProcessed: true,
+    refundAmount: roundMoney(params.refundAmount),
+    refundReason: params.reason,
+    refundedAt: now,
+    stripeRefundId: params.refundId,
+    stripeRefundStatus: params.refundStatus,
+    autoRefundStatus: "SUBMITTED",
+    fundingReconciliationRequired: false,
+    fundingReconciliationResolvedAt: now,
+    fundingReconciliationResolution: "AUTO_REFUNDED",
+    processedAt: now,
+  }, {merge: true});
+  await finalizeSenderTransactionsForPayout(params.senderId, params.payoutRef, params.data, "REFUNDED");
+
+  const otherOpenReconciliation = await db.collection("payout_requests")
+    .where("senderId", "==", params.senderId)
+    .where("status", "==", "FUNDING_RECONCILIATION_REQUIRED")
+    .limit(1)
+    .get();
+  if (otherOpenReconciliation.empty) {
+    const lockRef = db.collection("external_funding_reconciliation_locks").doc(params.senderId);
+    await db.runTransaction(async (transaction) => {
+      const lockSnap = await transaction.get(lockRef);
+      if (!lockSnap.exists || lockSnap.get("active") !== true) return;
+      if (asNonEmptyString(lockSnap.get("payoutRequestId")) !== params.payoutRef.id) return;
+      if (lockSnap.get("providerReversal") === true || lockSnap.get("deliveryReconciliationRequired") === true) return;
+      transaction.set(lockRef, {
+        active: false,
+        releasedAt: now,
+        releaseReason: "FUNDING_REFUNDED_AFTER_REJECTED_DELIVERY",
+        updatedAt: now,
+      }, {merge: true});
+    });
+  }
+};
+
+const completeSubmittedExternalFundingRefund = async (
+  refund: Stripe.Refund
+): Promise<void> => {
+  const refundId = asNonEmptyString(refund.id);
+  if (!refundId) return;
+  let payoutRequestId = asNonEmptyString(refund.metadata?.payoutRequestId);
+  if (!payoutRequestId) {
+    const byRefundId = await db.collection("payout_requests")
+      .where("stripeRefundId", "==", refundId)
+      .limit(1)
+      .get();
+    payoutRequestId = byRefundId.docs[0]?.id;
+  }
+  if (!payoutRequestId) return;
+  const payoutRef = db.collection("payout_requests").doc(payoutRequestId);
+  const payoutSnap = await payoutRef.get();
+  if (!payoutSnap.exists) return;
+  const data = payoutSnap.data() || {};
+  const senderId = asNonEmptyString(data.senderId);
+  if (!senderId) return;
+  if (data.refundProcessed === true || String(data.status || "").trim().toUpperCase() === "REFUNDED") return;
+  if (!["PENDING", "SUBMITTED"].includes(String(data.autoRefundStatus || "").toUpperCase())) return;
+
+  const refundStatus = String(refund.status || "").trim().toLowerCase();
+  if (refundStatus === "failed" || refundStatus === "canceled") {
+    await payoutRef.set({
+      autoRefundStatus: "FAILED",
+      autoRefundError: refund.failure_reason || refundStatus,
+      stripeRefundId: refundId,
+      stripeRefundStatus: refundStatus,
+      autoRefundAttemptedAt: admin.firestore.Timestamp.now(),
+    }, {merge: true});
+    return;
+  }
+  if (refundStatus !== "succeeded") {
+    await payoutRef.set({
+      autoRefundStatus: "SUBMITTED",
+      stripeRefundId: refundId,
+      stripeRefundStatus: refundStatus || null,
+      autoRefundAttemptedAt: admin.firestore.Timestamp.now(),
+    }, {merge: true});
+    return;
+  }
+  await finalizeSucceededExternalFundingRefund({
+    payoutRef,
+    data,
+    senderId,
+    reason: asNonEmptyString(data.refundReason) || "The recipient payout was rejected.",
+    refundId,
+    refundAmount: Number(refund.amount || 0) / 100,
+    refundStatus,
+  });
+};
+
 // Refunds the card or US bank debit of a beneficiary transfer whose delivery the payout partner
 // definitively rejected, then releases the sender's send lock when it belongs to this payout and
 // nothing else is awaiting reconciliation. Returns false, leaving the payout in reconciliation,
-// when Stripe cannot refund it.
+// when Stripe cannot refund it or the refund is still pending.
 const refundExternalFundingForRejectedDelivery = async (
   payoutRef: FirebaseFirestore.DocumentReference,
   reason: string
@@ -20426,51 +20575,69 @@ const refundExternalFundingForRejectedDelivery = async (
       autoRefundStatus: "FAILED",
       autoRefundError: refund.failure_reason || refund.status,
       stripeRefundId: refund.id,
+      stripeRefundStatus: refund.status,
+      autoRefundAttemptedAt: admin.firestore.Timestamp.now(),
+    }, {merge: true});
+    return false;
+  }
+  if (refund.status !== "succeeded") {
+    await payoutRef.set({
+      autoRefundStatus: "SUBMITTED",
+      stripeRefundId: refund.id,
+      stripeRefundStatus: refund.status || null,
+      refundReason: reason,
       autoRefundAttemptedAt: admin.firestore.Timestamp.now(),
     }, {merge: true});
     return false;
   }
 
-  const now = admin.firestore.Timestamp.now();
-  await payoutRef.set({
-    status: "REFUNDED",
-    providerStatus: "PAYOUT_REJECTED_FUNDING_REFUNDED",
-    refundProcessed: true,
-    refundAmount: roundMoney(refund.amount / 100),
-    refundReason: reason,
-    refundedAt: now,
-    stripeRefundId: refund.id,
-    stripeRefundStatus: refund.status || null,
-    autoRefundStatus: "SUBMITTED",
-    fundingReconciliationRequired: false,
-    fundingReconciliationResolvedAt: now,
-    fundingReconciliationResolution: "AUTO_REFUNDED",
-    processedAt: now,
-  }, {merge: true});
-  await finalizeSenderTransactionsForPayout(senderId, payoutRef, data, "REFUNDED");
-
-  const otherOpenReconciliation = await db.collection("payout_requests")
-    .where("senderId", "==", senderId)
-    .where("status", "==", "FUNDING_RECONCILIATION_REQUIRED")
-    .limit(1)
-    .get();
-  if (otherOpenReconciliation.empty) {
-    const lockRef = db.collection("external_funding_reconciliation_locks").doc(senderId);
-    await db.runTransaction(async (transaction) => {
-      const lockSnap = await transaction.get(lockRef);
-      if (!lockSnap.exists || lockSnap.get("active") !== true) return;
-      if (asNonEmptyString(lockSnap.get("payoutRequestId")) !== payoutRef.id) return;
-      if (lockSnap.get("providerReversal") === true || lockSnap.get("deliveryReconciliationRequired") === true) return;
-      transaction.set(lockRef, {
-        active: false,
-        releasedAt: now,
-        releaseReason: "FUNDING_REFUNDED_AFTER_REJECTED_DELIVERY",
-        updatedAt: now,
-      }, {merge: true});
-    });
-  }
+  await finalizeSucceededExternalFundingRefund({
+    payoutRef,
+    data,
+    senderId,
+    reason,
+    refundId: refund.id,
+    refundAmount: refund.amount / 100,
+    refundStatus: refund.status,
+  });
   return true;
 };
+
+/** Rechecks submitted Stripe refunds when a webhook was missed or delayed. */
+export const reconcilePendingExternalFundingRefunds = functions.pubsub
+  .schedule("every 5 minutes")
+  .onRun(async () => {
+    const pendingSnap = await db.collection("payout_requests")
+      .where("status", "==", "FUNDING_RECONCILIATION_REQUIRED")
+      .limit(100)
+      .get();
+    for (const doc of pendingSnap.docs) {
+      const data = doc.data() || {};
+      const autoRefundStatus = String(data.autoRefundStatus || "").trim().toUpperCase();
+      if (!["PENDING", "SUBMITTED"].includes(autoRefundStatus)) continue;
+      const refundId = asNonEmptyString(data.stripeRefundId);
+      if (!refundId) {
+        if (autoRefundStatus === "PENDING") {
+          await refundExternalFundingForRejectedDelivery(
+            doc.ref,
+            asNonEmptyString(data.refundReason) || "The recipient payout was rejected."
+          );
+        }
+        continue;
+      }
+      try {
+        const refund = await getStripe().refunds.retrieve(refundId);
+        await completeSubmittedExternalFundingRefund(refund);
+      } catch (error) {
+        functions.logger.warn("Pending external-funding refund lookup failed.", {
+          payoutRequestId: doc.id,
+          refundId,
+          error: parseProviderErrorMessage(error),
+        });
+      }
+    }
+    return null;
+  });
 
 /**
  * Error for a send locked for funding reconciliation. The details carry the
@@ -20585,7 +20752,12 @@ const resolveAppUserReceiveRouteForMethod = (
     methodData.providerChannel,
     methodData.afriexProviderChannel
   ));
-  return channel === "SWIFT" ? "SWIFT" : "BANK";
+  if (channel === "SWIFT") return "SWIFT";
+  if (channel === "BANK") return "BANK";
+  // A legacy SWIFT receive method can have a BIC and no saved channel.
+  // Local-bank saves do not store a SWIFT/BIC.
+  if (asNonEmptyString(methodData.swiftCode, methodData.swiftBic, methodData.bic)) return "SWIFT";
+  return "BANK";
 };
 
 const isAppUserReceiveRouteEnabled = (methodData: Record<string, unknown>): boolean => {
@@ -20695,7 +20867,11 @@ const assertReadyAppUserReceiveRoute = async (params: {
       bankName: institutionName,
       bankCode: institutionCode,
       swiftCode: asNonEmptyString(params.methodData.swiftCode, params.methodData.swiftBic, institutionCode),
-      routingCode: asNonEmptyString(params.methodData.routingCode, params.methodData.routingNumber),
+      routingCode: asNonEmptyString(
+        params.methodData.routingCode,
+        params.methodData.routingNumber,
+        country.iso2 === "US" ? institutionCode : undefined
+      ),
       recipientEmail: asNonEmptyString(params.methodData.recipientEmail, params.methodData.email),
       recipientAddress: asNonEmptyString(params.methodData.recipientAddress, params.methodData.address),
       bankAddress: asNonEmptyString(params.methodData.bankAddress, params.methodData.institutionAddress),
@@ -20722,6 +20898,15 @@ const assertReadyAppUserReceiveRoute = async (params: {
     };
   }
 
+  if (country.iso2 === "US") {
+    const routing = asNonEmptyString(params.methodData.routingCode, params.methodData.routingNumber, institutionCode) || "";
+    if (!isValidAbaRouting(routing) || normalizeAfriexToken(institutionCode) !== normalizeAfriexToken(routing)) {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "The recipient's US bank route needs a valid 9-digit routing number. Ask them to update it before retrying."
+      );
+    }
+  }
   const resolved = await resolveAfriexBankAccount({
     config,
     countryCode: country.iso2,
@@ -21473,7 +21658,8 @@ const initiateExternallyFundedAppUserTransfer = async (params: {
   const bankCountry = resolveStripeConnectCountryCode(
     asNonEmptyString(fundingData.country, fundingData.billingCountry)
   );
-  if (!chargeSourceId || !chargeCustomerId || chargeSourceStatus !== "verified" || bankCountry !== "US") {
+  if (!chargeSourceId || !chargeCustomerId || chargeSourceStatus !== "verified" || bankCountry !== "US" ||
+    isSwiftFundingMethod(fundingData)) {
     await cancelAppUserTransferBeforeFunding({
       payoutRef,
       senderId,
@@ -21482,7 +21668,7 @@ const initiateExternallyFundedAppUserTransfer = async (params: {
     });
     throw new functions.https.HttpsError(
       "failed-precondition",
-      "Use a verified US ACH bank account for App User funding."
+      "Use a verified US ACH bank account for App User funding. SWIFT banks cannot fund."
     );
   }
 
@@ -21966,10 +22152,11 @@ const initiateAfriexBankSwiftTransfer = async (params: {
     const chargeCustomerId = asNonEmptyString(fundingData.chargeCustomerId, params.senderData.paymentCustomerId);
     if (fundingType !== "BANK" || fundingCountry !== "US" || !chargeSourceId ||
       chargeSourceStatus !== "verified" || !chargeCustomerId ||
-      fundingData.requiresRelinkForCharges === true) {
+      fundingData.requiresRelinkForCharges === true ||
+      isSwiftFundingMethod(fundingData)) {
       throw new functions.https.HttpsError(
         "failed-precondition",
-        "This bank account must be verified for US ACH funding. Re-link and verify it in Payment Methods."
+        "This bank account must be verified for US ACH funding. SWIFT banks cannot fund. Re-link and verify a US ACH bank in Payment Methods."
       );
     }
     await markWalletTransferQuoteFundingInProgress({
@@ -27402,15 +27589,67 @@ export const reconcilePendingAfriexBankSwiftPayouts = functions.pubsub
     const batchSize = Number.isFinite(batchSizeRaw) && batchSizeRaw > 0 ?
       Math.min(200, Math.trunc(batchSizeRaw)) :
       60;
-    const pendingSnap = await db.collection("payout_requests")
-      .where("status", "==", "PROCESSING_PROVIDER")
-      .limit(batchSize)
-      .get();
+    const pendingDocs: FirebaseFirestore.QueryDocumentSnapshot[] = [];
+    let scanned = 0;
+    try {
+      const [bankSnap, swiftSnap] = await Promise.all([
+        db.collection("payout_requests")
+          .where("status", "==", "PROCESSING_PROVIDER")
+          .where("destinationRoute", "==", "BANK")
+          .limit(batchSize)
+          .get(),
+        db.collection("payout_requests")
+          .where("status", "==", "PROCESSING_PROVIDER")
+          .where("destinationRoute", "==", "SWIFT")
+          .limit(batchSize)
+          .get(),
+      ]);
+      pendingDocs.push(...bankSnap.docs, ...swiftSnap.docs);
+      scanned = bankSnap.size + swiftSnap.size;
+    } catch (error) {
+      functions.logger.warn("Bank/SWIFT route query unavailable; scanning processing payouts with a saved cursor.", {
+        error: parseProviderErrorMessage(error),
+      });
+      const cursorRef = db.collection("system_jobs").doc("afriex_bank_swift_reconcile");
+      const cursorSnap = await cursorRef.get();
+      const cursorId = asNonEmptyString(cursorSnap.get("lastDocumentId"));
+      const pageSize = Math.min(200, Math.max(batchSize, 60));
+      const scanCap = Math.min(1000, pageSize * 10);
+      let lastDoc: FirebaseFirestore.DocumentSnapshot | undefined;
+      if (cursorId) {
+        const cursorDoc = await db.collection("payout_requests").doc(cursorId).get();
+        if (cursorDoc.exists) lastDoc = cursorDoc;
+      }
+      while (pendingDocs.length < batchSize && scanned < scanCap) {
+        let pendingQuery = db.collection("payout_requests")
+          .where("status", "==", "PROCESSING_PROVIDER")
+          .limit(pageSize);
+        if (lastDoc) pendingQuery = pendingQuery.startAfter(lastDoc);
+        const pendingSnap = await pendingQuery.get();
+        if (pendingSnap.empty) {
+          lastDoc = undefined;
+          await cursorRef.set({lastDocumentId: null, updatedAt: admin.firestore.Timestamp.now()}, {merge: true});
+          break;
+        }
+        scanned += pendingSnap.size;
+        lastDoc = pendingSnap.docs[pendingSnap.docs.length - 1];
+        for (const doc of pendingSnap.docs) {
+          const route = normalizeTransferDestinationRoute((doc.data() || {}).destinationRoute);
+          if (route === "BANK" || route === "SWIFT") pendingDocs.push(doc);
+          if (pendingDocs.length >= batchSize) break;
+        }
+        if (pendingSnap.size < pageSize) break;
+      }
+      await cursorRef.set({
+        lastDocumentId: lastDoc?.id || null,
+        updatedAt: admin.firestore.Timestamp.now(),
+      }, {merge: true});
+    }
     const now = admin.firestore.Timestamp.now();
     let checked = 0;
     let skipped = 0;
 
-    for (const doc of pendingSnap.docs) {
+    for (const doc of pendingDocs) {
       const payoutData = doc.data() || {};
       const route = normalizeTransferDestinationRoute(payoutData.destinationRoute);
       if (route !== "BANK" && route !== "SWIFT") {
@@ -27477,7 +27716,8 @@ export const reconcilePendingAfriexBankSwiftPayouts = functions.pubsub
       environment: config.environment,
       checked,
       skipped,
-      scanned: pendingSnap.size,
+      scanned,
+      selected: pendingDocs.length,
     });
     return null;
   });
@@ -29048,11 +29288,26 @@ const recordStripeFundingReversal = async (event: Stripe.Event): Promise<void> =
 };
 
 const processStripeWebhookEvent = async (event: Stripe.Event): Promise<void> => {
+  if (event.type === "refund.updated") {
+    await completeSubmittedExternalFundingRefund(event.data.object as Stripe.Refund);
+    return;
+  }
   if (isStripeFundingReversalEvent(event.type)) {
     // Runs after settlement reconciliation for charge.failed, so an unsettled ACH failure is already FAILED.
     if (event.type === "charge.failed") {
       const failedChargeId = asNonEmptyString((event.data.object as {id?: unknown})?.id);
       if (failedChargeId) await reconcileStripeChargeSettlement(failedChargeId);
+    }
+    if (event.type === "charge.refunded") {
+      const charge = event.data.object as Stripe.Charge;
+      let refunds = charge.refunds?.data || [];
+      if (refunds.length === 0 && asNonEmptyString(charge.id)) {
+        const listed = await getStripe().refunds.list({charge: charge.id, limit: 10});
+        refunds = listed.data;
+      }
+      for (const refund of refunds) {
+        await completeSubmittedExternalFundingRefund(refund);
+      }
     }
     await recordStripeFundingReversal(event);
     return;
@@ -30353,13 +30608,16 @@ export const saveAppUserReceiveRoute = functions.runWith({enforceAppCheck: true}
     const accountHolderName = asNonEmptyString(request.accountHolderName);
     const institutionCode = asNonEmptyString(
       request.institutionCode,
-      request.swiftCode
+      request.swiftCode,
+      request.routingCode
     );
     if (!accountNumber || !accountHolderName || !institutionCode) {
       throw new functions.https.HttpsError(
         "invalid-argument",
         requestedType === "SWIFT" ?
-          "Account holder name, account number, and a SWIFT/BIC are required." :
+          (country.iso2 === "US" ?
+            "Account holder name, account number, and a 9-digit US routing number are required." :
+            "Account holder name, account number, and a SWIFT/BIC are required.") :
           "Account holder name, account number, and an Afriex bank are required."
       );
     }
@@ -30379,7 +30637,9 @@ export const saveAppUserReceiveRoute = functions.runWith({enforceAppCheck: true}
         bankName: institutionCode,
         bankCode: institutionCode,
         swiftCode: institutionCode,
-        routingCode: asNonEmptyString(request.routingCode),
+        routingCode: country.iso2 === "US" ?
+          asNonEmptyString(request.routingCode, institutionCode) :
+          asNonEmptyString(request.routingCode),
         recipientEmail: asNonEmptyString(request.recipientEmail),
         recipientAddress: asNonEmptyString(request.recipientAddress),
         bankAddress: asNonEmptyString(request.bankAddress),
@@ -30451,6 +30711,15 @@ export const saveAppUserReceiveRoute = functions.runWith({enforceAppCheck: true}
       };
     }
 
+    if (country.iso2 === "US") {
+      const routingCode = asNonEmptyString(request.routingCode, institutionCode) || "";
+      if (!isValidAbaRouting(routingCode) || normalizeAfriexToken(institutionCode) !== normalizeAfriexToken(routingCode)) {
+        throw new functions.https.HttpsError(
+          "invalid-argument",
+          "US local-bank delivery requires a valid 9-digit ABA routing number."
+        );
+      }
+    }
     const resolved = await resolveAfriexBankAccount({
       config,
       countryCode: country.iso2,
@@ -30484,6 +30753,8 @@ export const saveAppUserReceiveRoute = functions.runWith({enforceAppCheck: true}
     batch.set(methodRef, {
       type: "BANK",
       deliveryRoute: "BANK",
+      providerChannel: "BANK_ACCOUNT",
+      afriexProviderChannel: "BANK_ACCOUNT",
       label: `${resolved.institutionName} • ${accountNumber.slice(-4)}`,
       bankName: resolved.institutionName,
       accountHolderName: storedName,
@@ -30493,6 +30764,7 @@ export const saveAppUserReceiveRoute = functions.runWith({enforceAppCheck: true}
       currency: resolveQuoteRecipientCurrency("BANK", country.country),
       institutionCode: resolved.institutionCode,
       institutionName: resolved.institutionName,
+      routingCode: country.iso2 === "US" ? resolved.institutionCode : null,
       providerResolvedName: resolved.accountNameVerified ? resolved.recipientName : null,
       accountNameVerified: resolved.accountNameVerified,
       accountRouteVerified: resolved.accountRouteVerified,
@@ -34168,41 +34440,23 @@ const resolveTransferCorridorFees = async (args: {
     loaded.defaultBankProviderFeeUsd :
     null;
   if (!override?.hasProviderFeeUsd && destinationRoute === "BANK" && !bankQuoteDisabled) {
-    // Afriex lists US payouts as Bank Account and SWIFT. ACH_BANK_ACCOUNT is
-    // not a US payout rail; production quotes for it return 422 and were
-    // shown as "US_BANK is not configured". UG→US tries Bank Account, then SWIFT.
-    // A zero from the first channel is not enough when the next returns a real fee.
-    const bankChannels: Array<"BANK_ACCOUNT" | "SWIFT"> =
-      iso2 === "US" ? ["BANK_ACCOUNT", "SWIFT"] : ["BANK_ACCOUNT"];
+    // A local-bank quote stays on BANK_ACCOUNT, including US. SWIFT has its own
+    // quote path and must not supply the fee for a local US bank send.
     let bankQuoteError: unknown = null;
-    let zeroQuote: number | null = null;
-    for (const destinationChannel of bankChannels) {
-      try {
-        const quoted = await fetchAfriexPayoutQuoteProviderFeeUsd({
-          corridorKey,
-          iso2,
-          amountUsd: args.amountUsd,
-          destinationChannel,
-        });
-        if (quoted > 0) {
-          afriexQuotedProviderFeeUsd = quoted;
-          afriexQuotedProviderFeeSource = AFRIEX_BANK_QUOTE_FEE_SOURCE;
-          bankQuoteError = null;
-          break;
-        }
-        // Schedule 1 fee doc: a successful quote that omits `fee` means no
-        // provider fee. US→US is priced that way (USD to USD). A later US
-        // channel may still replace this zero with a positive fee. A channel
-        // that errors does not erase this successful zero.
-        zeroQuote = quoted;
-      } catch (error) {
-        bankQuoteError = error;
-      }
-    }
-    if (afriexQuotedProviderFeeUsd === null && zeroQuote !== null) {
-      afriexQuotedProviderFeeUsd = zeroQuote;
+    try {
+      const quoted = await fetchAfriexPayoutQuoteProviderFeeUsd({
+        corridorKey,
+        iso2,
+        amountUsd: args.amountUsd,
+        destinationChannel: "BANK_ACCOUNT",
+      });
+      // A successful quote that omits `fee` means no provider fee. US→US is
+      // priced that way (USD to USD).
+      afriexQuotedProviderFeeUsd = quoted;
       afriexQuotedProviderFeeSource = AFRIEX_BANK_QUOTE_FEE_SOURCE;
-      bankQuoteError = null;
+    } catch (error) {
+      bankQuoteError = error;
+      afriexQuotedProviderFeeUsd = null;
     }
     if (afriexQuotedProviderFeeUsd === null) {
       const bankFeeUnconfigured = bankQuoteError instanceof functions.https.HttpsError &&
@@ -34393,11 +34647,9 @@ const resolveAppUserReceiveRouteCountry = (
 };
 
 /**
- * Sender-country gate for funding. Cards are global. US ACH requires a US
- * profile. Mobile money collection must use a verified number in the sender's
- * profile country. Clients enforce the same rule; this blocks crafted calls.
- * @param {{fundingSourceType: string, fundingMethod: Record<string, unknown>,
- *   senderData: Record<string, unknown>}} params Funding type, method, sender.
+ * Blocks US bank linking unless the sender profile country is the United States.
+ * @param {Record<string, unknown>} senderData Sender profile fields.
+ * @return {void}
  */
 const assertRegisteredUsProfileForUsBankLink = (senderData: Record<string, unknown>): void => {
   const senderCountryRaw = asNonEmptyString(
@@ -34500,6 +34752,16 @@ const assertFundingMatchesSenderLocale = (params: {
   }
 };
 
+const isSwiftFundingMethod = (method: Record<string, unknown>): boolean => {
+  return [
+    method.type,
+    method.methodType,
+    method.deliveryRoute,
+    method.providerChannel,
+    method.afriexProviderChannel,
+  ].some((value) => normalizeMethodType(value) === "SWIFT");
+};
+
 const loadReadyExternalTransferFundingMethod = async (params: {
   senderId: string;
   fundingSourceType: string;
@@ -34575,11 +34837,12 @@ const loadReadyExternalTransferFundingMethod = async (params: {
       !chargeCustomerId ||
       String(method.chargeSourceStatus || "").trim().toLowerCase() !== "verified" ||
       bankCountry !== "US" ||
-      method.requiresRelinkForCharges === true
+      method.requiresRelinkForCharges === true ||
+      isSwiftFundingMethod(method)
     ) {
       throw new functions.https.HttpsError(
         "failed-precondition",
-        "Only verified US ACH bank accounts can fund Send Money. Use a linked card or verified mobile money instead."
+        "Only verified US ACH bank accounts can fund Send Money. SWIFT banks and unverified banks cannot fund."
       );
     }
     assertFundingMatchesSenderLocale({

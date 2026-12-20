@@ -46,6 +46,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.tasks.await
+import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
@@ -63,7 +64,17 @@ data class Advertisement(
     val ownerId: String = "",
     val status: String = "",
     val isDeleted: Boolean = false,
-    val timestamp: com.google.firebase.Timestamp? = null
+    val timestamp: com.google.firebase.Timestamp? = null,
+    val adType: String = "",
+    val documentState: String = "",
+    val locationName: String = "",
+    val happenedAt: com.google.firebase.Timestamp? = null,
+    val timeNote: String = "",
+    val contactMethods: List<String> = emptyList(),
+    val durationDays: Int = 0,
+    val expiresAt: com.google.firebase.Timestamp? = null,
+    val resolvedAt: com.google.firebase.Timestamp? = null,
+    val paymentStatus: String = "",
 )
 
 @Keep
@@ -256,7 +267,8 @@ class AdvertisementViewModel : ViewModel() {
         ownerPhone: String,
         mediaUploads: List<GarageMediaUpload>,
         payment: com.example.volunteersApp.wallet.PlatformFeePaymentChoice =
-            com.example.volunteersApp.wallet.PlatformFeePaymentChoice.Stripe
+            com.example.volunteersApp.wallet.PlatformFeePaymentChoice.Stripe,
+        bulletin: BulletinPostFields? = null,
     ) {
         viewModelScope.launch {
             if (!submitMutex.tryLock()) {
@@ -276,19 +288,40 @@ class AdvertisementViewModel : ViewModel() {
                 val normalizedUrl = normalizeTargetUrl(targetUrl)
                 val cleanOwnerPhone = ownerPhone.trim()
 
-                require(cleanTitle.isNotEmpty() && cleanDescription.isNotEmpty() && normalizedUrl.isNotEmpty()) {
-                    "Title, description, and target URL are required."
+                require(cleanTitle.isNotEmpty() && cleanDescription.isNotEmpty()) {
+                    "Add a title and a description."
+                }
+                if (bulletin == null) {
+                    require(normalizedUrl.isNotEmpty()) {
+                        "Title, description, and target URL are required."
+                    }
                 }
                 sponsoredListingValidationError(cleanTitle, cleanDescription)?.let { throw IllegalArgumentException(it) }
-                require(isPublishableHttpUrl(normalizedUrl)) {
-                    "Enter a valid web link (http or https) with a host name."
+                if (normalizedUrl.isNotEmpty()) {
+                    require(isPublishableHttpUrl(normalizedUrl)) {
+                        "Enter a valid web link (http or https) with a host name."
+                    }
+                    if (bulletin != null) {
+                        require(normalizedUrl.startsWith("https://", ignoreCase = true)) {
+                            "Links must start with https://."
+                        }
+                    }
                 }
                 validateOptionalAdPhone(cleanOwnerPhone)?.let { throw IllegalArgumentException(it) }
-                require(mediaUploads.isNotEmpty()) {
-                    "Add media before publishing an ad."
+                if (bulletin == null) {
+                    require(mediaUploads.isNotEmpty()) {
+                        "Add media before publishing an ad."
+                    }
                 }
-                sponsoredMediaValidationError(mediaUploads.size, mediaUploads.map { it.type })
-                    ?.let { throw IllegalArgumentException(it) }
+                if (bulletin?.documentState.equals("FOUND", ignoreCase = true)) {
+                    require(mediaUploads.isEmpty()) {
+                        "Don't post photos of a found document. The owner can describe it to you in chat."
+                    }
+                }
+                if (mediaUploads.isNotEmpty()) {
+                    sponsoredMediaValidationError(mediaUploads.size, mediaUploads.map { it.type })
+                        ?.let { throw IllegalArgumentException(it) }
+                }
 
                 val uploadedUrls = mutableListOf<String>()
                 val uploadedMedia = mutableListOf<GarageSaleMedia>()
@@ -335,6 +368,15 @@ class AdvertisementViewModel : ViewModel() {
                     }
                 )
                 payload.putAll(payment.toPayload())
+                bulletin?.let { fields ->
+                    payload["adType"] = fields.adType
+                    fields.documentState?.takeIf { it.isNotBlank() }?.let { payload["documentState"] = it }
+                    payload["locationName"] = fields.locationName
+                    fields.happenedAtMillis?.let { payload["happenedAtMillis"] = it }
+                    payload["timeNote"] = fields.timeNote
+                    payload["contactMethods"] = fields.contactMethods
+                    payload["durationDays"] = fields.durationDays
+                }
 
                 val result = FunctionsClient.callMap(CallableFunction.POST_SPONSORED_AD, payload)
                 val outcome = com.example.volunteersApp.wallet.parseProviderCollectionOutcome(result)
@@ -523,7 +565,8 @@ class AdvertisementViewModel : ViewModel() {
         targetUrl: String,
         ownerPhone: String,
         retainedExistingMedia: List<GarageSaleMedia>,
-        newMediaUploads: List<GarageMediaUpload>
+        newMediaUploads: List<GarageMediaUpload>,
+        bulletin: BulletinPostFields? = null,
     ) {
         viewModelScope.launch {
             if (!submitMutex.tryLock()) {
@@ -545,12 +588,24 @@ class AdvertisementViewModel : ViewModel() {
                 val cleanOwnerPhone = ownerPhone.trim()
 
                 require(cleanAdId.isNotEmpty()) { "Advertisement ID is missing." }
-                require(cleanTitle.isNotEmpty() && cleanDescription.isNotEmpty() && normalizedUrl.isNotEmpty()) {
-                    "Title, description, and target URL are required."
+                require(cleanTitle.isNotEmpty() && cleanDescription.isNotEmpty()) {
+                    "Add a title and a description."
+                }
+                if (bulletin == null) {
+                    require(normalizedUrl.isNotEmpty()) {
+                        "Title, description, and target URL are required."
+                    }
                 }
                 sponsoredListingValidationError(cleanTitle, cleanDescription)?.let { throw IllegalArgumentException(it) }
-                require(isPublishableHttpUrl(normalizedUrl)) {
-                    "Enter a valid web link (http or https) with a host name."
+                if (normalizedUrl.isNotEmpty()) {
+                    require(isPublishableHttpUrl(normalizedUrl)) {
+                        "Enter a valid web link (http or https) with a host name."
+                    }
+                    if (bulletin != null) {
+                        require(normalizedUrl.startsWith("https://", ignoreCase = true)) {
+                            "Links must start with https://."
+                        }
+                    }
                 }
                 validateOptionalAdPhone(cleanOwnerPhone)?.let { throw IllegalArgumentException(it) }
 
@@ -597,8 +652,15 @@ class AdvertisementViewModel : ViewModel() {
                 }
 
                 val mergedMedia = allowedRetained + uploadedMedia
-                require(mergedMedia.isNotEmpty()) {
-                    "Keep at least one image or video, or add new media before saving."
+                if (bulletin == null) {
+                    require(mergedMedia.isNotEmpty()) {
+                        "Keep at least one image or video, or add new media before saving."
+                    }
+                }
+                if (bulletin?.documentState.equals("FOUND", ignoreCase = true)) {
+                    require(mergedMedia.isEmpty()) {
+                        "Don't post photos of a found document. The owner can describe it to you in chat."
+                    }
                 }
 
                 val uploadedUrls = mergedMedia.filter { it.type == "image" && it.url.isNotBlank() }.map { it.url }
@@ -618,6 +680,16 @@ class AdvertisementViewModel : ViewModel() {
                     },
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
+                bulletin?.let { fields ->
+                    updates["locationName"] = fields.locationName
+                    updates["timeNote"] = fields.timeNote
+                    updates["contactMethods"] = fields.contactMethods
+                    if (fields.happenedAtMillis != null) {
+                        updates["happenedAt"] = com.google.firebase.Timestamp(Date(fields.happenedAtMillis))
+                    } else {
+                        updates["happenedAt"] = FieldValue.delete()
+                    }
+                }
 
                 adsCollection.document(cleanAdId).update(updates).await()
                 listingUpdated = true
@@ -637,6 +709,42 @@ class AdvertisementViewModel : ViewModel() {
                 }
                 _submitUploadProgress.value = null
                 _isProcessing.value = false
+                submitMutex.unlock()
+            }
+        }
+    }
+
+    fun resolveBulletinAd(adId: String) {
+        viewModelScope.launch {
+            if (!submitMutex.tryLock()) {
+                _errorMessage.value = "Another sponsored action is still running. Please wait."
+                return@launch
+            }
+            try {
+                _errorMessage.value = null
+                val currentUser = auth.currentUser ?: throw IllegalStateException("You must be logged in to update an ad.")
+                val cleanAdId = adId.trim()
+                require(cleanAdId.isNotEmpty()) { "Advertisement ID is missing." }
+                val adSnapshot = adsCollection.document(cleanAdId).get().await()
+                require(adSnapshot.exists()) { "Advertisement not found." }
+                require(adSnapshot.getString("ownerId").orEmpty().trim() == currentUser.uid) {
+                    "You can only update your own advertisement."
+                }
+                require(adSnapshot.getString("adType").orEmpty().isNotBlank()) {
+                    "Only board posts can be marked resolved."
+                }
+                adsCollection.document(cleanAdId).update(
+                    mapOf(
+                        "status" to "RESOLVED",
+                        "resolvedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                refreshInternal(clearMessages = false)
+                _statusMessage.value = "Marked as resolved. The ad comes down in 24 hours."
+            } catch (error: Exception) {
+                Log.e("AdViewModel", "Error resolving ad", error)
+                _errorMessage.value = functionOrMessage(error, "Could not mark this ad as resolved.")
+            } finally {
                 submitMutex.unlock()
             }
         }
@@ -1309,10 +1417,13 @@ class AdvertisementViewModel : ViewModel() {
             .get()
             .await()
 
+        val blockedOwnerIds = runCatching { db.fetchBlockedUserIds(currentUid) }.getOrDefault(emptySet())
         return snapshot.documents.mapNotNull { document ->
             val data = document.data ?: return@mapNotNull null
             if (!isVisibleAdvertisement(data, currentUid)) return@mapNotNull null
-            document.toObject(Advertisement::class.java)
+            val ownerId = (data["ownerId"] as? String).orEmpty().trim()
+            if (ownerId.isNotEmpty() && ownerId != currentUid && ownerId in blockedOwnerIds) return@mapNotNull null
+            document.toObject(Advertisement::class.java)?.copy(id = document.id)
         }
     }
 
@@ -1392,6 +1503,8 @@ class AdvertisementViewModel : ViewModel() {
     private fun isVisibleAdvertisement(data: Map<String, Any?>, currentUid: String): Boolean {
         if ((data["isDeleted"] as? Boolean) == true) return false
         val ownerId = (data["ownerId"] as? String).orEmpty().trim()
+        val expiresAt = data["expiresAt"] as? com.google.firebase.Timestamp
+        if (expiresAt != null && expiresAt.toDate().time <= System.currentTimeMillis()) return false
         if (ownerId.isNotEmpty() && ownerId == currentUid) {
             return normalizedSponsoredStatus(data["status"] as? String) !in setOf("DELETED", "REMOVED")
         }

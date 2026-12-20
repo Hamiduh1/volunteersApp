@@ -10,12 +10,29 @@ const normalizeName = (value: unknown): string =>
   text(value).normalize("NFKC").replace(/\s+/g, " ").toLowerCase();
 
 const PAYOUT_CUSTOMER_COUNTRY: Record<string, string> = {
-  BENIN: "BJ", BOTSWANA: "BW", CAMEROON: "CM", "COTE D'IVOIRE": "CI",
-  "CÔTE D'IVOIRE": "CI", ETHIOPIA: "ET", GAMBIA: "GM", GHANA: "GH",
-  GUINEA: "GN", KENYA: "KE", MADAGASCAR: "MG", MALAWI: "MW",
-  MOZAMBIQUE: "MZ", NIGERIA: "NG", "REPUBLIC OF THE CONGO": "CG",
-  CONGO: "CG", RWANDA: "RW", SENEGAL: "SN", "SIERRA LEONE": "SL",
-  TANZANIA: "TZ", UGANDA: "UG", ZAMBIA: "ZM", "UNITED STATES": "US",
+  "BENIN": "BJ",
+  "BOTSWANA": "BW",
+  "CAMEROON": "CM",
+  "COTE D'IVOIRE": "CI",
+  "CÔTE D'IVOIRE": "CI",
+  "ETHIOPIA": "ET",
+  "GAMBIA": "GM",
+  "GHANA": "GH",
+  "GUINEA": "GN",
+  "KENYA": "KE",
+  "MADAGASCAR": "MG",
+  "MALAWI": "MW",
+  "MOZAMBIQUE": "MZ",
+  "NIGERIA": "NG",
+  "REPUBLIC OF THE CONGO": "CG",
+  "CONGO": "CG",
+  "RWANDA": "RW",
+  "SENEGAL": "SN",
+  "SIERRA LEONE": "SL",
+  "TANZANIA": "TZ",
+  "UGANDA": "UG",
+  "ZAMBIA": "ZM",
+  "UNITED STATES": "US",
 };
 
 const payoutCustomerCountry = (value: unknown): string => {
@@ -94,7 +111,8 @@ export const resolveAfriexPayoutCustomer = async (params: {
       returnedId !== customerId || existingPhone !== expectedPhone ||
       !nameMatches || existingCountry !== expectedCountry) {
       throw new Error(
-        "The existing customer for this mobile money phone could not be matched. No money was taken."
+        "The existing customer for this mobile money phone could not " +
+        "be matched. No money was taken."
       );
     }
     return customerId;
