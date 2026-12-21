@@ -128,11 +128,14 @@ describe("Afriex payout quote fee lookup", () => {
     const block = source.slice(start, end);
     assert.match(block, /destinationRoute === "BANK"/);
     assert.match(block, /destinationRoute === "SWIFT"/);
-    assert.match(block, /\["BANK_ACCOUNT", "SWIFT"\]/);
+    assert.match(block, /destinationChannel: "BANK_ACCOUNT"/);
     assert.match(block, /destinationChannel: "SWIFT"/);
     assert.match(block, /Schedule 1 fallback/);
     assert.match(block, /agreedDefaultBankFee !== null/);
     assert.match(block, /omits `fee` means no/);
+    assert.match(block, /zero quote must not clear that fee/);
+    assert.match(block, /SCHEDULE1_BANK_PROVIDER_FEE/);
+    assert.match(block, /SCHEDULE1_MOBILE_MONEY_PROVIDER_FEE/);
     assert.doesNotMatch(block, /defaultBankProviderFeeUsd \?\? 0/);
     assert.match(block, /AGREED_SWIFT_PROVIDER_RATE/);
     assert.match(source, /hasExplicitTransferCorridorProviderFeeOverride/);
@@ -160,6 +163,7 @@ describe("Afriex payout quote fee lookup", () => {
     assert.match(source, /"US"/);
     assert.match(source, /US:\s*"USD"/);
     assert.doesNotMatch(source, /"US_BANK":\s*\{providerFeeUsd/);
+    assert.match(source, /US_LOCAL_BANK_ZERO_PROVIDER_FEE/);
     // Quote response exposes transfer vs funding so clients can show both.
     assert.match(source, /transferFeeAmount:\s*corridorFee/);
     assert.match(source, /fundingFeeAmount:\s*topUpFeeUsd/);

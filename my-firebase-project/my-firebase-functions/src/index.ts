@@ -1709,6 +1709,17 @@ const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
 
 const roundMoney = (value: number): number => Number(value.toFixed(2));
 
+/**
+ * Agreed SWIFT commercial. A positive rate on a positive amount is at least one cent.
+ * @param {number} amountUsd Transfer amount in USD.
+ * @param {number} rate SWIFT provider fee rate.
+ * @return {number} Provider fee in USD.
+ */
+const agreedSwiftProviderFeeUsd = (amountUsd: number, rate: number): number => {
+  if (!(amountUsd > 0) || !(rate > 0)) return 0;
+  return Math.max(0.01, roundMoney(amountUsd * rate));
+};
+
 const resolveAgentCashOutRate = (amount: number): number => {
   if (amount < 1) return 0.09;
   for (const tier of AGENT_CASHOUT_FEE_TIERS) {
@@ -27592,20 +27603,21 @@ export const reconcilePendingAfriexBankSwiftPayouts = functions.pubsub
     const pendingDocs: FirebaseFirestore.QueryDocumentSnapshot[] = [];
     let scanned = 0;
     try {
-      const [bankSnap, swiftSnap] = await Promise.all([
-        db.collection("payout_requests")
-          .where("status", "==", "PROCESSING_PROVIDER")
-          .where("destinationRoute", "==", "BANK")
-          .limit(batchSize)
-          .get(),
-        db.collection("payout_requests")
-          .where("status", "==", "PROCESSING_PROVIDER")
-          .where("destinationRoute", "==", "SWIFT")
-          .limit(batchSize)
-          .get(),
-      ]);
-      pendingDocs.push(...bankSnap.docs, ...swiftSnap.docs);
-      scanned = bankSnap.size + swiftSnap.size;
+      const pendingStatuses = ["PENDING_PROVIDER", "PROCESSING_PROVIDER"];
+      const pendingRoutes = ["BANK", "SWIFT"];
+      const pendingSnaps = await Promise.all(pendingStatuses.flatMap((status) =>
+        pendingRoutes.map((route) =>
+          db.collection("payout_requests")
+            .where("status", "==", status)
+            .where("destinationRoute", "==", route)
+            .limit(batchSize)
+            .get()
+        )
+      ));
+      for (const snap of pendingSnaps) {
+        pendingDocs.push(...snap.docs);
+        scanned += snap.size;
+      }
     } catch (error) {
       functions.logger.warn("Bank/SWIFT route query unavailable; scanning processing payouts with a saved cursor.", {
         error: parseProviderErrorMessage(error),
@@ -27620,25 +27632,29 @@ export const reconcilePendingAfriexBankSwiftPayouts = functions.pubsub
         const cursorDoc = await db.collection("payout_requests").doc(cursorId).get();
         if (cursorDoc.exists) lastDoc = cursorDoc;
       }
-      while (pendingDocs.length < batchSize && scanned < scanCap) {
-        let pendingQuery = db.collection("payout_requests")
-          .where("status", "==", "PROCESSING_PROVIDER")
-          .limit(pageSize);
-        if (lastDoc) pendingQuery = pendingQuery.startAfter(lastDoc);
-        const pendingSnap = await pendingQuery.get();
-        if (pendingSnap.empty) {
-          lastDoc = undefined;
-          await cursorRef.set({lastDocumentId: null, updatedAt: admin.firestore.Timestamp.now()}, {merge: true});
-          break;
+      const fallbackStatuses = ["PENDING_PROVIDER", "PROCESSING_PROVIDER"];
+      for (const fallbackStatus of fallbackStatuses) {
+        lastDoc = undefined;
+        while (pendingDocs.length < batchSize && scanned < scanCap) {
+          let pendingQuery = db.collection("payout_requests")
+            .where("status", "==", fallbackStatus)
+            .limit(pageSize);
+          if (lastDoc) pendingQuery = pendingQuery.startAfter(lastDoc);
+          const pendingSnap = await pendingQuery.get();
+          if (pendingSnap.empty) {
+            lastDoc = undefined;
+            await cursorRef.set({lastDocumentId: null, updatedAt: admin.firestore.Timestamp.now()}, {merge: true});
+            break;
+          }
+          scanned += pendingSnap.size;
+          lastDoc = pendingSnap.docs[pendingSnap.docs.length - 1];
+          for (const doc of pendingSnap.docs) {
+            const route = normalizeTransferDestinationRoute((doc.data() || {}).destinationRoute);
+            if (route === "BANK" || route === "SWIFT") pendingDocs.push(doc);
+            if (pendingDocs.length >= batchSize) break;
+          }
+          if (pendingSnap.size < pageSize) break;
         }
-        scanned += pendingSnap.size;
-        lastDoc = pendingSnap.docs[pendingSnap.docs.length - 1];
-        for (const doc of pendingSnap.docs) {
-          const route = normalizeTransferDestinationRoute((doc.data() || {}).destinationRoute);
-          if (route === "BANK" || route === "SWIFT") pendingDocs.push(doc);
-          if (pendingDocs.length >= batchSize) break;
-        }
-        if (pendingSnap.size < pageSize) break;
       }
       await cursorRef.set({
         lastDocumentId: lastDoc?.id || null,
@@ -34451,9 +34467,26 @@ const resolveTransferCorridorFees = async (args: {
         destinationChannel: "BANK_ACCOUNT",
       });
       // A successful quote that omits `fee` means no provider fee. US→US is
-      // priced that way (USD to USD).
+      // priced that way (USD to USD). A corridor with an agreed bank fee still
+      // charges that fee when the quote comes back at zero.
       afriexQuotedProviderFeeUsd = quoted;
       afriexQuotedProviderFeeSource = AFRIEX_BANK_QUOTE_FEE_SOURCE;
+      if (!(quoted > 0)) {
+        if (iso2 === "US") {
+          // US local bank settles USD to USD. The agreed provider fee is zero.
+          afriexQuotedProviderFeeUsd = 0;
+          afriexQuotedProviderFeeSource = "US_LOCAL_BANK_ZERO_PROVIDER_FEE";
+        } else if (schedule && schedule.providerFeeUsd > 0) {
+          afriexQuotedProviderFeeUsd = schedule.providerFeeUsd;
+          afriexQuotedProviderFeeSource = "SCHEDULE1_BANK_PROVIDER_FEE";
+        } else if (agreedCountryBankFee !== null) {
+          afriexQuotedProviderFeeUsd = agreedCountryBankFee;
+          afriexQuotedProviderFeeSource = "COUNTRY_BANK_PROVIDER_FEE";
+        } else if (agreedDefaultBankFee !== null) {
+          afriexQuotedProviderFeeUsd = agreedDefaultBankFee;
+          afriexQuotedProviderFeeSource = "DEFAULT_BANK_PROVIDER_FEE";
+        }
+      }
     } catch (error) {
       bankQuoteError = error;
       afriexQuotedProviderFeeUsd = null;
@@ -34468,6 +34501,13 @@ const resolveTransferCorridorFees = async (args: {
           corridorKey,
           error: bankQuoteError instanceof Error ? bankQuoteError.message : String(bankQuoteError),
         });
+      } else if (iso2 === "US" && (bankFeeUnconfigured || quoteUnavailable)) {
+        functions.logger.warn("Afriex US bank quote unavailable; using the agreed zero provider fee", {
+          corridorKey,
+          error: bankQuoteError instanceof Error ? bankQuoteError.message : String(bankQuoteError),
+        });
+        afriexQuotedProviderFeeUsd = 0;
+        afriexQuotedProviderFeeSource = "US_LOCAL_BANK_ZERO_PROVIDER_FEE";
       } else if (agreedCountryBankFee !== null) {
         afriexQuotedProviderFeeUsd = agreedCountryBankFee;
         afriexQuotedProviderFeeSource = "COUNTRY_BANK_PROVIDER_FEE";
@@ -34487,13 +34527,25 @@ const resolveTransferCorridorFees = async (args: {
         destinationChannel: "SWIFT",
       });
       afriexQuotedProviderFeeSource = AFRIEX_SWIFT_QUOTE_FEE_SOURCE;
+      // Afriex omits `fee` when it reports none. SWIFT still has the agreed
+      // commercial, so a zero quote must not clear that fee.
+      if (!(afriexQuotedProviderFeeUsd > 0)) {
+        afriexQuotedProviderFeeUsd = agreedSwiftProviderFeeUsd(
+          args.amountUsd,
+          loaded.swiftProviderFeeRate
+        );
+        afriexQuotedProviderFeeSource = "AGREED_SWIFT_PROVIDER_RATE";
+      }
     } catch (error) {
       const swiftUnpriced = error instanceof functions.https.HttpsError &&
         (error.message.includes("not configured") || error.code === "unavailable");
       if (isProductionAfriex && swiftUnpriced) {
         // Agreed SWIFT commercial is 0.25% when Quote cannot price the corridor.
         // Authorization failures still fail closed. A stored 0% rate is ignored.
-        afriexQuotedProviderFeeUsd = roundMoney(args.amountUsd * loaded.swiftProviderFeeRate);
+        afriexQuotedProviderFeeUsd = agreedSwiftProviderFeeUsd(
+          args.amountUsd,
+          loaded.swiftProviderFeeRate
+        );
         afriexQuotedProviderFeeSource = "AGREED_SWIFT_PROVIDER_RATE";
       } else if (isProductionAfriex) {
         throw error;
@@ -34519,6 +34571,10 @@ const resolveTransferCorridorFees = async (args: {
           destinationCurrency: quotedCurrency,
         });
         afriexQuotedProviderFeeSource = AFRIEX_BANK_QUOTE_FEE_SOURCE;
+        if (!(afriexQuotedProviderFeeUsd > 0) && schedule && schedule.providerFeeUsd > 0) {
+          afriexQuotedProviderFeeUsd = schedule.providerFeeUsd;
+          afriexQuotedProviderFeeSource = "SCHEDULE1_MOBILE_MONEY_PROVIDER_FEE";
+        }
       } catch (error) {
         if (schedule) {
           functions.logger.warn("Afriex mobile money quote fee unavailable; using Schedule 1", {
@@ -34554,7 +34610,10 @@ const resolveTransferCorridorFees = async (args: {
     !schedule &&
     !override?.hasProviderFeeUsd
   ) {
-    if (agreedCountryBankFee !== null) {
+    if (iso2 === "US") {
+      afriexQuotedProviderFeeUsd = 0;
+      afriexQuotedProviderFeeSource = "US_LOCAL_BANK_ZERO_PROVIDER_FEE";
+    } else if (agreedCountryBankFee !== null) {
       afriexQuotedProviderFeeUsd = agreedCountryBankFee;
       afriexQuotedProviderFeeSource = "COUNTRY_BANK_PROVIDER_FEE";
     } else if (agreedDefaultBankFee !== null) {
@@ -34572,7 +34631,10 @@ const resolveTransferCorridorFees = async (args: {
     swiftQuoteDisabled &&
     !override?.hasProviderFeeUsd
   ) {
-    afriexQuotedProviderFeeUsd = roundMoney(args.amountUsd * loaded.swiftProviderFeeRate);
+    afriexQuotedProviderFeeUsd = agreedSwiftProviderFeeUsd(
+      args.amountUsd,
+      loaded.swiftProviderFeeRate
+    );
     afriexQuotedProviderFeeSource = "AGREED_SWIFT_PROVIDER_RATE";
   }
   if (

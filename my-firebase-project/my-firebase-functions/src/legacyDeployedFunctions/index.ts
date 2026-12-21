@@ -36871,10 +36871,20 @@ const computeMobileMoneyProviderPendingAgeMs = (
   return Math.max(0, nowMs - referenceMs);
 };
 
-const buildMobileMoneyProviderStaleAttentionMessage = (ageMinutes: number): string => {
+const buildMobileMoneyProviderStaleAttentionMessage = (
+  ageMinutes: number,
+  railLabel = "Mobile money"
+): string => {
   const roundedMinutes = Math.max(1, Math.trunc(ageMinutes));
   const minuteLabel = roundedMinutes === 1 ? "minute" : "minutes";
-  return `Mobile money payout has been waiting on the provider for ${roundedMinutes} ${minuteLabel}. Review partner status and retry reconciliation if needed.`;
+  return `${railLabel} payout has been waiting on the provider for ${roundedMinutes} ${minuteLabel}. Review partner status and retry reconciliation if needed.`;
+};
+
+const staleProviderPayoutRailLabel = (payoutData: FirebaseFirestore.DocumentData): string => {
+  const route = String(payoutData.destinationRoute || "").trim().toUpperCase();
+  if (route === "SWIFT") return "SWIFT";
+  if (route === "BANK" || route === "BANK_ACCOUNT") return "Bank";
+  return "Mobile money";
 };
 
 export const reconcilePendingAfriexPayouts = functions.pubsub
@@ -36992,7 +37002,10 @@ export const flagStaleMobileMoneyProviderPayouts = functions.pubsub
         null;
 
       if (isStale) {
-        const attentionMessage = buildMobileMoneyProviderStaleAttentionMessage(ageMinutes);
+        const attentionMessage = buildMobileMoneyProviderStaleAttentionMessage(
+          ageMinutes,
+          staleProviderPayoutRailLabel(payoutData)
+        );
         if (
           currentAttentionRequired &&
           currentAttentionMessage === attentionMessage &&
@@ -44729,7 +44742,10 @@ export const adminListPayoutRequests = functions.runWith({enforceAppCheck: true}
         (providerPendingAgeMs !== null && providerPendingAgeMs >= getMobileMoneyProviderStaleAttentionThresholdMs());
       const providerAttentionMessage = asNonEmptyString(payoutData.providerAttentionMessage) ||
         (providerAttentionRequired && providerPendingAgeMinutes !== null ?
-          buildMobileMoneyProviderStaleAttentionMessage(providerPendingAgeMinutes) :
+          buildMobileMoneyProviderStaleAttentionMessage(
+            providerPendingAgeMinutes,
+            staleProviderPayoutRailLabel(payoutData)
+          ) :
           null);
       const refunded = payoutData.refundProcessed === true || status === "REFUNDED";
       const reversible = !refunded && reversibleStatuses.has(status);
