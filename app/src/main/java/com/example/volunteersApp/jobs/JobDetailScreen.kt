@@ -9,6 +9,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Business
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,6 +23,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.volunteersApp.models.Job
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,6 +110,17 @@ fun JobDetailContent(job: Job) {
         // Details Grid
         DetailRow(Icons.Default.LocationOn, job.locationString)
         DetailRow(Icons.Default.Business, job.category)
+        job.applicationDeadline?.toDate()?.let { deadline ->
+            DetailRow(
+                Icons.Default.CalendarMonth,
+                SimpleDateFormat("MMM dd, yyyy hh:mm a", Locale.getDefault()).format(deadline)
+            )
+        }
+        val needed = if (job.volunteersNeeded > 0) job.volunteersNeeded else job.totalSlots
+        DetailRow(
+            Icons.Default.Groups,
+            "${job.slotsFilled} of $needed spots filled"
+        )
 
         Text("Description", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text(job.description, style = MaterialTheme.typography.bodyLarge)
@@ -144,6 +159,7 @@ fun ApplyBottomBar(
                 JobDetailViewModel.ApplicationStatus.APPROVED -> "Application approved" to false
                 JobDetailViewModel.ApplicationStatus.REJECTED -> "Not selected" to false
                 JobDetailViewModel.ApplicationStatus.JOB_CLOSED -> "Applications closed" to false
+                JobDetailViewModel.ApplicationStatus.JOB_FULL -> "Full" to false
                 else -> "Checking application status" to false
             }
 

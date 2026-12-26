@@ -134,6 +134,17 @@ class VolunteerOpportunitiesViewModel : ViewModel() {
             _uiState.update { it.copy(signInRequested = true) }
             return
         }
+        val full = (listing.capacity ?: 0) > 0 && (listing.filledSpaces ?: 0) >= (listing.capacity ?: 0)
+        if (full) {
+            _uiState.update {
+                it.copy(errorMessage = if (listing.tab == VolunteerOpportunityTab.EVENTS) {
+                    "This event is full."
+                } else {
+                    "This opportunity is full."
+                })
+            }
+            return
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(applyingId = listing.id, errorMessage = null, successMessage = null) }
             try {
@@ -492,31 +503,41 @@ private fun VolunteerOpportunityCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                val withdrawn = listing.applicationStatus.equals("WITHDRAWN", ignoreCase = true)
+                val applied = !listing.applicationStatus.isNullOrBlank() && !withdrawn
+                val full = (listing.capacity ?: 0) > 0 && (listing.filledSpaces ?: 0) >= (listing.capacity ?: 0)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                if (!listing.applicationStatus.isNullOrBlank()) {
-                        ApplicationStatusPill(listing.applicationStatus)
-                } else {
-                        Text(
+                    when {
+                        applied -> ApplicationStatusPill(listing.applicationStatus.orEmpty())
+                        full -> ApplicationStatusPill("FULL")
+                        withdrawn -> ApplicationStatusPill("WITHDRAWN")
+                        else -> Text(
                             text = if (isEvent) "Free to apply" else "Volunteer opportunity",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    if (listing.applicationStatus.isNullOrBlank()) {
-                    Button(onClick = onApply, enabled = !applying) {
-                        if (applying) {
-                            CircularProgressIndicator(
+                    if (!applied) {
+                        Button(onClick = onApply, enabled = !applying && !full) {
+                            if (applying) {
+                                CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
                                     color = MaterialTheme.colorScheme.onPrimary,
-                                strokeWidth = 2.dp,
-                            )
+                                    strokeWidth = 2.dp,
+                                )
                                 Spacer(Modifier.width(8.dp))
                             }
-                            Text(if (applying) "Sending" else "Apply")
+                            Text(
+                                when {
+                                    applying -> "Sending"
+                                    full -> "Full"
+                                    else -> "Apply"
+                                }
+                            )
                         }
                     }
                 }
@@ -537,10 +558,10 @@ private fun ListingMetadata(listing: VolunteerOpportunity, accent: Color) {
             MetadataRow(icon = Icons.Default.LocationOn, text = location, accent = accent)
         }
         listing.capacity?.let { capacity ->
-            val remaining = listing.filledSpaces?.let { (capacity - it).coerceAtLeast(0) }
+            val filled = listing.filledSpaces ?: 0
             MetadataRow(
                 icon = Icons.Default.PeopleAlt,
-                text = remaining?.let { "$it of $capacity spaces open" } ?: "$capacity volunteer spaces",
+                text = "$filled of $capacity spots filled",
                 accent = accent,
             )
         }
@@ -575,6 +596,7 @@ private fun ApplicationStatusPill(status: String) {
         "PENDING_PAYMENT", "PENDING_CHECKOUT" -> "Awaiting payment" to Color(0xFF9A5B00)
         "REJECTED", "REJECTED_BY_EMPLOYER" -> "Not selected" to Color(0xFF9B1C1C)
         "WITHDRAWN" -> "Withdrawn" to Color(0xFF5D6673)
+        "FULL" -> "Full" to Color(0xFFB45309)
         else -> "Application sent" to Color(0xFF1E5FA8)
     }
     Surface(color = color.copy(alpha = 0.12f), shape = MaterialTheme.shapes.small) {

@@ -79,6 +79,7 @@ fun DocumentSnapshot.toEventModelOrNull(): EventModel? {
         // Unpublish writes `isActive`; the legacy serialized `active` copy is never updated.
         isActive = flag("isActive") ?: flag("active") ?: true,
         closeEntries = flag("closeEntries") ?: false,
+        isDeleted = flag("isDeleted") ?: false,
         status = opportunityStatusFrom(values["status"]),
         opportunityType = opportunityTypeFrom(values["opportunityType"]),
         organizerId = text("organizerId", "organizerUid"),

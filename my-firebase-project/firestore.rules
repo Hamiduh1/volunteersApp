@@ -302,6 +302,7 @@ service cloud.firestore {
         'swiftBic',
         'recipientAddress',
         'institutionAddress',
+        'recipientEmail',
         'route',
         'afriexPayoutRoute',
         'type'
@@ -1787,10 +1788,10 @@ service cloud.firestore {
       }
 
       match /beneficiaries/{phone} {
-        allow read: if isOwner(userId);
-        allow create: if isOwner(userId) && isSafeBeneficiaryCreate();
-        allow update: if isOwner(userId) && isSafeBeneficiaryUpdate();
-        allow delete: if isOwner(userId);
+        allow read, delete: if isOwner(userId);
+        // Creation and updates are server-owned so provider-verification fields
+        // cannot be forged from a client.
+        allow create, update: if false;
       }
 
       match /payment_methods/{methodId} {

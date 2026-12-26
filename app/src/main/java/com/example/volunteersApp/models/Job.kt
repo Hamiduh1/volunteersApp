@@ -48,6 +48,7 @@ data class Job(
     val applyInstructionsOrUrl: String? = null,
 
     val totalSlots: Int = 1,
+    val volunteersNeeded: Int = 0,
     val slotsFilled: Int = 0,
     val applicantsCount: Int = 0,
     val applicantIds: List<String> = emptyList(),

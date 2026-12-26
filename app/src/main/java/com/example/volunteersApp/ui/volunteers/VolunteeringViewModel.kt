@@ -53,8 +53,14 @@ class VolunteeringViewModel : ViewModel() {
                     .await()
 
                 // Keep filtering local so older documents without a consistent isActive field still show up.
+                val now = java.util.Date()
                 fullEventsList = snapshot.documents.mapNotNull { it.toEventModelOrNull() }
-                    .filter { it.isActive }
+                    .filter { event ->
+                        val status = event.status.name
+                        event.isActive && !event.isDeleted && !event.closeEntries &&
+                            status !in setOf("CLOSED", "CANCELLED", "COMPLETED", "DELETED") &&
+                            (event.eventDateTime?.toDate()?.after(now) != false)
+                    }
                     .sortedBy { it.eventDateTime }
                 applyFilters()
             } catch (e: Exception) {
@@ -76,7 +82,10 @@ class VolunteeringViewModel : ViewModel() {
                     _uiState.update { it.copy(errorMessage = "Failed to load application statuses.") }
                     return@addSnapshotListener
                 }
-                val ids = snapshot?.documents?.mapNotNull { it.getString("eventId") }?.toSet() ?: emptySet()
+                val ids = snapshot?.documents?.mapNotNull { doc ->
+                    val status = doc.getString("status").orEmpty()
+                    if (status.equals("WITHDRAWN", ignoreCase = true)) null else doc.getString("eventId")
+                }?.toSet() ?: emptySet()
                 _uiState.update { it.copy(appliedEventIds = ids) }
             }
     }

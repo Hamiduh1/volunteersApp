@@ -25,11 +25,14 @@ data class JobPosting(
     val locationName: String? = null,
     val category: String? = null,
     val volunteersNeeded: Int = 0,
+    val slotsFilled: Int = 0,
     val status: String? = "open",
     // Canonical deadline used for discovery and server-side application checks.
     val applicationDeadline: Timestamp? = null,
     val closeEntries: Boolean = false,
     val retainedForHistory: Boolean = false,
+    val isActive: Boolean = true,
+    val isDeleted: Boolean = false,
 
     @ServerTimestamp
     val timestamp: Timestamp? = null

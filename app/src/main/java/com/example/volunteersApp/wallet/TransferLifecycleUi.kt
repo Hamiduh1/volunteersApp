@@ -172,6 +172,19 @@ fun normalizeBankAccountInput(input: String, countryName: String): String {
     }
 }
 
+fun isValidIban(value: String): Boolean {
+    val iban = value.replace("\\s".toRegex(), "").uppercase(Locale.US)
+    if (!iban.matches(Regex("^[A-Z]{2}\\d{2}[A-Z0-9]{11,30}$"))) return false
+    val expanded = (iban.drop(4) + iban.take(4)).map { ch ->
+        if (ch.isLetter()) (ch.code - 55).toString() else ch.toString()
+    }.joinToString("")
+    var remainder = 0
+    for (digit in expanded) {
+        remainder = (remainder * 10 + digit.digitToInt()) % 97
+    }
+    return remainder == 1
+}
+
 fun validateBankAccountInput(input: String, countryName: String): String? {
     if (input.isEmpty()) return null
     val countryCode = normalizeGlobalCountryIso(countryName)
@@ -182,6 +195,8 @@ fun validateBankAccountInput(input: String, countryName: String): String? {
             input.length > 18 -> "Account number is too long."
             else -> null
         }
+    } else if (resolvedBankPayoutTargetCurrency(countryName, "BANK") == "EUR") {
+        if (isValidIban(input)) null else "Enter a valid IBAN for this euro bank account."
     } else {
         when {
             input.length < 6 -> "Account number/IBAN is too short."

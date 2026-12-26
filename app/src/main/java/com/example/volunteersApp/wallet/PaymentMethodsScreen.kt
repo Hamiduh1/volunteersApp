@@ -3022,6 +3022,8 @@ private fun validateAccountNumberLive(input: String, countryCode: String): Strin
             input.length > 18 -> "Account number is too long."
             else -> null
         }
+    } else if (resolvedBankPayoutTargetCurrency(countryCode, "BANK") == "EUR") {
+        if (isValidIban(input)) null else "Enter a valid IBAN for this euro bank account."
     } else {
         when {
             input.length < 6 -> "Account number/IBAN is too short."

@@ -38,6 +38,7 @@ data class EventModel(
     val isActive: Boolean = true,
 
     val closeEntries: Boolean = false,
+    val isDeleted: Boolean = false,
 
     val status: OpportunityStatus = OpportunityStatus.UNKNOWN,
     val opportunityType: OpportunityType = OpportunityType.UNKNOWN,

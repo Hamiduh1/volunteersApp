@@ -82,9 +82,13 @@ class JobViewModel : ViewModel() {
                 // Do not order in Firestore to avoid excluding docs that don't have the same timestamp field.
                 val snapshot = query.get().await()
                 val allJobs = snapshot.documents.mapNotNull { doc -> doc.toJobPostingOrNull() }
+                val now = java.util.Date()
                 val visibleJobs = allJobs.filter { job ->
-                    !job.status.equals("closed", ignoreCase = true) &&
-                        !job.status.equals("completed", ignoreCase = true)
+                    val status = job.status?.trim()?.uppercase().orEmpty()
+                    val deadlinePassed = job.applicationDeadline?.toDate()?.before(now) == true
+                    !job.isDeleted && job.isActive && !job.closeEntries && !job.retainedForHistory &&
+                        status !in setOf("CLOSED", "COMPLETED", "CANCELLED", "ARCHIVED") &&
+                        !deadlinePassed
                 }
                 val sortedJobs = visibleJobs.sortedByDescending { job ->
                     job.timestamp?.toDate()?.time ?: parseScheduleMillis(job.date, job.time) ?: 0L
@@ -126,7 +130,10 @@ class JobViewModel : ViewModel() {
                 }
 
                 rootAppliedJobIds = snapshots?.documents
-                    ?.mapNotNull { it.getString("jobId") }
+                    ?.mapNotNull { doc ->
+                        val status = doc.getString("status").orEmpty()
+                        if (status.equals("WITHDRAWN", ignoreCase = true)) null else doc.getString("jobId")
+                    }
                     ?.toSet()
                     ?: emptySet()
                 updateAppliedJobIds()
@@ -141,7 +148,10 @@ class JobViewModel : ViewModel() {
                 }
 
                 groupAppliedJobIds = snapshots?.documents
-                    ?.mapNotNull { it.getString("jobId") }
+                    ?.mapNotNull { doc ->
+                        val status = doc.getString("status").orEmpty()
+                        if (status.equals("WITHDRAWN", ignoreCase = true)) null else doc.getString("jobId")
+                    }
                     ?.toSet()
                     ?: emptySet()
                 updateAppliedJobIds()

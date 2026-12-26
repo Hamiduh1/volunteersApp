@@ -70,7 +70,7 @@ fun MyJobsScreen(
                                 val text = when (filter) {
                                     MyJobsViewModel.JobFilter.APPLIED -> "Updates"
                                     MyJobsViewModel.JobFilter.APPROVED -> "Upcoming"
-                                    MyJobsViewModel.JobFilter.COMPLETED -> "Completed"
+                                    MyJobsViewModel.JobFilter.COMPLETED -> "Past"
                                 }
                                 Text(
                                     text = text,

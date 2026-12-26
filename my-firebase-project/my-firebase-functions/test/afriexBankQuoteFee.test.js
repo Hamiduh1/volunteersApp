@@ -138,6 +138,7 @@ describe("Afriex payout quote fee lookup", () => {
     assert.match(block, /SCHEDULE1_MOBILE_MONEY_PROVIDER_FEE/);
     assert.doesNotMatch(block, /defaultBankProviderFeeUsd \?\? 0/);
     assert.match(block, /AGREED_SWIFT_PROVIDER_RATE/);
+    assert.match(block, /iso2 !== "US" && !\(Number\(afriexQuotedProviderFeeUsd\) > 0\)/);
     assert.match(source, /hasExplicitTransferCorridorProviderFeeOverride/);
     assert.match(source, /SWIFT `\$0` is not an override/);
     assert.match(source, /resolveAfriexBankPayoutCurrencyOrThrow/);

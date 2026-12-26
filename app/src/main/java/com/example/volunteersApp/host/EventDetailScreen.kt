@@ -281,6 +281,7 @@ private fun VolunteerActionBar(
         ApplicationStatus.APPROVED -> Triple("APPLICATION APPROVED", false, MaterialTheme.colorScheme.tertiary)
         ApplicationStatus.REJECTED -> Triple("APPLICATION REJECTED", false, MaterialTheme.colorScheme.error)
         ApplicationStatus.JOB_CLOSED -> Triple("EVENT CLOSED", false, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
+        ApplicationStatus.JOB_FULL -> Triple("EVENT FULL", false, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
         ApplicationStatus.UNKNOWN -> Triple("LOADING STATUS...", false, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
     }
 

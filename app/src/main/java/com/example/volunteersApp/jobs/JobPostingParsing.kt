@@ -62,10 +62,13 @@ fun DocumentSnapshot.toJobPostingOrNull(): JobPosting? {
         locationName = text("locationName", "locationString", "location"),
         category = text("category", "jobType"),
         volunteersNeeded = number("volunteersNeeded", "totalSlots")?.toInt() ?: 0,
+        slotsFilled = number("slotsFilled", "applicantsCount")?.toInt() ?: 0,
         status = text("status") ?: "open",
         applicationDeadline = scheduledAt,
         closeEntries = flag("closeEntries") ?: false,
         retainedForHistory = flag("retainedForHistory") ?: false,
+        isActive = flag("isActive") ?: true,
+        isDeleted = flag("isDeleted") ?: false,
         timestamp = timestamp("timestamp", "postedDate", "createdAt"),
     )
 }

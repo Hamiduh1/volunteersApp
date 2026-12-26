@@ -21,6 +21,7 @@ import {
   bankRecipientQuoteFingerprint,
   fundingMethodQuoteFingerprint,
   isValidAbaRouting,
+  isValidIban,
 } from "./bankRecipientIntegrity.js";
 import {
   isStripeTransfersWithoutCardPaymentsError,
@@ -7331,7 +7332,13 @@ const isPublicVolunteerListing = (
   kind: VolunteerListingKind,
   nowMillis: number
 ): boolean => {
-  if (data.deleted === true || data.isDeleted === true || data.isActive === false || data.closeEntries === true) {
+  if (
+    data.deleted === true ||
+    data.isDeleted === true ||
+    data.isActive === false ||
+    data.closeEntries === true ||
+    data.retainedForHistory === true
+  ) {
     return false;
   }
   const status = String(data.status || "").trim().toUpperCase();
@@ -7357,8 +7364,12 @@ const toVolunteerListing = (
     kind === "EVENT" ? data.organizerName : data.organizationName,
     kind === "EVENT" ? data.hostName : data.employerName
   ) || (kind === "EVENT" ? "Organizer" : "Employer");
-  const capacityValue = Number(kind === "EVENT" ? data.volunteerLimit : data.volunteersNeeded);
-  const filledSpacesValue = Number(kind === "EVENT" ? data.participantsCount : data.applicantsCount);
+  const capacityValue = Number(
+    kind === "EVENT" ? data.volunteerLimit : (data.volunteersNeeded ?? data.totalSlots)
+  );
+  const filledSpacesValue = Number(
+    kind === "EVENT" ? data.participantsCount : (data.slotsFilled ?? data.applicantsCount)
+  );
   return {
     id,
     kind,
@@ -7408,7 +7419,10 @@ const readVolunteerApplicationStatuses = async (
     const application = snapshot.data() || {};
     const listingId = asNonEmptyString(application.eventId, application.jobId);
     if (!listingId) continue;
-    statuses.set(listingId, asNonEmptyString(application.status) || "PENDING");
+    const status = asNonEmptyString(application.status) || "PENDING";
+    // Withdrawn signups stay in activity history, but the volunteer can apply again.
+    if (status.toUpperCase() === "WITHDRAWN") continue;
+    statuses.set(listingId, status);
   }
   return statuses;
 };
@@ -8141,13 +8155,23 @@ export const applyForJob = functions.runWith({enforceAppCheck: true})
       if (!jobDoc.exists) {
         throw new functions.https.HttpsError("not-found", "Job not found.");
       }
-      if (rootApplicationDoc.exists || jobApplicationDoc.exists) {
+      const existingStatus = String(
+        rootApplicationDoc.data()?.status || jobApplicationDoc.data()?.status || ""
+      ).trim().toUpperCase();
+      const alreadyApplied = (rootApplicationDoc.exists || jobApplicationDoc.exists) &&
+        existingStatus !== "WITHDRAWN";
+      if (alreadyApplied) {
         throw new functions.https.HttpsError("failed-precondition", "You have already applied for this job.");
       }
 
       const jobData = (jobDoc.data() || {}) as Record<string, unknown>;
       if (!isPublicVolunteerListing(jobData, "JOB", Date.now())) {
         throw new functions.https.HttpsError("failed-precondition", "This job is no longer accepting applications.");
+      }
+      const needed = Number(jobData.volunteersNeeded ?? jobData.totalSlots ?? 0);
+      const filled = Number(jobData.slotsFilled ?? jobData.applicantsCount ?? 0);
+      if (Number.isFinite(needed) && needed > 0 && Number.isFinite(filled) && filled >= needed) {
+        throw new functions.https.HttpsError("failed-precondition", "This opportunity is full.");
       }
       const employerId = asNonEmptyString(jobData.employerUid, jobData.employerId);
       if (!employerId) {
@@ -8175,8 +8199,8 @@ export const applyForJob = functions.runWith({enforceAppCheck: true})
         appliedDate: now,
         lastUpdatedAt: now,
       };
-      transaction.set(rootApplicationRef, applicationData);
-      transaction.set(jobApplicationRef, {...applicationData, applicationId: userId});
+      transaction.set(rootApplicationRef, applicationData, {merge: true});
+      transaction.set(jobApplicationRef, {...applicationData, applicationId: userId}, {merge: true});
       return {success: true, jobId};
     });
 
@@ -13273,7 +13297,7 @@ const AFRIEX_BANK_PAYOUT_LIVE = new Set([
   "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR",
   "HU", "IE", "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO",
   "SK", "SI", "ES", "SE", "GB",
-  "CN", "IN", "PK",
+  "IN", "PK",
 ]);
 
 /** Provider-documented local-bank settlement currencies; SWIFT is always USD. */
@@ -13302,6 +13326,17 @@ const resolveAfriexBankPayoutCurrencyOrThrow = (iso2: string): string => {
     `Local-bank payout pricing is not configured for country ${code || "UNKNOWN"}. ` +
       "Choose a supported bank corridor or contact support."
   );
+};
+
+const assertEurLocalBankIbanIfRequired = (iso2: string, accountNumber: string): void => {
+  const code = String(iso2 || "").trim().toUpperCase();
+  if (AFRIEX_BANK_PAYOUT_CURRENCY_BY_ISO2[code] !== "EUR") return;
+  if (!isValidIban(accountNumber)) {
+    throw new functions.https.HttpsError(
+      "invalid-argument",
+      "EUR local-bank payouts require a valid IBAN."
+    );
+  }
 };
 
 /** USD international-bank delivery corridors. Kept separate from local bank rails. */
@@ -13452,6 +13487,12 @@ const assertTransferDestinationCorridor = (
   // Local bank and SWIFT are independent rails. A country may appear in both
   // catalogs; the explicitly selected destinationRoute decides settlement
   // (local currency vs USD SWIFT), including App User receive routes.
+  if (destinationRoute === "BANK" && resolved.iso2 === "CN") {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "China local-bank payouts require recipient phone and government ID details that are not collected in this app yet. Use a supported SWIFT route instead."
+    );
+  }
   const isLive =
     (destinationRoute === "MOBILE_MONEY" && AFRIEX_MOBILE_MONEY_PAYOUT_LIVE.has(resolved.iso2)) ||
     (destinationRoute === "BANK" && AFRIEX_BANK_PAYOUT_LIVE.has(resolved.iso2)) ||
@@ -14592,18 +14633,13 @@ const resolveAfriexBankAccount = async (params: {
       error.details && typeof error.details === "object" ?
       (error.details as Record<string, unknown>).failureCode :
       null;
-    // Afriex docs (Oct 20): no name lookup → 400, collect the name yourself.
-    // Do not confuse that with a retryable 500 outage (fail closed below).
+    // Nigeria and Ghana support account-name enquiry. A missing name is not a
+    // confirmed recipient, including when Afriex reports name lookup unavailable.
     if (failureCode === "AFRIEX_NAME_LOOKUP_UNAVAILABLE") {
-      return {
-        recipientName: null,
-        recipientPhone: null,
-        institutionCode: institution.institutionCode,
-        institutionName: institution.institutionName,
-        countryCode,
-        accountNameVerified: false,
-        accountRouteVerified: true,
-      };
+      throw new functions.https.HttpsError(
+        "unavailable",
+        "Afriex could not confirm the account-holder name for this bank account. Try again shortly."
+      );
     }
     // 500 / upstream outage on NG/GH bank name enquiry: do not mark the
     // account verified or save as a live receive route.
@@ -14926,10 +14962,12 @@ export const resolveAfriexAccount = functions.runWith({enforceAppCheck: true})
           allowUpstreamOutageFallback: false,
         });
       } else if (channel === "BANK_ACCOUNT") {
+        const bankAccountNumber = asNonEmptyString(request.accountNumber) || "";
+        assertEurLocalBankIbanIfRequired(country.iso2, bankAccountNumber);
         resolved = await resolveAfriexBankAccount({
           config,
           countryCode: country.iso2,
-          accountNumber: asNonEmptyString(request.accountNumber) || "",
+          accountNumber: bankAccountNumber,
           institutionCode: asNonEmptyString(request.institutionCode) || "",
         });
       } else {
@@ -15505,6 +15543,7 @@ const verifyBeneficiaryForServerSave = async (
         "US local-bank delivery must use the same routing number as the bank code."
       );
     }
+    assertEurLocalBankIbanIfRequired(country.iso2, accountNumber);
     const resolved = await resolveAfriexBankAccount({
       config,
       countryCode: country.iso2,
@@ -16015,6 +16054,16 @@ export const refreshSavedBeneficiaryVerification = functions.runWith({enforceApp
     if (hasServerIssuedBeneficiaryProof(legacy)) {
       return verifiedBeneficiaryResponse(beneficiaryId, legacy);
     }
+    const serverSavedBankRecord =
+      !!asNonEmptyString(legacy.recipientIdentityKey) ||
+      legacy.isVerified === true ||
+      (toTimestampMillis(legacy.providerVerifiedAtMs) || 0) > 0;
+    if ((type === "BANK_ACCOUNT" || type === "SWIFT_BANK") && !serverSavedBankRecord) {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "Add this bank recipient again through recipient verification before it can be used for sending."
+      );
+    }
 
     try {
       const config = resolveAfriexBusinessApiConfig();
@@ -16095,6 +16144,7 @@ export const refreshSavedBeneficiaryVerification = functions.runWith({enforceApp
         const accountNumber = sanitizeAfriexAccountNumber(
           asNonEmptyString(legacy.accountNumber, legacy.phone) || ""
         );
+        assertEurLocalBankIbanIfRequired(country.iso2, accountNumber);
         const routingCode = asNonEmptyString(legacy.routingCode, legacy.routingNumber, legacy.institutionCode) || "";
         const savedInstitutionCode = asNonEmptyString(legacy.institutionCode) || "";
         if (country.iso2 === "US" && (
@@ -17307,7 +17357,8 @@ const isAfriexProductionPayoutCapRoute = (
   route: string
 ): boolean =>
   config.environment === "production" &&
-  (route === "BANK" || (route === "MOBILE_MONEY" && getMobileMoneyProviderName() === "AFRIEX"));
+  (route === "BANK" || route === "SWIFT" ||
+    (route === "MOBILE_MONEY" && getMobileMoneyProviderName() === "AFRIEX"));
 
 const assertAfriexProductionPayoutTransactionLimit = (
   config: AfriexBusinessApiConfig,
@@ -17706,6 +17757,9 @@ const loadVerifiedBankSwiftBeneficiary = async (
         "This saved US bank recipient needs a valid 9-digit ABA routing number. Add it again before sending."
       );
     }
+  }
+  if (route === "BANK") {
+    assertEurLocalBankIbanIfRequired(country.iso2, accountNumber);
   }
   // Optional bank fields are omitted rather than stored as undefined, because
   // Firestore rejects undefined values on payout documents.
@@ -20918,6 +20972,7 @@ const assertReadyAppUserReceiveRoute = async (params: {
       );
     }
   }
+  assertEurLocalBankIbanIfRequired(country.iso2, accountNumber);
   const resolved = await resolveAfriexBankAccount({
     config,
     countryCode: country.iso2,
@@ -21871,7 +21926,7 @@ const initiateAfriexBankSwiftTransfer = async (params: {
       institutionCode: providerInstitution.institutionCode,
     });
     if (
-      resolvedAccount.accountNameVerified &&
+      !resolvedAccount.accountNameVerified ||
       normalizeBeneficiaryName(recipientName) !== normalizeBeneficiaryName(resolvedAccount.recipientName)
     ) {
       throw new functions.https.HttpsError(
@@ -21923,13 +21978,7 @@ const initiateAfriexBankSwiftTransfer = async (params: {
     throw new functions.https.HttpsError("failed-precondition", "SWIFT payouts must settle in USD.");
   }
   if (params.destinationRoute === "BANK" && destinationCurrency === "EUR") {
-    const normalizedIban = accountNumber.replace(/\s+/g, "").toUpperCase();
-    if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(normalizedIban)) {
-      throw new functions.https.HttpsError(
-        "invalid-argument",
-        "EUR local-bank payouts require a valid IBAN."
-      );
-    }
+    assertEurLocalBankIbanIfRequired(corridor.iso2, accountNumber);
   }
   if (params.destinationRoute === "BANK" && corridor.iso2 === "CN") {
     throw new functions.https.HttpsError(
@@ -22536,7 +22585,7 @@ const initiateTransferHandlerWithQuoteHold = async (
       providerDestinationRoute,
       requestedCorridor.iso2
     );
-    if (providerDestinationRoute === "BANK") {
+    if (providerDestinationRoute === "BANK" || providerDestinationRoute === "SWIFT") {
       assertAfriexProductionPayoutTransactionLimit(
         afriexProductionCapConfig,
         providerDestinationRoute,
@@ -30736,6 +30785,7 @@ export const saveAppUserReceiveRoute = functions.runWith({enforceAppCheck: true}
         );
       }
     }
+    assertEurLocalBankIbanIfRequired(country.iso2, accountNumber);
     const resolved = await resolveAfriexBankAccount({
       config,
       countryCode: country.iso2,
@@ -34486,6 +34536,12 @@ const resolveTransferCorridorFees = async (args: {
           afriexQuotedProviderFeeUsd = agreedDefaultBankFee;
           afriexQuotedProviderFeeSource = "DEFAULT_BANK_PROVIDER_FEE";
         }
+        if (isProductionAfriex && iso2 !== "US" && !(Number(afriexQuotedProviderFeeUsd) > 0)) {
+          throw new functions.https.HttpsError(
+            "failed-precondition",
+            `The agreed Afriex bank provider fee for ${corridorKey} is not configured. Contact support before quoting this corridor.`
+          );
+        }
       }
     } catch (error) {
       bankQuoteError = error;
@@ -34647,6 +34703,18 @@ const resolveTransferCorridorFees = async (args: {
     throw new functions.https.HttpsError(
       "failed-precondition",
       `The agreed Afriex ${destinationRoute === "SWIFT" ? "SWIFT" : "bank"} provider fee for ${corridorKey} is not configured. Contact support before quoting this corridor.`
+    );
+  }
+  if (
+    isProductionAfriex &&
+    destinationRoute === "BANK" &&
+    iso2 !== "US" &&
+    !override?.hasProviderFeeUsd &&
+    !(Number(afriexQuotedProviderFeeUsd) > 0)
+  ) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      `The agreed Afriex bank provider fee for ${corridorKey} is not configured. Contact support before quoting this corridor.`
     );
   }
   const providerFeeUsd = override?.hasProviderFeeUsd ?
@@ -35114,7 +35182,7 @@ export const getWalletTransferQuote = functions.runWith({enforceAppCheck: true})
     if (providerDeliveryRoute === "BANK" || providerDeliveryRoute === "SWIFT") {
       const config = resolveAfriexBusinessApiConfig();
       assertAfriexBankSwiftProductionScope(config, providerDeliveryRoute, resolvedCorridor.iso2);
-      if (providerDeliveryRoute === "BANK") {
+      if (providerDeliveryRoute === "BANK" || providerDeliveryRoute === "SWIFT") {
         assertAfriexProductionPayoutTransactionLimit(config, providerDeliveryRoute, amount);
         await assertAfriexProductionPayoutDailyCapacity({
           config,

@@ -7,6 +7,7 @@ import com.example.volunteersApp.firebase.CallableFunction
 import com.example.volunteersApp.firebase.FunctionsClient
 import com.example.volunteersApp.jobs.JobDetailViewModel.ApplicationStatus
 import com.example.volunteersApp.models.EventModel
+import com.example.volunteersApp.models.OpportunityStatus
 import com.example.volunteersApp.models.Resource
 import com.example.volunteersApp.models.toEventModelOrNull
 import com.google.firebase.Firebase
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import java.util.Date
 import com.example.volunteersApp.firebase.FirestoreCollection
 import com.example.volunteersApp.firebase.FirestoreSubcollection
 import com.example.volunteersApp.wallet.isPendingCommercePaymentStatus
@@ -83,17 +85,27 @@ class EventDetailViewModel : ViewModel() {
                 val paymentDetail = applicationDoc.getString("paymentDetail")
                     ?: applicationDoc.getString("paymentMessage")
 
+                val eventStarted = event.eventDateTime?.toDate()?.before(Date()) == true
+                val listingStatus = when {
+                    event.isDeleted || !event.isActive || event.closeEntries ||
+                        event.status == OpportunityStatus.CLOSED ||
+                        event.status == OpportunityStatus.COMPLETED ||
+                        eventStarted ->
+                        ApplicationStatus.JOB_CLOSED
+                    (event.volunteerLimit ?: 0) > 0 && event.participantsCount >= (event.volunteerLimit ?: 0) ->
+                        ApplicationStatus.JOB_FULL
+                    else -> ApplicationStatus.CAN_APPLY
+                }
                 val status = if (applicationDoc.exists()) {
                     when (applicationDoc.getString("status")?.lowercase()) {
                         "pending", "pending_payment" -> ApplicationStatus.APPLIED_PENDING
                         "approved", "accepted" -> ApplicationStatus.APPROVED
                         "rejected" -> ApplicationStatus.REJECTED
+                        "withdrawn" -> listingStatus
                         else -> ApplicationStatus.UNKNOWN
                     }
-                } else if (event.closeEntries) {
-                    ApplicationStatus.JOB_CLOSED
                 } else {
-                    ApplicationStatus.CAN_APPLY
+                    listingStatus
                 }
 
                 _uiState.update {
