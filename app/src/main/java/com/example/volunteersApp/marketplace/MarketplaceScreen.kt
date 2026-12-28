@@ -43,6 +43,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -61,6 +62,7 @@ import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MyLocation
@@ -73,17 +75,14 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.CenterAlignedTopAppBar
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -105,6 +104,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -353,20 +353,12 @@ fun MarketplaceScreen(
             topBar = {
                 CenterAlignedTopAppBar(
                     title = {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = "Marketplace",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MarketplaceA11yPalette.textPrimary
-                            )
-                            Text(
-                                text = "Buy and sell with your community",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MarketplaceA11yPalette.textSecondary,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
+                        Text(
+                            text = "Marketplace",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MarketplaceA11yPalette.textPrimary
+                        )
                     },
                     actions = {
                         if (buyerActionsEnabled) {
@@ -449,9 +441,9 @@ fun MarketplaceScreen(
                         .fillMaxSize()
                         .background(Color.Transparent)
                         .navigationBarsPadding(),
-                    contentPadding = PaddingValues(start = 12.dp, top = 0.dp, end = 12.dp, bottom = 100.dp),
+                    contentPadding = PaddingValues(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 100.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     statusMessage?.let { msg ->
                         item(span = { GridItemSpan(maxLineSpan) }) {
@@ -741,55 +733,42 @@ private fun MarketplaceControlsCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, MarketplaceA11yPalette.cardBorder, RoundedCornerShape(20.dp)),
-        shape = RoundedCornerShape(20.dp),
+            .border(1.dp, MarketplaceA11yPalette.cardBorder, RoundedCornerShape(14.dp)),
+        shape = RoundedCornerShape(14.dp),
         color = MarketplaceA11yPalette.cardSurface,
-        shadowElevation = 2.dp
+        shadowElevation = 1.dp
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Filters",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MarketplaceA11yPalette.textPrimary
+                MarketplaceBrowseLayoutToggle(
+                    selected = browseLayout,
+                    onSelected = onBrowseLayoutSelected,
+                    modifier = Modifier.weight(1f)
                 )
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = MarketplaceA11yPalette.categoryChipSelectedBackground,
-                    border = BorderStroke(1.5.dp, MarketplaceA11yPalette.categoryChipSelectedBorder),
+                    border = BorderStroke(1.dp, MarketplaceA11yPalette.categoryChipSelectedBorder),
                     modifier = Modifier.semantics {
                         contentDescription = "$browseCount $browseCountLabel"
                     }
                 ) {
                     Text(
                         text = browseCount.toString(),
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = MarketplaceA11yPalette.categoryChipText
                     )
                 }
             }
-
-            MarketplaceBrowseLayoutToggle(
-                selected = browseLayout,
-                onSelected = onBrowseLayoutSelected
-            )
-
-            Text(
-                text = "Category",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
-                color = MarketplaceA11yPalette.textPrimary
-            )
 
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -798,89 +777,101 @@ private fun MarketplaceControlsCard(
             ) {
                 items(categories, key = { it }) { category ->
                     val selected = selectedCategory == category
-                    FilterChip(
-                        selected = selected,
+                    Surface(
                         onClick = { onCategorySelected(category) },
-                        label = {
-                            Text(
-                                text = category,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                            )
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (selected) {
+                            MarketplaceA11yPalette.categoryChipSelectedBackground
+                        } else {
+                            MarketplaceA11yPalette.chipUnselectedBackground
                         },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MarketplaceA11yPalette.categoryChipSelectedBackground,
-                            selectedLabelColor = MarketplaceA11yPalette.categoryChipText,
-                            containerColor = MarketplaceA11yPalette.chipUnselectedBackground,
-                            labelColor = MarketplaceA11yPalette.textSecondary
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = selected,
-                            borderColor = MarketplaceA11yPalette.chipUnselectedBorder,
-                            selectedBorderColor = MarketplaceA11yPalette.categoryChipSelectedBorder,
-                            borderWidth = 1.dp,
-                            selectedBorderWidth = 2.dp
+                        border = BorderStroke(
+                            width = if (selected) 1.5.dp else 1.dp,
+                            color = if (selected) {
+                                MarketplaceA11yPalette.categoryChipSelectedBorder
+                            } else {
+                                MarketplaceA11yPalette.chipUnselectedBorder
+                            }
                         )
-                    )
+                    ) {
+                        Text(
+                            text = category,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (selected) {
+                                MarketplaceA11yPalette.categoryChipText
+                            } else {
+                                MarketplaceA11yPalette.textSecondary
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = onSearchQueryChange,
-                modifier = Modifier.fillMaxWidth(),
-                label = {
-                    Text(
-                        "Search",
-                        color = MarketplaceA11yPalette.textSecondary,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                },
-                placeholder = {
-                    Text(
-                        "Search listings…",
-                        color = MarketplaceA11yPalette.textTertiary
-                    )
-                },
-                leadingIcon = {
-                    Icon(
-                        Icons.Default.Search,
-                        contentDescription = null,
-                        tint = MarketplaceA11yPalette.accentBlue
-                    )
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = MarketplaceA11yPalette.textPrimary,
-                    unfocusedTextColor = MarketplaceA11yPalette.textPrimary,
-                    focusedContainerColor = MarketplaceA11yPalette.cardSurfaceSoft,
-                    unfocusedContainerColor = MarketplaceA11yPalette.cardSurfaceSoft,
-                    focusedBorderColor = MarketplaceA11yPalette.cardBorderStrong,
-                    unfocusedBorderColor = MarketplaceA11yPalette.cardBorder,
-                    cursorColor = MarketplaceA11yPalette.accentBlue,
-                    focusedLeadingIconColor = MarketplaceA11yPalette.accentBlue,
-                    unfocusedLeadingIconColor = MarketplaceA11yPalette.textSecondary
-                )
-            )
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Sort",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MarketplaceA11yPalette.textPrimary
-                )
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MarketplaceA11yPalette.cardSurfaceSoft,
+                    border = BorderStroke(1.dp, MarketplaceA11yPalette.cardBorder)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = MarketplaceA11yPalette.accentBlue
+                        )
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    "Search listings",
+                                    color = MarketplaceA11yPalette.textTertiary,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { onSearchQueryChange(it.take(100)) },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = MarketplaceA11yPalette.textPrimary
+                                ),
+                                cursorBrush = SolidColor(MarketplaceA11yPalette.accentBlue),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics { contentDescription = "Search listings" }
+                            )
+                        }
+                    }
+                }
                 Box {
-                    OutlinedButton(onClick = { sortExpanded = true }) {
-                        Text(
-                            sortOption.label,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    OutlinedButton(
+                        onClick = { sortExpanded = true },
+                        modifier = Modifier
+                            .height(40.dp)
+                            .semantics { contentDescription = "Sort listings, ${sortOption.label}" },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Sort,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                     DropdownMenu(
@@ -903,12 +894,15 @@ private fun MarketplaceControlsCard(
             if (sortOption == MarketplaceSortOption.NEAREST) {
                 OutlinedButton(
                     onClick = onRefreshLocation,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(999.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(36.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                 ) {
-                    Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Refresh location for nearest sort")
+                    Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Refresh location for nearest sort", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -918,14 +912,14 @@ private fun MarketplaceControlsCard(
 @Composable
 private fun MarketplaceBrowseLayoutToggle(
     selected: MarketplaceBrowseLayout,
-    onSelected: (MarketplaceBrowseLayout) -> Unit
+    onSelected: (MarketplaceBrowseLayout) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
             .background(MarketplaceA11yPalette.chipUnselectedBackground)
-            .padding(4.dp),
+            .padding(2.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         MarketplaceBrowseLayout.entries.forEach { layout ->
@@ -939,11 +933,15 @@ private fun MarketplaceBrowseLayoutToggle(
             ) {
                 Text(
                     text = layout.label,
-                    modifier = Modifier.padding(vertical = 10.dp),
-                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (isSelected) MarketplaceA11yPalette.textPrimary else MarketplaceA11yPalette.textSecondary,
-                    textAlign = TextAlign.Center
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

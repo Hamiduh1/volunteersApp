@@ -17,7 +17,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
-import java.util.*
+import java.util.UUID
+
+internal const val GALLERY_MAX_PHOTOS_PER_POST = 10
+internal const val GALLERY_EVENT_NAME_MAX_LENGTH = 80
 
 data class GalleryUiState(
     val images: List<ImgUpload> = emptyList(),
@@ -25,6 +28,34 @@ data class GalleryUiState(
     val uploadProgress: Float = 0f,
     val error: String? = null
 )
+
+data class GalleryPostGroup(
+    val key: String,
+    val name: String,
+    val photos: List<ImgUpload>,
+)
+
+internal fun galleryPostKey(image: ImgUpload): String {
+    val postId = image.eventId?.trim().orEmpty()
+    if (postId.isNotEmpty()) return "post:$postId"
+    val uploader = image.uploaderId?.trim().orEmpty().ifBlank { "unknown" }
+    val name = image.name.trim().lowercase()
+    return "legacy:$uploader|$name"
+}
+
+internal fun groupGalleryPosts(images: List<ImgUpload>): List<GalleryPostGroup> {
+    val grouped = linkedMapOf<String, MutableList<ImgUpload>>()
+    images.forEach { image ->
+        grouped.getOrPut(galleryPostKey(image)) { mutableListOf() }.add(image)
+    }
+    return grouped.map { (key, photos) ->
+        GalleryPostGroup(
+            key = key,
+            name = photos.first().name.ifBlank { "Untitled" },
+            photos = photos,
+        )
+    }
+}
 
 class GalleryViewModel : ViewModel() {
     private val db = Firebase.firestore
@@ -52,32 +83,59 @@ class GalleryViewModel : ViewModel() {
             }
     }
 
-    fun uploadImage(uri: Uri, eventName: String) {
+    fun uploadImages(uris: List<Uri>, eventName: String) {
+        val photos = uris.distinct().take(GALLERY_MAX_PHOTOS_PER_POST)
+        val cleanName = eventName.trim().take(GALLERY_EVENT_NAME_MAX_LENGTH)
+        if (photos.isEmpty() || cleanName.isEmpty()) return
+
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, uploadProgress = 0f, error = null) }
+            var uploaded = 0
             try {
                 val currentUser = auth.currentUser
                     ?: throw IllegalStateException("You must be logged in to upload gallery images.")
-                val fileName = "${eventName.replace(" ", "_")}_${System.currentTimeMillis()}.jpg"
-                val storagePath = StorageFolder.galleryUpload(currentUser.uid, fileName)
-                val ref = storage.reference.child(storagePath)
+                val postId = UUID.randomUUID().toString()
+                val uploaderName = currentUser.displayName?.trim()?.take(GALLERY_EVENT_NAME_MAX_LENGTH)
+                    ?.takeIf { it.isNotEmpty() }
 
-                // Upload Task
-                ref.putFile(uri).await()
-                val downloadUrl = ref.downloadUrl.await().toString()
-
-                // Save to Firestore
-                val newUpload = ImgUpload(
-                    name = eventName,
-                    imageUrl = downloadUrl,
-                    imagePathInStorage = storagePath,
-                    uploaderId = currentUser.uid
-                )
-                db.collection(FirestoreCollection.GALLERY_UPLOADS).add(newUpload).await()
+                photos.forEachIndexed { index, uri ->
+                    val safeName = cleanName.replace(" ", "_").replace("/", "_")
+                    val fileName = "${safeName}_${System.currentTimeMillis()}_$index.jpg"
+                    val storagePath = StorageFolder.galleryUpload(currentUser.uid, fileName)
+                    val ref = storage.reference.child(storagePath)
+                    ref.putFile(uri).await()
+                    val downloadUrl = ref.downloadUrl.await().toString()
+                    val newUpload = ImgUpload(
+                        name = cleanName,
+                        imageUrl = downloadUrl,
+                        imagePathInStorage = storagePath,
+                        uploaderId = currentUser.uid,
+                        eventId = postId,
+                    )
+                    val payload = hashMapOf<String, Any>(
+                        "name" to newUpload.name,
+                        "imageUrl" to newUpload.imageUrl,
+                        "imagePathInStorage" to newUpload.imagePathInStorage.orEmpty(),
+                        "uploaderId" to currentUser.uid,
+                        "eventId" to postId,
+                        "timestamp" to com.google.firebase.firestore.FieldValue.serverTimestamp(),
+                    )
+                    if (uploaderName != null) payload["uploaderName"] = uploaderName
+                    db.collection(FirestoreCollection.GALLERY_UPLOADS).add(payload).await()
+                    uploaded += 1
+                    _uiState.update {
+                        it.copy(uploadProgress = uploaded.toFloat() / photos.size.toFloat())
+                    }
+                }
 
                 _uiState.update { it.copy(isLoading = false, uploadProgress = 0f) }
             } catch (e: Exception) {
-                _uiState.update { it.copy(isLoading = false, error = e.localizedMessage) }
+                val message = if (uploaded > 0) {
+                    "Uploaded $uploaded of ${photos.size} photos. ${e.localizedMessage.orEmpty()}".trim()
+                } else {
+                    e.localizedMessage
+                }
+                _uiState.update { it.copy(isLoading = false, uploadProgress = 0f, error = message) }
             }
         }
     }

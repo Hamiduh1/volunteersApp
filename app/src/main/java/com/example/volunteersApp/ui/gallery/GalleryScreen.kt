@@ -5,6 +5,7 @@ package com.example.volunteersApp.ui.gallery
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.pager.HorizontalPager
@@ -62,7 +64,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -82,18 +83,29 @@ fun GalleryScreen(viewModel: GalleryViewModel, onBack: () -> Unit) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     var eventName by remember { mutableStateOf("") }
+    var selectedUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var search by remember { mutableStateOf("") }
     var showUpload by remember { mutableStateOf(false) }
     var selectedPhotoId by remember { mutableStateOf<String?>(null) }
-    val images = remember(uiState.images, search) {
+    val groups = remember(uiState.images, search) {
         val query = search.trim()
-        if (query.isEmpty()) uiState.images else uiState.images.filter { it.name.contains(query, ignoreCase = true) }
-    }
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null && eventName.isNotBlank()) {
-            viewModel.uploadImage(uri, eventName.trim())
-            showUpload = false
+        val allGroups = groupGalleryPosts(uiState.images)
+        if (query.isEmpty()) {
+            allGroups
+        } else {
+            allGroups.filter { group ->
+                group.name.contains(query, ignoreCase = true) ||
+                    group.photos.any { photo ->
+                        photo.uploaderName.orEmpty().contains(query, ignoreCase = true)
+                    }
+            }
         }
+    }
+    val visiblePhotoCount = groups.sumOf { it.photos.size }
+    val imagePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(maxItems = GALLERY_MAX_PHOTOS_PER_POST)
+    ) { uris ->
+        selectedUris = uris.distinct().take(GALLERY_MAX_PHOTOS_PER_POST)
     }
 
     Scaffold(
@@ -140,7 +152,7 @@ fun GalleryScreen(viewModel: GalleryViewModel, onBack: () -> Unit) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
-                placeholder = { Text("Search event photos") },
+                placeholder = { Text("Search event name or photos") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = if (search.isNotEmpty()) {
                     {
@@ -166,7 +178,7 @@ fun GalleryScreen(viewModel: GalleryViewModel, onBack: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    if (search.isBlank()) "All photos" else "Matching photos",
+                    if (search.isBlank()) "All posts" else "Matching posts",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -175,7 +187,7 @@ fun GalleryScreen(viewModel: GalleryViewModel, onBack: () -> Unit) {
                     color = MaterialTheme.colorScheme.primaryContainer,
                 ) {
                     Text(
-                        "${images.size}",
+                        "$visiblePhotoCount",
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -183,7 +195,16 @@ fun GalleryScreen(viewModel: GalleryViewModel, onBack: () -> Unit) {
                     )
                 }
             }
-            if (uiState.isLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (uiState.isLoading) {
+                if (uiState.uploadProgress > 0f) {
+                    LinearProgressIndicator(
+                        progress = { uiState.uploadProgress },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+            }
             uiState.error?.takeIf { it.isNotBlank() }?.let {
                 Text(
                     it,
@@ -193,12 +214,12 @@ fun GalleryScreen(viewModel: GalleryViewModel, onBack: () -> Unit) {
                 )
             }
             when {
-                uiState.isLoading && images.isEmpty() -> {
+                uiState.isLoading && groups.isEmpty() -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator()
                     }
                 }
-                images.isEmpty() -> {
+                groups.isEmpty() -> {
                     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(
@@ -224,7 +245,7 @@ fun GalleryScreen(viewModel: GalleryViewModel, onBack: () -> Unit) {
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 if (search.isBlank()) {
-                                    "Upload an event photo to start the gallery."
+                                    "Upload event photos to start the gallery."
                                 } else {
                                     "Try another event name."
                                 },
@@ -247,8 +268,16 @@ fun GalleryScreen(viewModel: GalleryViewModel, onBack: () -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        items(images, key = { it.id }) { image ->
-                            GalleryItemCard(image, onClick = { selectedPhotoId = image.id })
+                        groups.forEach { group ->
+                            item(
+                                key = "heading:${group.key}",
+                                span = { GridItemSpan(maxLineSpan) },
+                            ) {
+                                GalleryPostHeading(group)
+                            }
+                            items(group.photos, key = { it.id }) { image ->
+                                GalleryItemCard(image, onClick = { selectedPhotoId = image.id })
+                            }
                         }
                     }
                 }
@@ -267,11 +296,14 @@ fun GalleryScreen(viewModel: GalleryViewModel, onBack: () -> Unit) {
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("Share an event photo", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("Add the event name so others can find it.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Share event photos", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    "Add one event name for the whole post. Others can search that name to find the photos.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 OutlinedTextField(
                     value = eventName,
-                    onValueChange = { eventName = it },
+                    onValueChange = { eventName = it.take(GALLERY_EVENT_NAME_MAX_LENGTH) },
                     label = { Text("Event name") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -279,11 +311,9 @@ fun GalleryScreen(viewModel: GalleryViewModel, onBack: () -> Unit) {
                 )
                 Button(
                     onClick = {
-                        if (eventName.isBlank()) {
-                            Toast.makeText(context, "Enter an event name to continue", Toast.LENGTH_SHORT).show()
-                        } else {
-                            imagePicker.launch("image/*")
-                        }
+                        imagePicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
                     },
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !uiState.isLoading,
@@ -291,18 +321,72 @@ fun GalleryScreen(viewModel: GalleryViewModel, onBack: () -> Unit) {
                 ) {
                     Icon(Icons.Default.AddPhotoAlternate, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Choose photo")
+                    Text(
+                        if (selectedUris.isEmpty()) {
+                            "Choose up to $GALLERY_MAX_PHOTOS_PER_POST photos"
+                        } else {
+                            "${selectedUris.size} photos selected"
+                        }
+                    )
+                }
+                Button(
+                    onClick = {
+                        when {
+                            eventName.isBlank() -> {
+                                Toast.makeText(context, "Enter an event name to continue", Toast.LENGTH_SHORT).show()
+                            }
+                            selectedUris.isEmpty() -> {
+                                Toast.makeText(context, "Choose at least one photo", Toast.LENGTH_SHORT).show()
+                            }
+                            else -> {
+                                viewModel.uploadImages(selectedUris, eventName.trim())
+                                selectedUris = emptyList()
+                                eventName = ""
+                                showUpload = false
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !uiState.isLoading,
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text("Upload post")
                 }
             }
         }
     }
 
     selectedPhotoId?.let { photoId ->
-        val startIndex = images.indexOfFirst { it.id == photoId }.coerceAtLeast(0)
+        val groupPhotos = groups.firstOrNull { group -> group.photos.any { it.id == photoId } }?.photos
+            ?: uiState.images.filter { it.id == photoId }
+        val startIndex = groupPhotos.indexOfFirst { it.id == photoId }.coerceAtLeast(0)
         GalleryPhotoViewer(
-            photos = images,
+            photos = groupPhotos,
             initialIndex = startIndex,
             onDismiss = { selectedPhotoId = null },
+        )
+    }
+}
+
+@Composable
+private fun GalleryPostHeading(group: GalleryPostGroup) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = group.name,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = if (group.photos.size == 1) "1 photo" else "${group.photos.size} photos",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -318,18 +402,6 @@ fun GalleryItemCard(image: ImgUpload, onClick: () -> Unit = {}) {
             .clickable(onClick = onClick)
     ) {
         GalleryImage(image, Modifier.fillMaxSize(), ContentScale.Crop)
-        Text(
-            image.name,
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))))
-                .padding(start = 6.dp, end = 6.dp, top = 16.dp, bottom = 6.dp),
-            color = Color.White,
-            style = MaterialTheme.typography.labelSmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 

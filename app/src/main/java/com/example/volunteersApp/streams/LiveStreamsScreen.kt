@@ -2,6 +2,7 @@
 
 
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 
 import androidx.compose.foundation.layout.Arrangement
@@ -343,6 +344,14 @@ private fun LiveStreamsContent(
                             }
                         )
                     },
+                    onPreview = {
+                        context.startActivity(
+                            android.content.Intent(context, StartStreamActivity::class.java).apply {
+                                putExtra(StartStreamActivity.EXTRA_SOURCE_TYPE, "standalone")
+                                putExtra(StartStreamActivity.EXTRA_OPEN_PREVIEW, true)
+                            }
+                        )
+                    },
                 )
 
             }
@@ -555,12 +564,84 @@ fun ModernStreamCard(
 
         color = LiveStudioSurface,
 
+        border = BorderStroke(1.dp, LiveStudioBorder),
+
         shadowElevation = 0.dp,
 
         tonalElevation = 0.dp,
 
     ) {
 
+        if (!session.isLive) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LiveFeedThumbnail(
+                    session = session,
+                    modifier = Modifier
+                        .width(112.dp)
+                        .height(64.dp),
+                    compact = true,
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = session.title.ifBlank { "Live Session" },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = LiveStudioInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = liveFeedMetaLine(session, isOwnStream = currentUserId == session.hostId),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LiveStudioMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    StreamActionButton(
+                        session = session,
+                        onOpenFullScreen = onOpenFullScreen,
+                        onWatchReplay = onWatchReplay,
+                        onRequestJoin = onRequestJoin,
+                        isRequestPending = isRequestPending,
+                        isJoined = isJoined,
+                        isReplayLoading = isReplayLoading,
+                        canOpenLive = canOpenLive,
+                        canWatchReplay = canWatchReplay,
+                        compact = true,
+                    )
+                }
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "More options", tint = LiveStudioInk)
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        if (shareUrl != null) {
+                            DropdownMenuItem(
+                                text = { Text("Share") },
+                                leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    shareSheetUrl = shareUrl
+                                },
+                            )
+                        } else {
+                            DropdownMenuItem(
+                                text = { Text("Sharing is limited by the host") },
+                                enabled = false,
+                                onClick = {},
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
         Column {
 
             LiveFeedThumbnail(session = session)
@@ -575,6 +656,9 @@ fun ModernStreamCard(
                     name = session.hostName,
                     photoUrl = session.hostProfilePicUrl,
                     size = 36.dp,
+                    placeholderBrush = Brush.linearGradient(
+                        listOf(Color(0xFF374151), Color(0xFF1F2937)),
+                    ),
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -649,6 +733,7 @@ fun ModernStreamCard(
             }
 
         }
+        }
 
     }
 
@@ -665,36 +750,52 @@ fun ModernStreamCard(
 
 /** 16:9 YouTube-style thumbnail: host art, LIVE/REPLAY badge, viewers and duration overlays. */
 @Composable
-private fun LiveFeedThumbnail(session: LiveSession) {
-    val background = LivePalette.thumbnailPair(session.sessionId.ifBlank { session.hostId })
+private fun LiveFeedThumbnail(
+    session: LiveSession,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+) {
+    val background = listOf(Color(0xFF1F2937), Color(0xFF111827))
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(16f / 9f)
-            .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+        modifier = modifier
+            .then(
+                if (compact) {
+                    Modifier.clip(RoundedCornerShape(12.dp))
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                }
+            )
             .background(Brush.linearGradient(background)),
     ) {
         LiveHostAvatar(
             name = session.hostName,
             photoUrl = session.hostProfilePicUrl,
-            size = 76.dp,
+            size = if (compact) 32.dp else 76.dp,
             modifier = Modifier.align(Alignment.Center),
+            placeholderBrush = Brush.linearGradient(
+                listOf(Color(0xFF374151), Color(0xFF1F2937)),
+            ),
         )
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            when {
-                session.isLive -> LiveRedBadge()
-                session.isArchiveReady -> LiveThumbnailChip("REPLAY")
-                session.isArchiveProcessing -> LiveThumbnailChip("PROCESSING")
-                session.isScheduled -> LiveThumbnailChip("UPCOMING")
-                else -> LiveThumbnailChip("ENDED")
-            }
-            if (session.viewAccessMode != LiveViewAccessMode.PUBLIC) {
-                LiveThumbnailChip(session.viewAccessMode.labelShort)
+        if (!compact) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                when {
+                    session.isLive -> LiveFeedLiveBadge()
+                    session.isArchiveReady -> LiveThumbnailChip("REPLAY")
+                    session.isArchiveProcessing -> LiveThumbnailChip("PROCESSING")
+                    session.isScheduled -> LiveThumbnailChip("UPCOMING")
+                    else -> LiveThumbnailChip("ENDED")
+                }
+                if (session.viewAccessMode != LiveViewAccessMode.PUBLIC) {
+                    LiveThumbnailChip(session.viewAccessMode.labelShort)
+                }
             }
         }
         if (session.isLive) {
@@ -703,7 +804,7 @@ private fun LiveFeedThumbnail(session: LiveSession) {
                     .align(Alignment.BottomStart)
                     .padding(10.dp),
                 shape = RoundedCornerShape(999.dp),
-                color = LivePalette.Ink.copy(alpha = 0.78f),
+                color = Color.Black.copy(alpha = 0.62f),
             ) {
                 LiveViewerCountLabel(
                     count = session.viewerCount,
@@ -713,7 +814,7 @@ private fun LiveFeedThumbnail(session: LiveSession) {
             }
         }
         val durationMs = session.broadcastDurationMs
-        if (!session.isLive && durationMs != null) {
+        if (!compact && !session.isLive && durationMs != null) {
             LiveThumbnailChip(
                 text = formatLiveDuration(durationMs),
                 modifier = Modifier
@@ -725,11 +826,27 @@ private fun LiveFeedThumbnail(session: LiveSession) {
 }
 
 @Composable
+private fun LiveFeedLiveBadge() {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = LiveStudioDanger,
+    ) {
+        Text(
+            text = "LIVE",
+            color = Color.White,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
 private fun LiveThumbnailChip(text: String, modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(999.dp),
-        color = LivePalette.Ink.copy(alpha = 0.78f),
+        color = Color.Black.copy(alpha = 0.62f),
     ) {
         Text(
             text = text,
@@ -797,6 +914,8 @@ private fun StreamActionButton(
 
     canWatchReplay: Boolean,
 
+    compact: Boolean = false,
+
 ) {
 
     if (onRequestJoin != null) {
@@ -808,7 +927,7 @@ private fun StreamActionButton(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.elevatedButtonColors(
-                    containerColor = LiveStudioAccent,
+                    containerColor = LiveStudioInk,
                     contentColor = Color.White,
                 ),
             ) {
@@ -833,7 +952,7 @@ private fun StreamActionButton(
 
             colors = ButtonDefaults.elevatedButtonColors(
 
-                containerColor = LiveStudioAccent,
+                containerColor = LiveStudioInk,
 
                 contentColor = Color.White,
 
@@ -879,16 +998,17 @@ private fun StreamActionButton(
         enabled = watchEnabled,
 
         modifier = Modifier
-            .fillMaxWidth()
+            .then(if (compact) Modifier else Modifier.fillMaxWidth())
+            .height(if (compact) 32.dp else 40.dp)
             .then(
                 if (watchEnabled) {
-                    Modifier.clip(RoundedCornerShape(12.dp)).background(LivePalette.AccentGradient, RoundedCornerShape(12.dp))
+                    Modifier.clip(RoundedCornerShape(8.dp)).background(LiveStudioInk, RoundedCornerShape(8.dp))
                 } else {
                     Modifier
                 }
             ),
 
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(8.dp),
 
         colors = ButtonDefaults.elevatedButtonColors(
 
@@ -927,7 +1047,8 @@ private fun StreamActionButton(
                 },
 
                 fontWeight = FontWeight.SemiBold,
-
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
 
         }
@@ -988,7 +1109,7 @@ private fun LoadingView() {
 
     ) {
 
-        CircularProgressIndicator(strokeWidth = 3.dp, color = LiveStudioAccent)
+        CircularProgressIndicator(strokeWidth = 3.dp, color = LiveStudioInk)
 
         Spacer(Modifier.height(16.dp))
 
@@ -1034,7 +1155,7 @@ private fun OlderReplaysLoadingRow() {
 
             strokeWidth = 2.dp,
 
-            color = LivePalette.Indigo,
+            color = LiveStudioInk,
 
         )
 
@@ -1078,15 +1199,17 @@ private fun EmptyStreamsPlaceholder(isSearching: Boolean) {
 
         modifier = Modifier.fillMaxWidth(),
 
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
 
         color = LiveStudioSurface,
+
+        border = BorderStroke(1.dp, LiveStudioBorder),
 
     ) {
 
         Column(
 
-            modifier = Modifier.padding(32.dp),
+            modifier = Modifier.padding(20.dp),
 
             horizontalAlignment = Alignment.CenterHorizontally,
 
@@ -1096,11 +1219,11 @@ private fun EmptyStreamsPlaceholder(isSearching: Boolean) {
 
                 modifier = Modifier
 
-                    .size(72.dp)
+                    .size(44.dp)
 
                     .clip(CircleShape)
 
-                    .background(LivePalette.Indigo.copy(alpha = 0.14f)),
+                    .background(LiveStudioBackground),
 
                 contentAlignment = Alignment.Center,
 
@@ -1112,9 +1235,9 @@ private fun EmptyStreamsPlaceholder(isSearching: Boolean) {
 
                     contentDescription = null,
 
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(22.dp),
 
-                    tint = LiveStudioAccent,
+                    tint = LiveStudioInk,
 
                 )
 

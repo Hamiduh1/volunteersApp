@@ -95,12 +95,12 @@ object LivePalette {
 
     /** One pair is picked per stream so thumbnails stay stable between refreshes. */
     val ThumbnailPairs: List<List<Color>> = listOf(
-        listOf(Color(0xFFFA7394), Color(0xFF7345DB)),
-        listOf(Color(0xFFFCB04A), Color(0xFFED5C87)),
-        listOf(Color(0xFF3378F5), Color(0xFF5C33BF)),
-        listOf(Color(0xFF0FA68F), Color(0xFF1A548C)),
-        listOf(Color(0xFF8C54F2), Color(0xFF293387)),
-        listOf(Color(0xFF1F9EDB), Color(0xFF0D5C66)),
+        listOf(Color(0xFF3F4654), Color(0xFF2A303A)),
+        listOf(Color(0xFF4A5160), Color(0xFF2F3540)),
+        listOf(Color(0xFF3A424E), Color(0xFF252B34)),
+        listOf(Color(0xFF454C59), Color(0xFF2C323C)),
+        listOf(Color(0xFF404754), Color(0xFF282E38)),
+        listOf(Color(0xFF4C5360), Color(0xFF303743)),
     )
 
     fun thumbnailPair(key: String): List<Color> =
@@ -229,59 +229,31 @@ fun LiveStudioHeroCard(
     liveCount: Int,
     modifier: Modifier = Modifier,
 ) {
-    Card(
+    Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = LiveStudioSurface,
+        border = BorderStroke(1.dp, LiveStudioBorder),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    brush = LivePalette.HeroGradient,
-                    shape = RoundedCornerShape(22.dp),
-                )
-                .background(
-                    brush = LivePalette.HeroGlow,
-                    shape = RoundedCornerShape(22.dp),
-                )
-                .padding(20.dp)
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        Icons.Default.LiveTv,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.9f),
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Text(
-                        "Community broadcasts",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Text(
-                    if (liveCount > 0) "$liveCount live now" else "Live Studio",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                )
-                Text(
-                    if (liveCount > 0) {
-                        "Tap a stream to watch, request a stage spot, or catch up on replays."
-                    } else {
-                        "No one is live right now. Pull to refresh or start your own broadcast."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.9f),
-                )
-            }
+            Text(
+                if (liveCount > 0) "$liveCount live now" else "Live",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = LiveStudioInk,
+            )
+            Text(
+                if (liveCount > 0) {
+                    "Watch a stream, request a stage spot, or open a replay."
+                } else {
+                    "No one is live right now. Refresh or start a broadcast."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = LiveStudioMuted,
+            )
         }
     }
 }
@@ -290,6 +262,7 @@ fun LiveStudioHeroCard(
 @Composable
 fun LiveGoLiveBanner(
     onGoLive: () -> Unit,
+    onPreview: () -> Unit = onGoLive,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -298,47 +271,71 @@ fun LiveGoLiveBanner(
         color = LiveStudioSurface,
         border = BorderStroke(1.dp, LiveStudioBorder),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(LivePalette.Indigo.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(
-                    Icons.Default.Videocam,
-                    contentDescription = null,
-                    tint = LivePalette.Indigo,
-                    modifier = Modifier.size(22.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(LiveStudioBackground),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Default.Videocam,
+                        contentDescription = null,
+                        tint = LiveStudioInk,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Go live",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = LiveStudioInk,
+                        maxLines = 1,
+                    )
+                    Text(
+                        "Preview your camera, then broadcast",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LiveStudioMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    "Go live",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = LiveStudioInk,
-                )
-                Text(
-                    "Broadcast to your community now",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = LiveStudioMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            LiveAccentButton(
-                onClick = onGoLive,
-                modifier = Modifier.height(40.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Default.FiberManualRecord, contentDescription = null, modifier = Modifier.size(12.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Go live", fontWeight = FontWeight.Bold)
+                OutlinedButton(
+                    onClick = onPreview,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp),
+                    shape = RoundedCornerShape(8.dp),
+                ) {
+                    Text("Preview", fontWeight = FontWeight.Medium, maxLines = 1)
+                }
+                Button(
+                    onClick = onGoLive,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = LiveStudioInk,
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Text("Go live", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
             }
         }
     }
@@ -354,8 +351,8 @@ fun LiveStudioErrorBanner(
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        color = Color(0xFFFFF4F3),
-        border = BorderStroke(1.dp, Color(0xFFFFDAD6)),
+        color = LiveStudioSurface,
+        border = BorderStroke(1.dp, LiveStudioBorder),
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -382,7 +379,7 @@ fun LiveStudioErrorBanner(
                 Button(
                     onClick = onRetry,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = LiveStudioAccent,
+                        containerColor = LiveStudioInk,
                         contentColor = Color.White,
                     ),
                 ) {
@@ -435,7 +432,7 @@ fun LiveStudioHeader(
             Text(
                 text = subtitle ?: if (liveCount > 0) "$liveCount live now" else "No live broadcasts",
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (subtitle == null && liveCount > 0) LivePalette.OnAir else LiveStudioMuted,
+                color = LiveStudioMuted,
                 fontWeight = if (subtitle == null && liveCount > 0) FontWeight.SemiBold else null,
             )
         }
@@ -501,20 +498,14 @@ fun LiveStudioFilterRow(
 ) {
     // One scrolling chip row: accent-gradient selected chip (drawn via modifier), neutral grey idle chips.
     val chipColors = FilterChipDefaults.filterChipColors(
-        containerColor = Color(0xFFF1F1F1),
+        containerColor = LiveStudioSurface,
         labelColor = LiveStudioInk,
         selectedContainerColor = Color.Transparent,
         selectedLabelColor = Color.White,
     )
-    val chipShape = RoundedCornerShape(8.dp)
+    val chipShape = RoundedCornerShape(999.dp)
     fun selectedChipModifier(selected: Boolean): Modifier =
-        if (selected) Modifier.background(LivePalette.AccentGradient, chipShape) else Modifier
-    val noBorder = FilterChipDefaults.filterChipBorder(
-        enabled = true,
-        selected = false,
-        borderColor = Color.Transparent,
-        selectedBorderColor = Color.Transparent,
-    )
+        if (selected) Modifier.background(LiveStudioInk, chipShape) else Modifier
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -536,8 +527,13 @@ fun LiveStudioFilterRow(
                         fontWeight = FontWeight.SemiBold,
                     )
                 },
-                shape = RoundedCornerShape(8.dp),
-                border = noBorder,
+                shape = chipShape,
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = selectedFeed == feed,
+                    borderColor = LiveStudioBorder,
+                    selectedBorderColor = Color.Transparent,
+                ),
                 colors = chipColors,
             )
         }
@@ -562,8 +558,13 @@ fun LiveStudioFilterRow(
                         fontWeight = FontWeight.SemiBold,
                     )
                 },
-                shape = RoundedCornerShape(8.dp),
-                border = noBorder,
+                shape = chipShape,
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = selectedFilter == filter,
+                    borderColor = LiveStudioBorder,
+                    selectedBorderColor = Color.Transparent,
+                ),
                 colors = chipColors,
             )
         }
@@ -577,12 +578,13 @@ fun LiveHostAvatar(
     photoUrl: String?,
     size: Dp,
     modifier: Modifier = Modifier,
+    placeholderBrush: Brush = LivePalette.AvatarPlaceholder,
 ) {
     Box(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(LivePalette.AvatarPlaceholder),
+            .background(placeholderBrush),
         contentAlignment = Alignment.Center,
     ) {
         Text(

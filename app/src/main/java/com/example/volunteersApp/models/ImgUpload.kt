@@ -27,7 +27,8 @@ data class ImgUpload(
     val imageUrl: String = "",
     val imagePathInStorage: String? = null, // Path used for Firebase Storage deletion
     val uploaderId: String? = null,         // UID of the user who uploaded the image
-    val eventId: String? = null,            // Optional: Link to a specific event
+    val uploaderName: String? = null,       // Optional display name saved with the post
+    val eventId: String? = null,            // Shared id for photos uploaded together as one post
 
     @ServerTimestamp
     val timestamp: Timestamp? = null
