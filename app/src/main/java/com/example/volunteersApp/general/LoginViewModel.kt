@@ -277,6 +277,7 @@ class LoginViewModel : ViewModel() {
 
             } catch (e: Exception) {
                 Log.e(TAG, "Login failed at $loginStage; ${authFailureDiagnostics(e)}", e)
+                runCatching { auth.signOut() }
                 _uiState.update {
                     it.copy(
                         isLoading = false,

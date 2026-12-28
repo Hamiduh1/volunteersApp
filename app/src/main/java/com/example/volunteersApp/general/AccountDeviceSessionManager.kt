@@ -8,6 +8,7 @@ import com.example.volunteersApp.firebase.FunctionsClient
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.firestore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +29,7 @@ object AccountDeviceSessionManager {
     private var appContext: Context? = null
     private var watchedUserId: String? = null
     private var deviceListener: ListenerRegistration? = null
+    private var userListener: ListenerRegistration? = null
 
     fun install(context: Context) {
         appContext = context.applicationContext
@@ -59,29 +61,45 @@ object AccountDeviceSessionManager {
      */
     suspend fun ensureCurrentDeviceSession(): Boolean {
         val userId = Firebase.auth.currentUser?.uid?.trim() ?: return false
-        val activeDevice = Firebase.firestore
+        val userRef = Firebase.firestore
             .collection(FirestoreCollection.USERS)
             .document(userId)
+        val leaseDevice = userRef
             .collection(SECURITY_COLLECTION)
             .document(ACTIVE_DEVICE_DOCUMENT)
-            .get()
+            .get(Source.SERVER)
             .await()
             .getString("deviceId")
             .orEmpty()
             .trim()
+        val routingDevice = userRef
+            .get(Source.SERVER)
+            .await()
+            .getString("activeDeviceId")
+            .orEmpty()
+            .trim()
 
-        if (activeDevice.isBlank()) {
-            claimCurrentDeviceSession()
-            return true
-        }
-        if (activeDevice != installationId()) {
+        if (isOwnedByAnotherPhone(leaseDevice) || isOwnedByAnotherPhone(routingDevice)) {
             Log.w(TAG, "Ending a replaced device session for uid=$userId")
             Firebase.auth.signOut()
             stopWatching()
             return false
         }
+        val ownsLease = leaseDevice == installationId()
+        val ownsRouting = routingDevice == installationId()
+        if ((!ownsLease && !ownsRouting) || (ownsLease && routingDevice.isBlank()) || (ownsRouting && leaseDevice.isBlank())) {
+            claimCurrentDeviceSession()
+            return true
+        }
         watchActiveDevice(userId)
         return true
+    }
+
+    /** Starts lease watchers after a transient ensure failure so a later takeover can still sign out. */
+    fun watchCurrentDeviceSession() {
+        val userId = Firebase.auth.currentUser?.uid?.trim().orEmpty()
+        if (userId.isBlank()) return
+        watchActiveDevice(userId)
     }
 
     /** Clears this phone's lease on voluntary logout so another phone can become active. */
@@ -114,12 +132,13 @@ object AccountDeviceSessionManager {
     }
 
     private fun watchActiveDevice(userId: String) {
-        if (watchedUserId == userId && deviceListener != null) return
+        if (watchedUserId == userId && deviceListener != null && userListener != null) return
         stopWatching()
         watchedUserId = userId
-        deviceListener = Firebase.firestore
+        val userRef = Firebase.firestore
             .collection(FirestoreCollection.USERS)
             .document(userId)
+        deviceListener = userRef
             .collection(SECURITY_COLLECTION)
             .document(ACTIVE_DEVICE_DOCUMENT)
             .addSnapshotListener { snapshot, error ->
@@ -129,18 +148,35 @@ object AccountDeviceSessionManager {
                 }
                 // A cached lease may belong to a phone that was just replaced by this sign-in.
                 if (snapshot?.metadata?.isFromCache == true) return@addSnapshotListener
-                val activeDevice = snapshot?.getString("deviceId")?.trim().orEmpty()
-                if (activeDevice.isNotBlank() && activeDevice != installationId()) {
-                    Log.w(TAG, "Account became active on another device; signing out.")
-                    Firebase.auth.signOut()
-                    stopWatching()
-                }
+                signOutIfReplaced(snapshot?.getString("deviceId"))
             }
+        userListener = userRef.addSnapshotListener { snapshot, error ->
+            if (error != null) {
+                Log.w(TAG, "Unable to observe active device routing", error)
+                return@addSnapshotListener
+            }
+            if (snapshot?.metadata?.isFromCache == true) return@addSnapshotListener
+            signOutIfReplaced(snapshot?.getString("activeDeviceId"))
+        }
+    }
+
+    private fun signOutIfReplaced(activeDevice: String?) {
+        if (!isOwnedByAnotherPhone(activeDevice)) return
+        Log.w(TAG, "Account became active on another device; signing out.")
+        Firebase.auth.signOut()
+        stopWatching()
+    }
+
+    private fun isOwnedByAnotherPhone(activeDevice: String?): Boolean {
+        val clean = activeDevice?.trim().orEmpty()
+        return clean.isNotBlank() && clean != installationId()
     }
 
     private fun stopWatching() {
         deviceListener?.remove()
+        userListener?.remove()
         deviceListener = null
+        userListener = null
         watchedUserId = null
     }
 

@@ -135,6 +135,7 @@ class MainViewModel : ViewModel() {
                 AccountDeviceSessionManager.ensureCurrentDeviceSession()
             } catch (e: Exception) {
                 Log.w("MainViewModel", "Device session check failed for uid=$resolvedUid", e)
+                AccountDeviceSessionManager.watchCurrentDeviceSession()
                 true
             }
             if (!isActiveDevice) {

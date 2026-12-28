@@ -1209,10 +1209,18 @@ export const claimAccountDeviceSession = functions.runWith({enforceAppCheck: tru
     const userRef = db.collection("users").doc(userId);
     const deviceRef = userRef.collection("account_security").doc("active_device");
     const result = await db.runTransaction(async (transaction) => {
-      const existing = await transaction.get(deviceRef);
+      const [existing, userSnap] = await Promise.all([
+        transaction.get(deviceRef),
+        transaction.get(userRef),
+      ]);
       const existingDeviceId = typeof existing.get("deviceId") === "string" ?
         existing.get("deviceId").trim() : "";
-      const replacedExistingDevice = existing.exists && existingDeviceId !== deviceId;
+      const userData = userSnap.exists ? userSnap.data() || {} : {};
+      const routingDeviceId = typeof userData.activeDeviceId === "string" ?
+        userData.activeDeviceId.trim() : "";
+      const replacedExistingDevice =
+        (existingDeviceId.length > 0 && existingDeviceId !== deviceId) ||
+        (routingDeviceId.length > 0 && routingDeviceId !== deviceId);
       const now = admin.firestore.FieldValue.serverTimestamp();
       transaction.set(deviceRef, {
         deviceId,
@@ -1231,12 +1239,7 @@ export const claimAccountDeviceSession = functions.runWith({enforceAppCheck: tru
         updatedAt: now,
       };
       if (replacedExistingDevice) {
-        userPatch.fcmToken = admin.firestore.FieldValue.delete();
-        userPatch.apnsVoipToken = admin.firestore.FieldValue.delete();
-        userPatch.activeDeviceFcmToken = admin.firestore.FieldValue.delete();
-        userPatch.activeDeviceApnsVoipToken = admin.firestore.FieldValue.delete();
-        userPatch.fcmTokens = [];
-        userPatch.deviceTokens = [];
+        Object.assign(userPatch, clearedDevicePushRoutingFields());
       }
       transaction.set(userRef, userPatch, {merge: true});
       return {replacedExistingDevice};
@@ -1272,12 +1275,14 @@ export const releaseAccountDeviceSession = functions.runWith({enforceAppCheck: t
       const routingDeviceId = typeof userData.activeDeviceId === "string" ?
         userData.activeDeviceId.trim() : "";
 
-      if (leaseDeviceId && leaseDeviceId !== deviceId && routingDeviceId !== deviceId) {
+      const ownsLease = leaseDeviceId === deviceId;
+      const ownsRouting = routingDeviceId === deviceId;
+      if (!ownsLease && !ownsRouting) {
         return {released: false};
       }
 
       const now = admin.firestore.FieldValue.serverTimestamp();
-      if (!leaseDeviceId || leaseDeviceId === deviceId) {
+      if (ownsLease || (!leaseDeviceId && ownsRouting)) {
         transaction.set(deviceRef, {
           deviceId: admin.firestore.FieldValue.delete(),
           platform: admin.firestore.FieldValue.delete(),
@@ -1285,16 +1290,11 @@ export const releaseAccountDeviceSession = functions.runWith({enforceAppCheck: t
         }, {merge: true});
       }
 
-      if (!routingDeviceId || routingDeviceId === deviceId) {
+      if (ownsRouting || (!routingDeviceId && ownsLease)) {
         transaction.set(userRef, {
           activeDeviceId: admin.firestore.FieldValue.delete(),
           activeDevicePlatform: admin.firestore.FieldValue.delete(),
-          activeDeviceFcmToken: admin.firestore.FieldValue.delete(),
-          activeDeviceApnsVoipToken: admin.firestore.FieldValue.delete(),
-          fcmToken: admin.firestore.FieldValue.delete(),
-          apnsVoipToken: admin.firestore.FieldValue.delete(),
-          fcmTokens: [],
-          deviceTokens: [],
+          ...clearedDevicePushRoutingFields(),
           activeDeviceUpdatedAt: now,
           updatedAt: now,
         }, {merge: true});
@@ -1440,6 +1440,18 @@ const normalizedDeviceSessionId = (value: unknown): string => {
   return /^[A-Za-z0-9_-]{16,160}$/.test(clean) ? clean : "";
 };
 
+const clearedDevicePushRoutingFields = (): Record<string, unknown> => ({
+  fcmToken: admin.firestore.FieldValue.delete(),
+  messagingToken: admin.firestore.FieldValue.delete(),
+  pushToken: admin.firestore.FieldValue.delete(),
+  tokens: admin.firestore.FieldValue.delete(),
+  apnsVoipToken: admin.firestore.FieldValue.delete(),
+  activeDeviceFcmToken: admin.firestore.FieldValue.delete(),
+  activeDeviceApnsVoipToken: admin.firestore.FieldValue.delete(),
+  fcmTokens: [],
+  deviceTokens: [],
+});
+
 const normalizedDevicePlatform = (value: unknown): "ios" | "android" | "" => {
   if (typeof value !== "string") return "";
   const clean = value.trim().toLowerCase();
@@ -1461,16 +1473,25 @@ export const claimActiveDeviceSession = functions.runWith({enforceAppCheck: true
     }
 
     const ref = db.collection("users").doc(context.auth.uid);
+    const deviceRef = ref.collection("account_security").doc("active_device");
     return await db.runTransaction(async (transaction) => {
-      const snapshot = await transaction.get(ref);
+      const [snapshot, leaseSnap] = await Promise.all([
+        transaction.get(ref),
+        transaction.get(deviceRef),
+      ]);
       const current = snapshot.exists ? snapshot.data() || {} : {};
       const activeDeviceId = normalizedDeviceSessionId(current.activeDeviceId);
+      const leaseDeviceId = normalizedDeviceSessionId(leaseSnap.get("deviceId"));
+      const otherDeviceId = [activeDeviceId, leaseDeviceId]
+        .find((value) => value && value !== deviceId) || "";
 
-      if (activeDeviceId && activeDeviceId !== deviceId && !replaceExisting) {
+      if (otherDeviceId && !replaceExisting) {
         return {
           claimed: false,
           requiresConfirmation: true,
-          activePlatform: normalizedDevicePlatform(current.activeDevicePlatform) || "another phone",
+          activePlatform: normalizedDevicePlatform(current.activeDevicePlatform) ||
+            normalizedDevicePlatform(leaseSnap.get("platform")) ||
+            "another phone",
         };
       }
 
@@ -1485,16 +1506,19 @@ export const claimActiveDeviceSession = functions.runWith({enforceAppCheck: true
 
       // A confirmed takeover must stop the previous phone receiving private
       // messages and incoming calls before the new device publishes its tokens.
-      if (activeDeviceId && activeDeviceId !== deviceId) {
-        patch.fcmToken = admin.firestore.FieldValue.delete();
-        patch.apnsVoipToken = admin.firestore.FieldValue.delete();
-        patch.activeDeviceFcmToken = admin.firestore.FieldValue.delete();
-        patch.activeDeviceApnsVoipToken = admin.firestore.FieldValue.delete();
-        patch.fcmTokens = [];
-        patch.deviceTokens = [];
+      if (otherDeviceId) {
+        Object.assign(patch, clearedDevicePushRoutingFields());
       }
 
       transaction.set(ref, patch, {merge: true});
+      // Android watches account_security/active_device. Keep that lease in step
+      // with users.activeDeviceId so an iPhone takeover signs the other phone out.
+      transaction.set(deviceRef, {
+        deviceId,
+        platform,
+        createdAt: leaseSnap.exists ? leaseSnap.get("createdAt") || now : now,
+        updatedAt: now,
+      }, {merge: true});
       return {claimed: true, requiresConfirmation: false};
     });
   });
@@ -1511,24 +1535,37 @@ export const releaseActiveDeviceSession = functions.runWith({enforceAppCheck: tr
     }
 
     const ref = db.collection("users").doc(context.auth.uid);
+    const deviceRef = ref.collection("account_security").doc("active_device");
     return await db.runTransaction(async (transaction) => {
-      const snapshot = await transaction.get(ref);
+      const [snapshot, leaseSnap] = await Promise.all([
+        transaction.get(ref),
+        transaction.get(deviceRef),
+      ]);
       const current = snapshot.exists ? snapshot.data() || {} : {};
-      if (normalizedDeviceSessionId(current.activeDeviceId) !== deviceId) {
+      const activeDeviceId = normalizedDeviceSessionId(current.activeDeviceId);
+      const leaseDeviceId = normalizedDeviceSessionId(leaseSnap.get("deviceId"));
+      const ownsRouting = activeDeviceId === deviceId;
+      const ownsLease = leaseDeviceId === deviceId;
+      if (!ownsRouting && !ownsLease) {
         return {released: false};
       }
-      transaction.set(ref, {
-        activeDeviceId: admin.firestore.FieldValue.delete(),
-        activeDevicePlatform: admin.firestore.FieldValue.delete(),
-        activeDeviceFcmToken: admin.firestore.FieldValue.delete(),
-        activeDeviceApnsVoipToken: admin.firestore.FieldValue.delete(),
-        fcmToken: admin.firestore.FieldValue.delete(),
-        apnsVoipToken: admin.firestore.FieldValue.delete(),
-        fcmTokens: [],
-        deviceTokens: [],
-        activeDeviceUpdatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      }, {merge: true});
+      const now = admin.firestore.FieldValue.serverTimestamp();
+      if (ownsRouting || (!activeDeviceId && ownsLease)) {
+        transaction.set(ref, {
+          activeDeviceId: admin.firestore.FieldValue.delete(),
+          activeDevicePlatform: admin.firestore.FieldValue.delete(),
+          ...clearedDevicePushRoutingFields(),
+          activeDeviceUpdatedAt: now,
+          updatedAt: now,
+        }, {merge: true});
+      }
+      if (ownsLease || (!leaseDeviceId && ownsRouting)) {
+        transaction.set(deviceRef, {
+          deviceId: admin.firestore.FieldValue.delete(),
+          platform: admin.firestore.FieldValue.delete(),
+          updatedAt: now,
+        }, {merge: true});
+      }
       return {released: true};
     });
   });
@@ -1554,7 +1591,18 @@ export const registerUserPushTokens = functions.runWith({enforceAppCheck: true})
     const platform = normalizedDevicePlatform(data?.platform);
     // Android builds without phone sessions send only fcmToken + platform. Rules block their
     // Firestore fallback, so rejecting them here would stop all their push notifications.
+    // Once a phone lease exists, a registration without that phone's id must not restore
+    // tokens for a replaced install that is still signed in.
     if (!deviceId && typeof data?.deviceId === "undefined" && fcmToken) {
+      const ref = db.collection("users").doc(uid);
+      const deviceRef = ref.collection("account_security").doc("active_device");
+      const [snapshot, leaseSnap] = await Promise.all([ref.get(), deviceRef.get()]);
+      const current = snapshot.exists ? snapshot.data() || {} : {};
+      const activeDeviceId = normalizedDeviceSessionId(current.activeDeviceId);
+      const leaseDeviceId = normalizedDeviceSessionId(leaseSnap.get("deviceId"));
+      if (activeDeviceId || leaseDeviceId) {
+        return {ok: false, activeOnAnotherPhone: true};
+      }
       const legacyPayload: Record<string, unknown> = {
         fcmToken,
         fcmTokens: admin.firestore.FieldValue.arrayUnion(fcmToken),
@@ -1564,7 +1612,7 @@ export const registerUserPushTokens = functions.runWith({enforceAppCheck: true})
       if (platform) {
         legacyPayload.pushPlatform = platform;
       }
-      await db.collection("users").doc(uid).set(legacyPayload, {merge: true});
+      await ref.set(legacyPayload, {merge: true});
       return {ok: true, legacyRegistration: true};
     }
     if (!deviceId || !platform) {
@@ -1575,11 +1623,17 @@ export const registerUserPushTokens = functions.runWith({enforceAppCheck: true})
     }
 
     const ref = db.collection("users").doc(uid);
+    const deviceRef = ref.collection("account_security").doc("active_device");
     return await db.runTransaction(async (transaction) => {
-      const snapshot = await transaction.get(ref);
+      const [snapshot, leaseSnap] = await Promise.all([
+        transaction.get(ref),
+        transaction.get(deviceRef),
+      ]);
       const current = snapshot.exists ? snapshot.data() || {} : {};
       const activeDeviceId = normalizedDeviceSessionId(current.activeDeviceId);
-      if (activeDeviceId && activeDeviceId !== deviceId) {
+      const leaseDeviceId = normalizedDeviceSessionId(leaseSnap.get("deviceId"));
+      if ((activeDeviceId && activeDeviceId !== deviceId) ||
+        (leaseDeviceId && leaseDeviceId !== deviceId)) {
         return {ok: false, activeOnAnotherPhone: true};
       }
 
@@ -1596,6 +1650,19 @@ export const registerUserPushTokens = functions.runWith({enforceAppCheck: true})
         payload.activeDevicePlatform = platform;
         payload.activeDeviceClaimedAt = admin.firestore.FieldValue.serverTimestamp();
       }
+      if (!leaseDeviceId) {
+        transaction.set(deviceRef, {
+          deviceId,
+          platform,
+          createdAt: leaseSnap.exists ? leaseSnap.get("createdAt") ||
+            admin.firestore.FieldValue.serverTimestamp() :
+            admin.firestore.FieldValue.serverTimestamp(),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, {merge: true});
+      }
+      payload.messagingToken = admin.firestore.FieldValue.delete();
+      payload.pushToken = admin.firestore.FieldValue.delete();
+      payload.tokens = admin.firestore.FieldValue.delete();
       if (hasFcmToken) {
         payload.fcmToken = fcmToken || admin.firestore.FieldValue.delete();
         payload.activeDeviceFcmToken = fcmToken || admin.firestore.FieldValue.delete();
