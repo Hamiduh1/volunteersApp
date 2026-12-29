@@ -91,7 +91,7 @@ fun MarketplaceHeroCard(
                     Text(
                         detail,
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.86f),
+                        color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -139,14 +139,14 @@ fun MarketplaceSellerHeroCard(
                 Text(
                     if (listingCount == 1) "1 active listing" else "$listingCount active listings",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.9f),
+                    color = Color.White,
                     fontWeight = FontWeight.SemiBold,
                 )
                 if (!categorySummary.isNullOrBlank()) {
                     Text(
                         categorySummary,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.82f),
+                        color = Color.White,
                     )
                 }
             }

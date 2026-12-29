@@ -418,7 +418,8 @@ fun ChatScreen(
                             )
                             Text(
                                 text = otherUserSubtitle,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
                                 color = WaMeta,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -723,8 +724,9 @@ private fun ConversationRestrictionNotice(
     ) {
         Text(
             text = message,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
             color = if (isError) scheme.onErrorContainer else scheme.onSecondaryContainer,
             textAlign = TextAlign.Center
         )
@@ -878,6 +880,7 @@ private fun ChatMessageBubble(
                                     text = message.replyToText.orEmpty(),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = WaMeta,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -989,8 +992,9 @@ private fun ExitedGroupNotice(modifier: Modifier = Modifier) {
     ) {
         Text(
             text = "You left this group. You can read past messages, but sending and attachments are disabled.",
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
             color = SocialInboxMutedInk,
             textAlign = TextAlign.Center
         )
@@ -1050,7 +1054,8 @@ private fun ConversationComposer(
                             Text(
                                 text = resolveChatMessagePreview(replyTarget),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = SocialInboxMutedInk,
+                                fontWeight = FontWeight.SemiBold,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1097,7 +1102,8 @@ private fun ConversationComposer(
                                     "Photo will be normalized to JPEG"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                fontWeight = FontWeight.SemiBold,
+                                color = SocialInboxMutedInk
                             )
                         }
                         IconButton(onClick = onClearAttachment) {
@@ -1121,7 +1127,7 @@ private fun ConversationComposer(
                         .heightIn(max = 140.dp)
                         .onFocusChanged { onComposerFocusChanged(it.isFocused) },
                     placeholder = {
-                        Text("Message", style = MaterialTheme.typography.bodyLarge, color = WaMeta)
+                        Text("Message", style = MaterialTheme.typography.bodyLarge, color = WaMeta, fontWeight = FontWeight.SemiBold)
                     },
                     trailingIcon = {
                         Row {
@@ -1421,6 +1427,7 @@ private fun EmptyConversationState(modifier: Modifier = Modifier) {
             text = "Say hello or share a photo to get the conversation started.",
             style = MaterialTheme.typography.bodyMedium,
             color = SocialInboxMutedInk,
+            fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
         )
     }
@@ -1442,7 +1449,8 @@ private fun DayDivider(label: String) {
                 text = label,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                 style = MaterialTheme.typography.labelMedium,
-                color = WaIcon
+                color = SocialInboxInk,
+                fontWeight = FontWeight.SemiBold
             )
         }
     }

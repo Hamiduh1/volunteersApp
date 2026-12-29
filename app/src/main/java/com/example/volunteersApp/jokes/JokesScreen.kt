@@ -184,8 +184,6 @@ private sealed class JokesNavigationState {
 
 }
 
-/** Space from window top so feed clears the single-row MindLoom header. */
-private val MindLoomFeedTopPadding = 54.dp
 /** In-card top overlay (media label row) below status + slim header. */
 private val MindLoomFeedChipTopPadding = 48.dp
 /** Compact immersive chrome inset below status bar. */
@@ -296,8 +294,8 @@ fun JokesFeatureScreen(
                 viewModel = viewModel,
                 onNavigateUp = { navigationState = JokesNavigationState.List },
                 onProfileClicked = { authorId ->
-                    mindLoomFeedReturnTarget = JokesNavigationState.Search
-                    navigationState = JokesNavigationState.Feed(authorId)
+                    mindLoomProfileReturnTarget = JokesNavigationState.Search
+                    navigationState = JokesNavigationState.Profile(authorId)
                 }
             )
         }
@@ -326,12 +324,23 @@ fun JokesFeatureScreen(
             text = {
                 OutlinedTextField(
                     value = updatedText,
-                    onValueChange = { updatedText = it },
+                    onValueChange = { updatedText = it.take(MINDLOOM_POST_TEXT_MAX_LENGTH) },
                     label = { Text("Update text content") },
+                    supportingText = {
+                        Text("${updatedText.length}/$MINDLOOM_POST_TEXT_MAX_LENGTH")
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(150.dp),
-                    shape = RoundedCornerShape(16.dp)
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = MindLoomTextPrimary,
+                        unfocusedTextColor = MindLoomTextPrimary,
+                        focusedLabelColor = MindLoomTextSecondary,
+                        unfocusedLabelColor = MindLoomTextSecondary,
+                        focusedSupportingTextColor = MindLoomTextMeta,
+                        unfocusedSupportingTextColor = MindLoomTextMeta,
+                    )
                 )
             },
             confirmButton = {
@@ -815,11 +824,11 @@ fun PostJokeScreen(
     val config = LocalConfiguration.current
     val isCompact = config.screenWidthDp < 360 || config.screenHeightDp < 640
     val horizontalPad = if (isCompact) 12.dp else 16.dp
-    val ink = Color(0xFF0A0A0A)
-    val muted = Color(0xFF737373)
-    val accent = Color(0xFF0095F6)
-    val surface = Color.White
-    val canvas = Color(0xFFFAFAFA)
+    val ink = MindLoomTextPrimary
+    val muted = MindLoomTextSecondary
+    val accent = MindLoomAccent
+    val surface = MindLoomSurface
+    val canvas = MindLoomCanvas
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         uri?.let {
@@ -886,8 +895,8 @@ fun PostJokeScreen(
                         colors = ButtonDefaults.buttonColors(
                             containerColor = accent,
                             contentColor = Color.White,
-                            disabledContainerColor = Color(0xFFEFEFEF),
-                            disabledContentColor = muted,
+                            disabledContainerColor = MindLoomSurfaceMuted,
+                            disabledContentColor = MindLoomTextMeta,
                         )
                     ) {
                         if (isPosting) {
@@ -951,10 +960,12 @@ fun PostJokeScreen(
                         focusedContainerColor = surface,
                         unfocusedContainerColor = surface,
                         focusedBorderColor = accent,
-                        unfocusedBorderColor = Color(0xFFDBDBDB),
+                        unfocusedBorderColor = MindLoomOutline,
                         cursorColor = accent,
-                        focusedPlaceholderColor = muted,
-                        unfocusedPlaceholderColor = muted,
+                        focusedPlaceholderColor = MindLoomTextMeta,
+                        unfocusedPlaceholderColor = MindLoomTextMeta,
+                        focusedSupportingTextColor = MindLoomTextSecondary,
+                        unfocusedSupportingTextColor = MindLoomTextSecondary,
                     )
                 )
 
@@ -1027,18 +1038,18 @@ private fun MindLoomComposerAttachmentButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val accent = Color(0xFF0095F6)
+    val accent = MindLoomAccent
     OutlinedButton(
         onClick = onClick,
         modifier = modifier.height(if (compact) 40.dp else 44.dp),
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(
             1.dp,
-            if (selected) accent else Color(0xFFDBDBDB)
+            if (selected) accent else MindLoomOutline
         ),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = if (selected) accent.copy(alpha = 0.10f) else Color.White,
-            contentColor = if (selected) accent else Color(0xFF0A0A0A)
+            contentColor = if (selected) accent else MindLoomTextPrimary
         ),
         contentPadding = PaddingValues(horizontal = if (compact) 10.dp else 14.dp, vertical = 0.dp)
     ) {
@@ -1080,9 +1091,9 @@ private fun MindLoomAttachmentPreview(
         JokeType.LIVE_SESSION -> Icons.Default.LiveTv
         JokeType.LIVE_REPLAY -> Icons.Default.LiveTv
     }
-    val ink = Color(0xFF0A0A0A)
-    val muted = Color(0xFF737373)
-    val accent = Color(0xFF0095F6)
+    val ink = MindLoomTextPrimary
+    val muted = MindLoomTextSecondary
+    val accent = MindLoomAccent
     val errorTint = Color(0xFFD32F2F)
     val fileName = info?.displayName
     val details = mindLoomAttachmentDetails(context, mediaType, info)
@@ -1688,9 +1699,9 @@ private fun MindLoomInfoChip(
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(50))
-            .background(Color.Black.copy(alpha = 0.42f))
-            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(50))
-            .padding(horizontal = 5.dp, vertical = 2.dp)
+            .background(Color.Black.copy(alpha = 0.55f))
+            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
     ) {
         Text(
             text = text,
@@ -1699,8 +1710,8 @@ private fun MindLoomInfoChip(
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            fontSize = 8.sp,
-            lineHeight = 9.sp
+            fontSize = 11.sp,
+            lineHeight = 13.sp
         )
     }
 }
@@ -1754,8 +1765,8 @@ private fun MindLoomRailAction(
     val glow = if (active) activeTint.copy(alpha = 0.28f) else Color.Transparent
     Box(
         modifier = Modifier
-            .width(48.dp)
-            .height(36.dp)
+            .width(52.dp)
+            .height(42.dp)
             .scale(scale)
             .shadow(if (active) 6.dp else 1.dp, RoundedCornerShape(14.dp), clip = false)
             .clip(RoundedCornerShape(14.dp))
@@ -1776,12 +1787,13 @@ private fun MindLoomRailAction(
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(14.dp))
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(16.dp))
             Text(
                 text = label,
                 color = tint,
                 style = MaterialTheme.typography.labelSmall,
-                fontSize = 7.sp,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1836,8 +1848,8 @@ private fun MindLoomMessageInputRow(
                 focusedBorderColor = Color.White.copy(alpha = 0.28f),
                 unfocusedBorderColor = Color.White.copy(alpha = 0.18f),
                 disabledBorderColor = Color.White.copy(alpha = 0.1f),
-                focusedPlaceholderColor = Color.White.copy(alpha = 0.72f),
-                unfocusedPlaceholderColor = Color.White.copy(alpha = 0.62f)
+                focusedPlaceholderColor = Color.White,
+                unfocusedPlaceholderColor = Color.White.copy(alpha = 0.88f)
             )
         )
 
@@ -1881,8 +1893,8 @@ private fun MindLoomSkeletonFeedView() {
         ),
         label = "mindloom_shimmer_shift"
     )
-    val base = Color.White.copy(alpha = 0.08f)
-    val highlight = Color.White.copy(alpha = 0.18f)
+    val base = MindLoomSurfaceMuted
+    val highlight = Color(0xFFD9E3EA)
     val brush = Brush.linearGradient(
         colors = listOf(base, highlight, base),
         start = androidx.compose.ui.geometry.Offset(0f, 0f),
@@ -1892,7 +1904,7 @@ private fun MindLoomSkeletonFeedView() {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = MindLoomFeedTopPadding, start = 10.dp, end = 10.dp, bottom = 10.dp),
+            .padding(top = 8.dp, start = 10.dp, end = 10.dp, bottom = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         repeat(3) {
@@ -1902,7 +1914,7 @@ private fun MindLoomSkeletonFeedView() {
                     .height(140.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(brush)
-                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                    .border(1.dp, MindLoomOutline, RoundedCornerShape(16.dp))
             )
         }
     }
@@ -2157,12 +2169,12 @@ fun FullScreenJokeView(
             )
             MindLoomInfoChip(
                 text = timestampText,
-                tint = Color(0xFF8BD0FF)
+                tint = Color.White
             )
             if (feedCount > 0 && feedIndex != null) {
                 MindLoomInfoChip(
                     text = "$feedIndex/$feedCount",
-                    tint = Color(0xFF8BD0FF)
+                    tint = Color.White
                 )
             }
         }
@@ -2369,19 +2381,16 @@ fun FullScreenJokeView(
                                 Text(
                                     text = joke.authorName.ifBlank { "Creator" },
                                     color = Color.White,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp,
-                                    lineHeight = 12.sp,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "@${joke.authorId.take(8)}",
-                                    color = Color.White.copy(alpha = 0.68f),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontSize = 8.sp,
-                                    lineHeight = 9.sp,
+                                    text = "@${joke.mindLoomDerivedHandle()}",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -2394,8 +2403,6 @@ fun FullScreenJokeView(
                             color = Color.White,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 11.sp,
-                            lineHeight = 13.sp,
                             maxLines = if (showAuthorIdentity) 2 else 3,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -2425,8 +2432,7 @@ fun FullScreenJokeView(
                             Text(
                                 text = compactCount(commentsCount),
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 9.sp,
-                                lineHeight = 10.sp,
+                                fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -2500,7 +2506,7 @@ fun CommentsSection(
             Text(
                 "No comments yet. Be the first!",
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color.Gray,
+                color = MindLoomTextSecondary,
                 modifier = Modifier
                     .padding(vertical = 8.dp)
                     .align(Alignment.CenterHorizontally)
@@ -2538,6 +2544,7 @@ fun CommentItem(comment: Comment) {
                     comment.authorName,
                     fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.labelLarge,
+                    color = MindLoomTextPrimary,
                     modifier = Modifier.weight(1f, fill = false)
                 )
                 if (comment.isOwnerResponse) {
@@ -2551,7 +2558,7 @@ fun CommentItem(comment: Comment) {
                 }
             }
             Spacer(Modifier.height(4.dp))
-            Text(comment.text, style = MaterialTheme.typography.bodyMedium)
+            Text(comment.text, style = MaterialTheme.typography.bodyMedium, color = MindLoomTextSecondary)
         }
     }
 }
@@ -2620,7 +2627,8 @@ fun CommentsBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        modifier = Modifier.imePadding() // Automatically handle keyboard overlap
+        modifier = Modifier.imePadding(),
+        containerColor = MindLoomSurface,
     ) {
         Column(
             modifier = Modifier
@@ -2640,9 +2648,10 @@ fun CommentsBottomSheet(
                     "Comments (${if (hasMoreComments) "${comments.size}+" else comments.size})",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
+                    color = MindLoomTextPrimary,
                 )
                 TextButton(onClick = { loadComments(reset = true) }, enabled = !isLoadingMore) {
-                    Text("Refresh", color = MaterialTheme.colorScheme.primary)
+                    Text("Refresh", color = MindLoomAccent, fontWeight = FontWeight.SemiBold)
                 }
             }
 
@@ -2663,7 +2672,11 @@ fun CommentsBottomSheet(
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(commentsLoadError.orEmpty(), style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            commentsLoadError.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MindLoomTextPrimary
+                        )
                         TextButton(onClick = { loadComments(reset = true) }) {
                             Text("Try again")
                         }
@@ -2679,7 +2692,8 @@ fun CommentsBottomSheet(
                     Text(
                         "No comments yet. Be the first!",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color.Gray
+                        color = MindLoomTextSecondary,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             } else {
@@ -2724,11 +2738,25 @@ fun CommentsBottomSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 8.dp),
-                placeholder = { Text("Add a comment...") },
+                placeholder = { Text("Add a comment...", color = MindLoomTextMeta) },
                 supportingText = {
-                    Text("${commentText.length}/$MINDLOOM_COMMENT_TEXT_MAX_LENGTH")
+                    Text(
+                        "${commentText.length}/$MINDLOOM_COMMENT_TEXT_MAX_LENGTH",
+                        color = MindLoomTextSecondary
+                    )
                 },
                 shape = RoundedCornerShape(24.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = MindLoomTextPrimary,
+                    unfocusedTextColor = MindLoomTextPrimary,
+                    focusedContainerColor = MindLoomSurface,
+                    unfocusedContainerColor = MindLoomSurface,
+                    focusedBorderColor = MindLoomAccent,
+                    unfocusedBorderColor = MindLoomOutline,
+                    cursorColor = MindLoomAccent,
+                    focusedPlaceholderColor = MindLoomTextMeta,
+                    unfocusedPlaceholderColor = MindLoomTextMeta,
+                ),
                 trailingIcon = {
                     IconButton(
                         onClick = {
@@ -2797,7 +2825,7 @@ fun EmptyJokesView(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.White)
+            .background(MindLoomCanvas)
             .padding(horizontal = 28.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
@@ -2805,44 +2833,53 @@ fun EmptyJokesView(
         Icon(
             Icons.Default.SentimentSatisfied,
             contentDescription = null,
-            modifier = Modifier.size(96.dp),
-            tint = Color(0xFF0A0A0A)
+            modifier = Modifier.size(48.dp),
+            tint = MindLoomTextPrimary
         )
         Spacer(modifier = Modifier.height(12.dp))
         Text(
             title,
-            style = MaterialTheme.typography.headlineSmall,
-            color = Color(0xFF0A0A0A),
+            style = MaterialTheme.typography.titleMedium,
+            color = MindLoomTextPrimary,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             subtitle,
-            style = MaterialTheme.typography.bodyLarge,
+            style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
-            color = Color(0xFF262626),
+            color = MindLoomTextSecondary,
             fontWeight = FontWeight.SemiBold
         )
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         Text(
             hint,
-            style = MaterialTheme.typography.bodyMedium,
-            color = Color(0xFF404040),
+            style = MaterialTheme.typography.bodySmall,
+            color = MindLoomTextMeta,
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center
         )
         if (primaryCtaLabel != null && onPrimaryCta != null) {
-            Spacer(modifier = Modifier.height(20.dp))
-            Button(
+            Spacer(modifier = Modifier.height(16.dp))
+            Surface(
                 onClick = onPrimaryCta,
-                shape = RoundedCornerShape(8.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFF0A0A0A),
-                    contentColor = Color.White
-                )
+                shape = RoundedCornerShape(999.dp),
+                color = MindLoomAccent
             ) {
-                Text(primaryCtaLabel, fontWeight = FontWeight.Bold)
+                Box(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        primaryCtaLabel,
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
     }
@@ -3152,7 +3189,7 @@ fun SearchScreen(
                     )
                 )
                 .padding(padding)
-                .padding(16.dp)
+                .padding(12.dp)
         ) {
             OutlinedTextField(
                 value = query,
@@ -3161,7 +3198,7 @@ fun SearchScreen(
                 modifier = Modifier.fillMaxWidth(),
                 leadingIcon = { Icon(Icons.Default.Search, "Search") },
                 singleLine = true,
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = MindLoomTextPrimary,
                     unfocusedTextColor = MindLoomTextPrimary,
@@ -3170,32 +3207,49 @@ fun SearchScreen(
                     focusedBorderColor = MindLoomAccent,
                     unfocusedBorderColor = MindLoomOutline,
                     focusedLeadingIconColor = MindLoomAccent,
-                    unfocusedLeadingIconColor = MindLoomTextMeta,
+                    unfocusedLeadingIconColor = MindLoomTextSecondary,
                     focusedPlaceholderColor = MindLoomTextMeta,
                     unfocusedPlaceholderColor = MindLoomTextMeta,
                     cursorColor = MindLoomAccent,
                 )
             )
-            Spacer(Modifier.height(16.dp))
-            if (uiState.isSearching) {
-                LoadingPlaceholder()
-            } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(uiState.searchResults, key = { it.uid }) { user ->
-                        UserSearchResultItem(
-                            user = user,
-                            invitationAlreadySent = uiState.sentInvitationUserIds.contains(user.uid),
-                            onClick = { onProfileClicked(user.uid) },
-                            onInviteClick = {
-                                if (uiState.sentInvitationUserIds.contains(user.uid)) {
-                                    Toast.makeText(context, "Invitation already sent.", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    viewModel.sendChatInvitation(user) { _, message ->
-                                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            Spacer(Modifier.height(12.dp))
+            when {
+                uiState.isSearching -> LoadingPlaceholder()
+                query.trim().length < 2 -> {
+                    Text(
+                        "Type at least 2 characters to find creators.",
+                        color = MindLoomTextSecondary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                uiState.searchResults.isEmpty() -> {
+                    Text(
+                        "No creators matched that search.",
+                        color = MindLoomTextSecondary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                else -> {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(uiState.searchResults, key = { it.uid }) { user ->
+                            UserSearchResultItem(
+                                user = user,
+                                invitationAlreadySent = uiState.sentInvitationUserIds.contains(user.uid),
+                                onClick = { onProfileClicked(user.uid) },
+                                onInviteClick = {
+                                    if (uiState.sentInvitationUserIds.contains(user.uid)) {
+                                        Toast.makeText(context, "Invitation already sent.", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        viewModel.sendChatInvitation(user) { _, message ->
+                                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                        }
                                     }
                                 }
-                            }
-                        )
+                            )
+                        }
                     }
                 }
             }
@@ -3212,42 +3266,55 @@ fun UserSearchResultItem(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MindLoomSurface),
         border = BorderStroke(1.dp, MindLoomOutline)
     ) {
-        Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             AsyncImage(
                 model = user.profileImageUrl ?: R.drawable.default_profile_image,
                 contentDescription = "Profile picture of ${user.name}",
                 modifier = Modifier.size(40.dp).clip(CircleShape)
             )
-            Spacer(Modifier.width(16.dp))
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     text = user.name ?: "MindLoom User",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MindLoomTextPrimary,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = "@${user.username?.takeIf { it.isNotBlank() } ?: user.uid.take(8)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MindLoomTextMeta,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MindLoomTextSecondary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            TextButton(
-                onClick = {
-                    onInviteClick()
-                },
-                enabled = !invitationAlreadySent
+            Surface(
+                onClick = onInviteClick,
+                enabled = !invitationAlreadySent,
+                shape = RoundedCornerShape(999.dp),
+                color = if (invitationAlreadySent) MindLoomSurfaceMuted else MindLoomAccentContainer
             ) {
-                Text(
-                    if (invitationAlreadySent) "Invited" else "Invite",
-                    color = if (invitationAlreadySent) MindLoomTextMeta else MindLoomAccent,
-                )
+                Box(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        if (invitationAlreadySent) "Invited" else "Invite",
+                        color = if (invitationAlreadySent) MindLoomTextMeta else MindLoomAccent,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
             }
         }
     }

@@ -284,7 +284,7 @@ private fun CallHistoryRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ConversationAvatar(
@@ -305,7 +305,7 @@ private fun CallHistoryRow(
                 ) {
                     Text(
                         text = nameLabel,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = if (isMissedCall) WaRed else WaInk,
                         maxLines = 1,
@@ -316,7 +316,8 @@ private fun CallHistoryRow(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = timestampLabel,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
                             color = WaMeta,
                             maxLines = 1,
                         )
@@ -336,6 +337,7 @@ private fun CallHistoryRow(
                     Text(
                         text = detailLabel,
                         style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
                         color = WaMeta,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -356,13 +358,13 @@ private fun CallHistoryRow(
                         )
                     )
                 },
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(32.dp),
             ) {
                 Icon(
                     imageVector = typeIcon,
                     contentDescription = "Call back ${item.otherUserName.ifBlank { "contact" }}",
                     tint = WaGreenDark,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }
@@ -407,12 +409,12 @@ private fun CallBadge(
 @Composable
 private fun EmptyCallHistory(modifier: Modifier = Modifier.fillMaxSize()) {
     Column(
-        modifier = modifier.padding(32.dp),
+        modifier = modifier.padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Surface(
-            modifier = Modifier.size(120.dp),
+            modifier = Modifier.size(56.dp),
             color = WaGreen.copy(alpha = 0.12f),
             shape = CircleShape
         ) {
@@ -420,20 +422,22 @@ private fun EmptyCallHistory(modifier: Modifier = Modifier.fillMaxSize()) {
                 Icon(
                     imageVector = Icons.Default.Call,
                     contentDescription = null,
-                    modifier = Modifier.size(60.dp),
+                    modifier = Modifier.size(28.dp),
                     tint = WaGreenDark
                 )
             }
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(12.dp))
         Text(
             text = "No calls yet",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.ExtraBold
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = SocialInboxInk
         )
         Text(
             text = "Dialed, received, and missed calls will appear here.",
-            style = MaterialTheme.typography.bodyLarge,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
             color = SocialInboxMutedInk,
             textAlign = TextAlign.Center
         )

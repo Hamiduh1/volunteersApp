@@ -308,12 +308,12 @@ fun ChatInboxScreen(
                 state = inboxListState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
+                    start = 12.dp,
+                    end = 12.dp,
                     top = 8.dp,
-                    bottom = 88.dp
+                    bottom = 72.dp
                 ),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item(key = "inbox_header") {
                     SocialInboxModernHeader(
@@ -494,21 +494,21 @@ private fun SocialInboxFilterControls(
         SocialInboxTab.Invitations -> {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = SocialInboxSurfaceSoft,
                 tonalElevation = 0.dp,
                 shadowElevation = 0.dp,
                 border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f))
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = "Invitation status",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
-                        color = SocialInboxMutedInk
+                        color = SocialInboxInk
                     )
                     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                         invitationFilters.forEachIndexed { index, filter ->
@@ -548,6 +548,7 @@ private fun SocialInboxFilterControls(
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = WaGreen.copy(alpha = 0.16f),
                             selectedLabelColor = WaGreenDark,
+                            labelColor = SocialInboxInk,
                         ),
                     )
                 }
@@ -564,12 +565,12 @@ private fun SocialInboxBanner(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         color = InboxBlue.copy(alpha = 0.10f),
         border = BorderStroke(1.dp, InboxBlue.copy(alpha = 0.22f))
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -595,22 +596,36 @@ private fun SocialInboxBanner(
                     color = SocialInboxMutedInk
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
+                    Surface(
                         onClick = onRetry,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = InboxBlue),
+                        shape = RoundedCornerShape(999.dp),
+                        color = SocialInboxSurface,
                         border = BorderStroke(1.dp, InboxBlue.copy(alpha = 0.35f))
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Refresh alerts")
+                        Row(
+                            modifier = Modifier
+                                .height(32.dp)
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = null,
+                                tint = InboxBlue,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                "Refresh alerts",
+                                color = InboxBlue,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                     if (onDismiss != null) {
                         TextButton(onClick = onDismiss) {
-                            Text("Dismiss", color = SocialInboxMutedInk)
+                            Text("Dismiss", color = SocialInboxInk, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }

@@ -359,9 +359,9 @@ private fun DirectoryHeroCard(
             .fillMaxWidth()
             .clip(shape)
             .background(Brush.linearGradient(colors = listOf(InboxBlue, InboxTeal)))
-            .padding(18.dp)
+            .padding(14.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(
                     modifier = Modifier.weight(1f),
@@ -369,14 +369,15 @@ private fun DirectoryHeroCard(
                 ) {
                     Text(
                         text = "Find your people",
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = Color.White
                     )
                     Text(
                         text = "Browse members and invite them to chat.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.9f)
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
                     )
                 }
                 Spacer(Modifier.width(12.dp))
@@ -417,7 +418,7 @@ private fun DirectoryHeroStat(value: String, label: String) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                color = Color.White.copy(alpha = 0.92f)
+                color = Color.White
             )
         }
     }
@@ -485,7 +486,13 @@ private fun DirectoryControls(
                 value = query,
                 onValueChange = onQueryChange,
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Search name, @username, or country") },
+                placeholder = {
+                    Text(
+                        "Search name, @username, or country",
+                        color = DirectoryA11yPalette.textSecondary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                },
                 singleLine = true,
                 leadingIcon = {
                     Icon(Icons.Default.Search, contentDescription = null, tint = DirectoryA11yPalette.textSecondary)
@@ -501,10 +508,14 @@ private fun DirectoryControls(
                 keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = DirectoryA11yPalette.textPrimary,
+                    unfocusedTextColor = DirectoryA11yPalette.textPrimary,
                     focusedContainerColor = SocialInboxSurface,
                     unfocusedContainerColor = SocialInboxSurface,
                     focusedBorderColor = accent,
                     unfocusedBorderColor = DirectoryA11yPalette.cardBorder,
+                    focusedPlaceholderColor = DirectoryA11yPalette.textSecondary,
+                    unfocusedPlaceholderColor = DirectoryA11yPalette.textSecondary,
                     cursorColor = accent
                 )
             )
@@ -863,7 +874,9 @@ private fun InvitePill(
         contentColor = content
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            modifier = Modifier
+                .height(32.dp)
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {

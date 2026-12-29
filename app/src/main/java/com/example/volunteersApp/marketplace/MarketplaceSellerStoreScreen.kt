@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -73,7 +74,14 @@ fun MarketplaceSellerStoreScreen(
             sellerListings
         } else {
             sellerListings.filter { item ->
-                listOf(item.title, item.description, item.category, item.locationName)
+                listOf(
+                    item.title,
+                    item.description,
+                    item.category,
+                    item.locationName,
+                    item.condition.orEmpty(),
+                    MarketplaceCondition.fromValue(item.condition)?.label.orEmpty()
+                )
                     .joinToString(" ")
                     .lowercase(Locale.getDefault())
                     .contains(normalized)
@@ -87,7 +95,14 @@ fun MarketplaceSellerStoreScreen(
         containerColor = MarketplaceA11yPalette.pageBackgroundTop,
         topBar = {
             TopAppBar(
-                title = { Text(sellerName, fontWeight = FontWeight.Bold, maxLines = 1) },
+                title = {
+                    Text(
+                        sellerName,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        color = MarketplaceA11yPalette.textPrimary
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onNavigateUp) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -140,7 +155,8 @@ fun MarketplaceSellerStoreScreen(
                                 Text(
                                     text = it,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MarketplaceA11yPalette.textSecondary
+                                    color = MarketplaceA11yPalette.textSecondary,
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
                         }
@@ -154,15 +170,31 @@ fun MarketplaceSellerStoreScreen(
                         value = query,
                         onValueChange = { query = it.take(100) },
                         modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("Search $sellerName's listings") },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        placeholder = {
+                            Text(
+                                "Search $sellerName's listings",
+                                color = MarketplaceA11yPalette.textSecondary
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = null,
+                                tint = MarketplaceA11yPalette.textPrimary
+                            )
+                        },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = MarketplaceA11yPalette.textPrimary,
+                            unfocusedTextColor = MarketplaceA11yPalette.textPrimary,
                             focusedContainerColor = MarketplaceA11yPalette.formFieldBackground,
                             unfocusedContainerColor = MarketplaceA11yPalette.formFieldBackground,
                             focusedBorderColor = MarketplaceA11yPalette.formFieldBorderFocused,
-                            unfocusedBorderColor = MarketplaceA11yPalette.formFieldBorder
+                            unfocusedBorderColor = MarketplaceA11yPalette.formFieldBorder,
+                            cursorColor = MarketplaceA11yPalette.accentBlue,
+                            focusedPlaceholderColor = MarketplaceA11yPalette.textSecondary,
+                            unfocusedPlaceholderColor = MarketplaceA11yPalette.textSecondary
                         )
                     )
                     Row(
@@ -173,7 +205,29 @@ fun MarketplaceSellerStoreScreen(
                             FilterChip(
                                 selected = sort == option,
                                 onClick = { sort = option },
-                                label = { Text(option.label) }
+                                label = {
+                                    Text(
+                                        option.label,
+                                        fontWeight = if (sort == option) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (sort == option) {
+                                            MarketplaceA11yPalette.categoryChipText
+                                        } else {
+                                            MarketplaceA11yPalette.textPrimary
+                                        }
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MarketplaceA11yPalette.categoryChipSelectedBackground,
+                                    selectedLabelColor = MarketplaceA11yPalette.categoryChipText,
+                                    containerColor = MarketplaceA11yPalette.chipUnselectedBackground,
+                                    labelColor = MarketplaceA11yPalette.textPrimary
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = sort == option,
+                                    borderColor = MarketplaceA11yPalette.chipUnselectedBorder,
+                                    selectedBorderColor = MarketplaceA11yPalette.categoryChipSelectedBorder
+                                )
                             )
                         }
                     }
@@ -193,7 +247,8 @@ fun MarketplaceSellerStoreScreen(
                             .padding(vertical = 32.dp),
                         textAlign = TextAlign.Center,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MarketplaceA11yPalette.textSecondary
+                        fontWeight = FontWeight.Medium,
+                        color = MarketplaceA11yPalette.textPrimary
                     )
                 }
             } else {

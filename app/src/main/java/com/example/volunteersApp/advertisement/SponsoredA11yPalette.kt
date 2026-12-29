@@ -53,9 +53,9 @@ internal object SponsoredA11yPalette {
   val accentGarage = Color(0xFFC2410C)
   val accentGarageLight = WalletActionGold.copy(alpha = 0.24f)
 
-  val textPrimary = WalletTextPrimary
-  val textSecondary = WalletTextSecondary
-  val textTertiary = WalletTextSecondary.copy(alpha = 0.88f)
+  val textPrimary = Color(0xFF0F172A)
+  val textSecondary = Color(0xFF334155)
+  val textTertiary = Color(0xFF475569)
 
   val cardSurface = WalletSurface
   val cardSurfaceSoft = WalletAccentContainer.copy(alpha = 0.48f)

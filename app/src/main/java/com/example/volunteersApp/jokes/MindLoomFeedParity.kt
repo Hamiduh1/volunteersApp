@@ -585,7 +585,8 @@ fun MindLoomFeedPostCard(
             JokeType.LIVE_SESSION -> {
                 MindLoomLiveSessionPromoCard(
                     authorName = joke.authorName,
-                    onWatchLive = { launchLive(joke.mindLoomLiveLaunchTarget()) }
+                    onWatchLive = { launchLive(joke.mindLoomLiveLaunchTarget()) },
+                    modifier = Modifier.padding(horizontal = 10.dp)
                 )
             }
 
@@ -599,7 +600,8 @@ fun MindLoomFeedPostCard(
                             joke.authorName,
                             joke.mindLoomReplayShareToken(),
                         )
-                    }
+                    },
+                    modifier = Modifier.padding(horizontal = 10.dp)
                 )
             }
 
@@ -824,25 +826,72 @@ fun MindLoomFeedPostCard(
 
 @Composable
 private fun MindLoomFollowPill(following: Boolean, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(999.dp)
     Surface(
         modifier = Modifier
             .clip(shape)
             .clickable(onClick = onClick),
         color = if (following) Color.Transparent else MindLoomAccent,
         border = BorderStroke(
-            1.5.dp,
-            if (following) MindLoomTextPrimary else MindLoomAccent
+            1.dp,
+            if (following) MindLoomOutline else MindLoomAccent
         ),
         shape = shape
     ) {
-        Text(
-            text = if (following) "Following" else "Follow",
-            color = if (following) MindLoomTextPrimary else Color.White,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-        )
+        Box(
+            modifier = Modifier
+                .height(32.dp)
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = if (following) "Following" else "Follow",
+                color = if (following) MindLoomTextPrimary else Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun MindLoomWatchPill(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(999.dp),
+        color = Color.White,
+    ) {
+        Box(
+            modifier = Modifier
+                .height(32.dp)
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    Icons.Filled.LiveTv,
+                    contentDescription = null,
+                    tint = MindLoomTextPrimary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = label,
+                    color = MindLoomTextPrimary,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+        }
     }
 }
 
@@ -956,16 +1005,16 @@ fun MindLoomLiveSessionPromoCard(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .aspectRatio(MindLoomMediaAspectRatio),
-        shape = RoundedCornerShape(0.dp),
-        color = Color(0xFF0A0A0A),
+            .height(168.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0xFF0F172A),
         border = BorderStroke(0.dp, Color.Transparent)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
             horizontalAlignment = Alignment.Start
         ) {
             Surface(
@@ -975,31 +1024,33 @@ fun MindLoomLiveSessionPromoCard(
             ) {
                 Text(
                     text = "LIVE",
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
             Text(
-                text = "${authorName.ifBlank { "A creator" }} is live on MindLoom",
+                text = "${authorName.ifBlank { "A creator" }} is live",
                 color = Color.White,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "Join this MindLoom broadcast.",
+                color = Color.White,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.weight(1f))
-            Button(
-                onClick = onWatchLive,
-                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                    containerColor = Color.White,
-                    contentColor = Color.Black
-                ),
-                shape = RoundedCornerShape(8.dp)
-            ) {
-                Icon(Icons.Filled.LiveTv, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Watch Live", fontWeight = FontWeight.Bold)
-            }
+            MindLoomWatchPill(
+                label = "Watch",
+                onClick = onWatchLive
+            )
         }
     }
 }
@@ -1052,13 +1103,13 @@ fun MindLoomLiveReplayCard(
     } else {
         modifier
             .fillMaxWidth()
-            .aspectRatio(MindLoomMediaAspectRatio)
+            .height(168.dp)
     }
 
     Surface(
         modifier = surfaceModifier,
-        shape = RoundedCornerShape(0.dp),
-        color = Color(0xFF0A0A0A),
+        shape = if (isFullScreen) RoundedCornerShape(0.dp) else RoundedCornerShape(12.dp),
+        color = Color(0xFF0F172A),
         border = null
     ) {
         when {
@@ -1096,14 +1147,15 @@ fun MindLoomLiveReplayCard(
                                 Icons.Filled.PlayCircle,
                                 contentDescription = "Play replay",
                                 tint = Color.White,
-                                modifier = Modifier.size(56.dp)
+                                modifier = Modifier.size(40.dp)
                             )
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(8.dp))
                             Text(
                                 "Tap to play replay",
                                 color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
                             )
                         }
                     }
@@ -1125,11 +1177,24 @@ fun MindLoomLiveReplayCard(
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
                 )
                 Spacer(Modifier.height(12.dp))
-                OutlinedButton(
+                Surface(
                     onClick = { resolvePlayback(force = true) },
-                    border = BorderStroke(1.5.dp, Color.White)
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.White
                 ) {
-                    Text("Retry", color = Color.White, fontWeight = FontWeight.Bold)
+                    Box(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "Retry",
+                            color = MindLoomTextPrimary,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }

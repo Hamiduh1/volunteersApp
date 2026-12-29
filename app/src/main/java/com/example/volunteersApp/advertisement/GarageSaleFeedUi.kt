@@ -203,7 +203,8 @@ internal fun GarageSaleFeedCard(
                 Text(
                     typeLine,
                     style = MaterialTheme.typography.bodySmall,
-                    color = SponsoredA11yPalette.textSecondary,
+                    fontWeight = FontWeight.Medium,
+                    color = SponsoredA11yPalette.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -211,8 +212,9 @@ internal fun GarageSaleFeedCard(
                 if (whereLine.isNotBlank()) {
                     Text(
                         whereLine,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SponsoredA11yPalette.textTertiary,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = SponsoredA11yPalette.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -274,88 +276,85 @@ internal fun GarageSaleDiscoverTile(
     val title = sale.title.ifBlank { "Garage sale" }
     val whereLine = listOfNotNull(sale.areaLabel().takeIf { it.isNotBlank() }, distanceText).joinToString(" · ")
         .ifBlank { sale.saleTypeValue.label }
-    Surface(
+    Column(
         modifier = modifier
-            .aspectRatio(1f)
+            .fillMaxWidth()
             .alpha(if (timing == GarageSaleTiming.Ended) 0.55f else 1f)
+            .clickable(onClick = onClick)
             .semantics { contentDescription = "$title, $whereLine" },
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = typeColor.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f))
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            val thumb = sale.thumbnailUrl()
-            if (thumb != null) {
-                AsyncImage(
-                    model = thumb,
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
-            } else {
-                Icon(
-                    sale.saleTypeValue.icon(),
-                    contentDescription = null,
-                    tint = typeColor,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(28.dp)
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        androidx.compose.ui.graphics.Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
-                        )
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f),
+            shape = RoundedCornerShape(14.dp),
+            color = typeColor.copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f))
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                val thumb = sale.thumbnailUrl()
+                if (thumb != null) {
+                    AsyncImage(
+                        model = thumb,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
                     )
-            )
-            Box(modifier = Modifier.align(Alignment.TopStart).padding(6.dp)) {
-                GarageStatusBadge(timing, nowMs, compact = true)
-            }
-            if (isSaved) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .size(26.dp)
-                        .background(Color.Black.copy(alpha = 0.45f), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
+                } else {
                     Icon(
-                        Icons.Default.Bookmark,
-                        contentDescription = "Saved",
-                        tint = Color.White,
-                        modifier = Modifier.size(15.dp)
+                        sale.saleTypeValue.icon(),
+                        contentDescription = null,
+                        tint = typeColor,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(28.dp)
                     )
                 }
-            }
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .padding(8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White.copy(alpha = 0.95f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    whereLine,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.82f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Box(modifier = Modifier.align(Alignment.TopStart).padding(6.dp)) {
+                    GarageStatusBadge(timing, nowMs, compact = true)
+                }
+                if (isSaved) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(26.dp)
+                            .background(Color.Black.copy(alpha = 0.45f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.Bookmark,
+                            contentDescription = "Saved",
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
             }
         }
+        Text(
+            title,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+            color = SponsoredA11yPalette.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            whereLine,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+            color = SponsoredA11yPalette.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -660,11 +659,10 @@ internal fun GarageSaleTile(
                 }
                 Text(
                     sale.title.ifBlank { "Garage sale" },
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (ended) SponsoredA11yPalette.textSecondary else SponsoredA11yPalette.textPrimary,
-                    minLines = 2,
-                    maxLines = 2,
+                    color = SponsoredA11yPalette.textPrimary,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
@@ -673,8 +671,9 @@ internal fun GarageSaleTile(
                         sale.areaLabel().takeIf { it.isNotBlank() },
                         distanceText?.removeSuffix(" away")
                     ).joinToString(" · "),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SponsoredA11yPalette.textSecondary,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SponsoredA11yPalette.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -733,7 +732,8 @@ internal fun GarageSummaryLine(text: String?, modifier: Modifier = Modifier) {
         text,
         modifier = modifier,
         style = MaterialTheme.typography.bodySmall,
-        color = SponsoredA11yPalette.textSecondary,
+        fontWeight = FontWeight.Medium,
+        color = SponsoredA11yPalette.textPrimary,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis
     )

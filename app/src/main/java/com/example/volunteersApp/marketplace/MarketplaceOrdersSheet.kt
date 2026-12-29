@@ -109,6 +109,7 @@ fun MarketplaceOrdersSheet(
                 text = "Orders",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
+                color = MarketplaceA11yPalette.textPrimary,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
             TabRow(selectedTabIndex = tabs.indexOf(selectedTab).coerceAtLeast(0)) {
@@ -135,7 +136,7 @@ fun MarketplaceOrdersSheet(
                                 OrderRole.Admin -> "No orders waiting for review."
                             },
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MarketplaceA11yPalette.textSecondary
                         )
                     }
                 }
@@ -246,6 +247,7 @@ private fun MarketplaceOrderCard(
                         text = order.title.ifBlank { "Marketplace order" },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
+                        color = MarketplaceA11yPalette.textPrimary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -257,7 +259,7 @@ private fun MarketplaceOrderCard(
                     Text(
                         text = amount,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MarketplaceA11yPalette.textSecondary
                     )
                 }
                 Text(
@@ -280,7 +282,7 @@ private fun MarketplaceOrderCard(
                         if (order.helpMessage.isNotBlank()) append(" - ").append(order.helpMessage)
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MarketplaceA11yPalette.textSecondary
                 )
             }
 

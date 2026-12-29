@@ -38,9 +38,9 @@ val SocialInboxBackgroundAlt = Color(0xFFFFFFFF)
 /** secondarySystemBackground — card surfaces */
 val SocialInboxSurface = Color(0xFFFFFFFF)
 /** onSurface @ 87% */
-val SocialInboxInk = Color(0xFF17202A)
-/** onSurfaceVariant — #3C3C43 @ 60% */
-val SocialInboxMutedInk = Color(0xFF5F6368)
+val SocialInboxInk = Color(0xFF0F172A)
+/** Secondary copy — darkened so timestamps, previews, and helper text stay readable. */
+val SocialInboxMutedInk = Color(0xFF334155)
 /** tertiarySystemFill — #767680 @ 12% */
 val SocialInboxNeutralChip = Color(0xFFE8EEF7)
 val SocialInboxSurfaceSoft = Color(0xFFF2F2F7)

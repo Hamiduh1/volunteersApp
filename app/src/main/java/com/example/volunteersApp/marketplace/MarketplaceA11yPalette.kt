@@ -40,9 +40,9 @@ internal object MarketplaceA11yPalette {
   val accentTeal = WalletAccent
   val accentOrange = WalletActionGold
 
-  val textPrimary = WalletTextPrimary
-  val textSecondary = WalletTextSecondary
-  val textTertiary = WalletTextSecondary.copy(alpha = 0.85f)
+  val textPrimary = Color(0xFF0F172A)
+  val textSecondary = Color(0xFF334155)
+  val textTertiary = Color(0xFF475569)
 
   val priceText = WalletAccent
 

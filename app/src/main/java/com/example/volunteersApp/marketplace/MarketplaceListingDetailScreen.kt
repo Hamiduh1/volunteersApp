@@ -145,7 +145,8 @@ fun MarketplaceListingDetailScreen(
                         item.title.ifBlank { "Listing" },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        color = MarketplaceA11yPalette.textPrimary
                     )
                 },
                 navigationIcon = {
@@ -233,7 +234,10 @@ fun MarketplaceListingDetailScreen(
                                 onClick = onChatClicked,
                                 enabled = buyerActionsEnabled,
                                 modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(999.dp)
+                                shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MarketplaceA11yPalette.textPrimary
+                                )
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -478,7 +482,7 @@ private fun MarketplaceDetailMediaPager(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .size(64.dp),
-                tint = MarketplaceA11yPalette.textTertiary
+                tint = MarketplaceA11yPalette.textSecondary
             )
         } else {
             HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->

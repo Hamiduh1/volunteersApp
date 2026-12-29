@@ -284,6 +284,15 @@ fun MarketplaceScreen(
             sellerCollections.forEach { viewModel.loadSellerProfile(it.sellerId) }
         }
     }
+    LaunchedEffect(successState?.searchQuery, successState?.items?.map { it.sellerId }) {
+        if (!successState?.searchQuery.isNullOrBlank()) {
+            successState?.items.orEmpty()
+                .map { it.sellerId }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .forEach(viewModel::loadSellerProfile)
+        }
+    }
     val collectionsCount = sellerCollections.size
 
     val gradientBrush = Brush.verticalGradient(
@@ -443,7 +452,7 @@ fun MarketplaceScreen(
                         .navigationBarsPadding(),
                     contentPadding = PaddingValues(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 100.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     statusMessage?.let { msg ->
                         item(span = { GridItemSpan(maxLineSpan) }) {
@@ -802,7 +811,7 @@ private fun MarketplaceControlsCard(
                             color = if (selected) {
                                 MarketplaceA11yPalette.categoryChipText
                             } else {
-                                MarketplaceA11yPalette.textSecondary
+                                MarketplaceA11yPalette.textPrimary
                             },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -841,8 +850,9 @@ private fun MarketplaceControlsCard(
                             if (searchQuery.isEmpty()) {
                                 Text(
                                     "Search listings",
-                                    color = MarketplaceA11yPalette.textTertiary,
-                                    style = MaterialTheme.typography.bodyMedium
+                                    color = MarketplaceA11yPalette.textSecondary,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
                             BasicTextField(
@@ -866,12 +876,17 @@ private fun MarketplaceControlsCard(
                         modifier = Modifier
                             .height(40.dp)
                             .semantics { contentDescription = "Sort listings, ${sortOption.label}" },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        border = BorderStroke(1.dp, MarketplaceA11yPalette.cardBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MarketplaceA11yPalette.textPrimary
+                        )
                     ) {
                         Icon(
                             Icons.Default.Sort,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(18.dp),
+                            tint = MarketplaceA11yPalette.textPrimary
                         )
                     }
                     DropdownMenu(
@@ -880,7 +895,13 @@ private fun MarketplaceControlsCard(
                     ) {
                         MarketplaceSortOption.entries.forEach { option ->
                             DropdownMenuItem(
-                                text = { Text(option.label) },
+                                text = {
+                                    Text(
+                                        option.label,
+                                        color = MarketplaceA11yPalette.textPrimary,
+                                        fontWeight = if (option == sortOption) FontWeight.SemiBold else FontWeight.Medium
+                                    )
+                                },
                                 onClick = {
                                     onSortSelected(option)
                                     sortExpanded = false
@@ -902,7 +923,12 @@ private fun MarketplaceControlsCard(
                 ) {
                     Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Refresh location for nearest sort", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        "Refresh location for nearest sort",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MarketplaceA11yPalette.textPrimary
+                    )
                 }
             }
         }
@@ -937,7 +963,7 @@ private fun MarketplaceBrowseLayoutToggle(
                         .fillMaxWidth()
                         .padding(horizontal = 4.dp, vertical = 6.dp),
                     style = MaterialTheme.typography.labelMedium,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (isSelected) MarketplaceA11yPalette.textPrimary else MarketplaceA11yPalette.textSecondary,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
@@ -1588,7 +1614,7 @@ private fun ListingMediaPager(
                     imageVector = Icons.Default.Storefront,
                     contentDescription = null,
                     modifier = Modifier.size(56.dp),
-                    tint = MarketplaceA11yPalette.textTertiary
+                    tint = MarketplaceA11yPalette.textSecondary
                 )
             }
         } else {

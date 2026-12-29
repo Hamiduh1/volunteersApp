@@ -640,7 +640,7 @@ internal fun DatingSwipeCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     profile.displayNameWithAge(),
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
                     maxLines = 1,
@@ -671,8 +671,9 @@ internal fun DatingSwipeCard(
                 if (workLine.isNotBlank()) {
                     Text(
                         workLine,
-                        color = Color.White.copy(alpha = 0.9f),
-                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -695,14 +696,16 @@ internal fun DatingSwipeCard(
                     prompt != null -> Text(
                         "${prompt.question}: ${prompt.answer}",
                         color = Color.White,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     profile.bio.isNotBlank() -> Text(
                         profile.bio,
                         color = Color.White,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

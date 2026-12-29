@@ -3,6 +3,7 @@ package com.example.volunteersApp.advertisement
 import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
@@ -112,8 +114,9 @@ internal fun BulletinAdCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val primary = if (bold) Color.White else if (ad.isResolved) SponsoredA11yPalette.textSecondary else SponsoredA11yPalette.textPrimary
-    val secondary = if (bold) Color.White.copy(alpha = 0.82f) else SponsoredA11yPalette.textSecondary
+    val primary = if (bold) Color.White else SponsoredA11yPalette.textPrimary
+    val secondary = if (bold) Color.White else SponsoredA11yPalette.textSecondary
+    val cardLineStyle = MaterialTheme.typography.bodySmall
     val accent = if (bold) Color.White else ad.bulletinTint
     val photo = ad.bulletinPhotos().firstOrNull()?.url
     Surface(
@@ -187,18 +190,39 @@ internal fun BulletinAdCard(
                         textDecoration = if (ad.isResolved) TextDecoration.LineThrough else TextDecoration.None
                     )
                     if (ad.bulletinSnippet.isNotEmpty()) {
-                        Text(ad.bulletinSnippet, style = MaterialTheme.typography.bodyMedium, color = secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            ad.bulletinSnippet,
+                            style = cardLineStyle,
+                            fontWeight = FontWeight.Medium,
+                            color = secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     ad.bulletinLocation?.let { place ->
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Icon(Icons.Default.LocationOn, contentDescription = null, tint = primary, modifier = Modifier.size(14.dp))
-                            Text(place, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                place,
+                                style = cardLineStyle,
+                                fontWeight = FontWeight.Medium,
+                                color = primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                     ad.bulletinWhenText?.let { whenText ->
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Icon(Icons.Default.CalendarMonth, contentDescription = null, tint = secondary, modifier = Modifier.size(14.dp))
-                            Text(whenText, style = MaterialTheme.typography.bodySmall, color = secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                whenText,
+                                style = cardLineStyle,
+                                fontWeight = FontWeight.Medium,
+                                color = secondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -265,7 +289,7 @@ internal fun SponsoredAdMediaDiscoverRow(
     onOpen: (Advertisement) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         tiles.forEach { tile ->
             SponsoredMediaDiscoverTile(
                 title = tile.ad.title.ifBlank { "Ad" },
@@ -286,7 +310,7 @@ internal fun SponsoredGarageMediaDiscoverRow(
     onOpen: (GarageSale) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         tiles.forEach { tile ->
             SponsoredMediaDiscoverTile(
                 title = tile.sale.title.ifBlank { "Garage sale" },
@@ -310,35 +334,82 @@ private fun SponsoredMediaDiscoverTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
+    Column(
         modifier = modifier
-            .aspectRatio(1f)
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
             .semantics { contentDescription = "$title, $subtitle" },
-        onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        color = SponsoredA11yPalette.accentAds.copy(alpha = 0.14f)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Box(Modifier.fillMaxSize()) {
-            if (imageUrl != null) {
-                AsyncImage(model = imageUrl, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            } else {
-                Icon(
-                    if (isVideo) Icons.Default.PlayCircle else Icons.Default.Campaign,
-                    contentDescription = null,
-                    tint = SponsoredA11yPalette.accentAds,
-                    modifier = Modifier.align(Alignment.Center).size(28.dp)
-                )
-            }
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))))
-            )
-            Column(Modifier.align(Alignment.BottomStart).padding(8.dp)) {
-                Text(title, color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(subtitle, color = Color.White.copy(alpha = 0.82f), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f),
+            shape = RoundedCornerShape(14.dp),
+            color = SponsoredA11yPalette.cardSurfaceSoft,
+            border = BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f))
+        ) {
+            Box(Modifier.fillMaxSize()) {
+                if (imageUrl != null) {
+                    AsyncImage(
+                        model = imageUrl,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                } else {
+                    Icon(
+                        if (isVideo) Icons.Default.PlayCircle else Icons.Default.Campaign,
+                        contentDescription = null,
+                        tint = SponsoredA11yPalette.textSecondary,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(28.dp)
+                    )
+                }
+                if (isVideo) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                            .size(22.dp),
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.55f)
+                    ) {
+                        Icon(
+                            Icons.Default.PlayCircle,
+                            contentDescription = "Video",
+                            tint = Color.White,
+                            modifier = Modifier
+                                .padding(3.dp)
+                                .size(16.dp)
+                        )
+                    }
+                }
             }
         }
+        Text(
+            title,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+            color = SponsoredA11yPalette.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            subtitle,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+            color = SponsoredA11yPalette.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -372,7 +443,7 @@ internal fun SponsoredLoopNavigatorCard(
                 }
                 Column(Modifier.weight(1f)) {
                     Text(title, color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                    Text(subtitle, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                    Text(subtitle, color = Color.White, style = MaterialTheme.typography.bodySmall, maxLines = 2)
                 }
                 Surface(shape = RoundedCornerShape(999.dp), color = Color.White.copy(alpha = 0.18f)) {
                     Text(countText, modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp), color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)

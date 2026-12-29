@@ -1005,7 +1005,7 @@ private fun SponsoredHubScreen(
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (section.id == "urgent") Color(0xFFDC2626) else SponsoredA11yPalette.textSecondary
+                                    color = if (section.id == "urgent") Color(0xFFDC2626) else SponsoredA11yPalette.textPrimary
                                 )
                             }
                             items(section.ads, key = { ad -> "board_ad_${ad.id.ifBlank { ad.title }}" }) { ad ->
@@ -1188,7 +1188,7 @@ private fun GarageBrowseModeSelector(
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                             color = if (isSelected) SponsoredA11yPalette.textPrimary else SponsoredA11yPalette.textSecondary
                         )
                     }
@@ -1404,7 +1404,11 @@ private fun SponsoredSearchBar(
         singleLine = true,
         label = { Text("Search") },
         placeholder = {
-            Text(placeholder, color = SponsoredA11yPalette.textTertiary)
+            Text(
+                placeholder,
+                color = SponsoredA11yPalette.textSecondary,
+                fontWeight = FontWeight.Medium
+            )
         },
         leadingIcon = {
             Icon(
@@ -1659,13 +1663,32 @@ private fun SponsoredDiscoverSkeletonGrid(modifier: Modifier = Modifier) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 repeat(3) {
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .aspectRatio(1f),
-                        shape = RoundedCornerShape(12.dp),
-                        color = SponsoredA11yPalette.cardSurfaceSoft
-                    ) {}
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(1f),
+                            shape = RoundedCornerShape(14.dp),
+                            color = SponsoredA11yPalette.cardSurfaceSoft
+                        ) {}
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.86f)
+                                .height(10.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(SponsoredA11yPalette.cardSurfaceSoft)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.62f)
+                                .height(10.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(SponsoredA11yPalette.cardSurfaceSoft)
+                        )
+                    }
                 }
             }
         }
@@ -1707,66 +1730,63 @@ private fun SponsoredAdDiscoverTile(
     }?.url ?: media.firstOrNull { it.url.isNotBlank() }?.url
     val title = advertisement.title.ifBlank { "Ad" }
     val advertiser = advertisement.sponsor.ifBlank { "Volunteer App Partner" }
-    Surface(
+    Column(
         modifier = modifier
-            .aspectRatio(1f)
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
             .semantics { contentDescription = "$title, $advertiser" },
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = SponsoredA11yPalette.accentAds.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f))
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            if (cover != null) {
-                AsyncImage(
-                    model = cover,
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
-            } else {
-                Icon(
-                    Icons.Default.Campaign,
-                    contentDescription = null,
-                    tint = SponsoredA11yPalette.accentAds,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(28.dp)
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
-                        )
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f),
+            shape = RoundedCornerShape(14.dp),
+            color = SponsoredA11yPalette.cardSurfaceSoft,
+            border = BorderStroke(1.dp, Color.Black.copy(alpha = 0.06f))
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (cover != null) {
+                    AsyncImage(
+                        model = cover,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
                     )
-            )
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .padding(8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White.copy(alpha = 0.95f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    advertiser,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.82f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                } else {
+                    Icon(
+                        Icons.Default.Campaign,
+                        contentDescription = null,
+                        tint = SponsoredA11yPalette.textSecondary,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(28.dp)
+                    )
+                }
             }
         }
+        Text(
+            title,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+            color = SponsoredA11yPalette.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            advertiser,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+            color = SponsoredA11yPalette.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1813,12 +1833,14 @@ private fun SponsoredRefreshRow(
                 Text(
                     text = "Updated",
                     style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
                     color = SponsoredA11yPalette.textSecondary
                 )
                 Text(
                     text = updatedLine,
                     style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.SemiBold,
+                    color = SponsoredA11yPalette.textPrimary
                 )
             }
             TextButton(
@@ -2397,7 +2419,9 @@ internal fun SponsoredAdCard(
                                 text = "Sponsored by ${advertisement.sponsor.ifBlank { "Volunteer App Partner" }}",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = SponsoredA11yPalette.textSecondary
+                                color = SponsoredA11yPalette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -2462,7 +2486,7 @@ internal fun SponsoredAdCard(
                     Text(
                         text = advertisement.description,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = SponsoredA11yPalette.textSecondary,
+                        color = SponsoredA11yPalette.textPrimary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -2474,7 +2498,7 @@ internal fun SponsoredAdCard(
                         Text(
                             text = advertisement.description.ifBlank { "No description available." },
                             style = MaterialTheme.typography.bodyLarge,
-                            color = SponsoredA11yPalette.textSecondary
+                            color = SponsoredA11yPalette.textPrimary
                         )
 
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

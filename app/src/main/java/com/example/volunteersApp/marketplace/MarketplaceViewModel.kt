@@ -129,6 +129,20 @@ class MarketplaceViewModel : ViewModel() {
                 )
             }.onSuccess { profile ->
                 _sellerProfiles.update { it + (id to profile) }
+                _uiState.update { current ->
+                    if (current is MarketplaceUiState.Success && current.searchQuery.isNotBlank()) {
+                        current.copy(
+                            filteredItems = applyFilters(
+                                current.items,
+                                current.selectedCategory,
+                                current.searchQuery,
+                                current.sortOption
+                            )
+                        )
+                    } else {
+                        current
+                    }
+                }
             }.onFailure {
                 sellerProfileRequests.remove(id)
                 Log.w(TAG, "loadSellerProfile failed", it)
@@ -1578,8 +1592,13 @@ class MarketplaceViewModel : ViewModel() {
                         add(item.title)
                         add(item.description)
                         add(item.sellerName)
+                        _sellerProfiles.value[item.sellerId]?.name?.let { add(it) }
                         add(item.category)
                         add(item.locationName)
+                        item.condition?.let { condition ->
+                            add(condition)
+                            MarketplaceCondition.fromValue(condition)?.label?.let { add(it) }
+                        }
                     }
                         .joinToString(" ")
                         .lowercase(Locale.getDefault())

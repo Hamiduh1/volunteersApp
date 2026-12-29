@@ -242,7 +242,7 @@ fun ModernConversationItem(
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         color = SocialInboxSurface,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
@@ -250,7 +250,7 @@ fun ModernConversationItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ConversationAvatar(
@@ -271,7 +271,7 @@ fun ModernConversationItem(
                 ) {
                     Text(
                         text = conversation.otherParticipantName.ifBlank { "Conversation" },
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.bodyMedium,
                         fontWeight = if (conversation.isUnread) FontWeight.Bold else FontWeight.SemiBold,
                         color = WaInk,
                         maxLines = 1,
@@ -282,9 +282,9 @@ fun ModernConversationItem(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = dateLabel,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.bodySmall,
                             color = if (conversation.isUnread) WaGreenDark else WaMeta,
-                            fontWeight = if (conversation.isUnread) FontWeight.SemiBold else FontWeight.Normal,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                         )
                     }
@@ -314,13 +314,13 @@ fun ModernConversationItem(
                     }
                     Text(
                         text = preview,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = when {
                             callPreview?.isMissed == true -> WaRed
                             conversation.isUnread -> WaInk
                             else -> WaMeta
                         },
-                        fontWeight = if (conversation.isUnread) FontWeight.Medium else FontWeight.Normal,
+                        fontWeight = if (conversation.isUnread) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -346,20 +346,20 @@ fun ModernConversationItem(
 
             if (!conversation.isGroup) {
                 Spacer(Modifier.width(4.dp))
-                IconButton(onClick = onVideoCall, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onVideoCall, modifier = Modifier.size(32.dp)) {
                     Icon(
                         imageVector = Icons.Default.Videocam,
                         contentDescription = "Video call",
                         tint = WaIcon,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
-                IconButton(onClick = onAudioCall, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = onAudioCall, modifier = Modifier.size(32.dp)) {
                     Icon(
                         imageVector = Icons.Default.Call,
                         contentDescription = "Voice call",
                         tint = WaIcon,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
@@ -433,50 +433,62 @@ private fun GroupQuickActionsCard(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         color = WaGreen.copy(alpha = 0.10f),
         tonalElevation = 0.dp,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 imageVector = Icons.Default.Groups,
                 contentDescription = null,
                 tint = WaGreenDark,
-                modifier = Modifier.size(28.dp),
+                modifier = Modifier.size(22.dp),
             )
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Start a group chat",
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
+                    color = SocialInboxInk,
                 )
                 Text(
                     text = "Coordinate with multiple people at once",
                     style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
                     color = SocialInboxMutedInk,
                 )
             }
-            FilledTonalButton(
+            Surface(
                 onClick = onCreateGroup,
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = WaGreenDark,
-                    contentColor = Color.White,
-                ),
+                shape = RoundedCornerShape(999.dp),
+                color = WaGreenDark,
             ) {
-                Icon(
-                    imageVector = Icons.Default.GroupAdd,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text("Create")
+                Row(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.GroupAdd,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        "Create",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
         }
     }
@@ -631,12 +643,12 @@ internal fun CreateGroupDialog(
 @Composable
 private fun EmptyChatsPlaceholder(modifier: Modifier = Modifier.fillMaxSize()) {
     Column(
-        modifier = modifier.padding(32.dp),
+        modifier = modifier.padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Surface(
-            modifier = Modifier.size(120.dp),
+            modifier = Modifier.size(56.dp),
             color = WaGreen.copy(alpha = 0.12f),
             shape = CircleShape
         ) {
@@ -644,20 +656,22 @@ private fun EmptyChatsPlaceholder(modifier: Modifier = Modifier.fillMaxSize()) {
                 Icon(
                     imageVector = Icons.Default.ModeComment,
                     contentDescription = null,
-                    modifier = Modifier.size(60.dp),
+                    modifier = Modifier.size(28.dp),
                     tint = WaGreenDark
                 )
             }
         }
-        Spacer(Modifier.height(32.dp))
+        Spacer(Modifier.height(12.dp))
         Text(
             text = "No conversations yet",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.ExtraBold
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = SocialInboxInk,
         )
         Text(
             text = "Start a new conversation to connect with volunteers and organizers.",
-            style = MaterialTheme.typography.bodyLarge,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
             color = SocialInboxMutedInk,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 8.dp)

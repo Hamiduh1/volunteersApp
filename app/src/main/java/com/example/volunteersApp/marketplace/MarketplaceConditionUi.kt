@@ -73,7 +73,7 @@ internal fun MarketplaceConditionPicker(
                         selectedLabelColor = MarketplaceA11yPalette.categoryChipText,
                         selectedLeadingIconColor = MarketplaceA11yPalette.categoryChipText,
                         containerColor = MarketplaceA11yPalette.chipUnselectedBackground,
-                        labelColor = MarketplaceA11yPalette.textSecondary
+                        labelColor = MarketplaceA11yPalette.textPrimary
                     ),
                     border = FilterChipDefaults.filterChipBorder(
                         enabled = true,

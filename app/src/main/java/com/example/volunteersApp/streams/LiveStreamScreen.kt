@@ -944,12 +944,12 @@ private fun SessionEndedOverlay(
                     if (canWatchReplay) {
                         LiveAccentButton(
                             onClick = onWatchReplay,
-                            modifier = Modifier.fillMaxWidth().height(42.dp),
-                            shape = RoundedCornerShape(21.dp),
+                            modifier = Modifier.height(32.dp),
+                            shape = RoundedCornerShape(999.dp),
                         ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Watch replay", fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Watch", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                         }
                     }
             if (isHost) {

@@ -351,96 +351,80 @@ internal fun DatingLikesYouGrid(
         }
         items(likes, key = { it.senderId }) { like ->
             val inFlight = like.senderId in inFlightIds
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = DateA11yPalette.photoPlaceholder,
-                border = if (like.isSuperLike) BorderStroke(2.dp, SwipeSuperLikeColor) else null,
-                shadowElevation = 2.dp
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(3f / 4f)
-                        .clickable { onOpenProfile(like.senderId) }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = DateA11yPalette.photoPlaceholder,
+                    border = if (like.isSuperLike) BorderStroke(2.dp, SwipeSuperLikeColor) else null,
                 ) {
-                    AsyncImageDisplayUrl(
-                        rawUrl = like.senderPhotoUrl,
-                        contentDescription = "${like.senderName} photo",
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop
-                    )
-                    if (like.isSuperLike) {
-                        Icon(
-                            Icons.Default.Star,
-                            contentDescription = "Super Liked you",
-                            tint = Color.White,
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(8.dp)
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .background(SwipeSuperLikeColor)
-                                .padding(4.dp)
-                        )
-                    }
-                    Column(
+                    Box(
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f))))
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .aspectRatio(1f)
+                            .clickable { onOpenProfile(like.senderId) }
                     ) {
-                        Text(
-                            like.senderName,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                        AsyncImageDisplayUrl(
+                            rawUrl = like.senderPhotoUrl,
+                            contentDescription = "${like.senderName} photo",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
                         )
-                        commentsBySender[like.senderId]?.let { comment ->
-                            Text(
-                                "\u201C${comment.text}\u201D",
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
+                        if (like.isSuperLike) {
+                            Icon(
+                                Icons.Default.Star,
+                                contentDescription = "Super Liked you",
+                                tint = Color.White,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(Color.White.copy(alpha = 0.18f))
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(SwipeSuperLikeColor)
+                                    .padding(3.dp)
                             )
                         }
-                        like.timestamp?.let { likedAt ->
-                            Text(
-                                (if (like.isSuperLike) "Super Liked you " else "Liked you ") +
-                                    DateUtils.getRelativeTimeSpanString(
-                                        likedAt.time,
-                                        System.currentTimeMillis(),
-                                        DateUtils.MINUTE_IN_MILLIS
-                                    ).toString().replaceFirstChar { c -> c.lowercase() },
-                                color = Color.White.copy(alpha = 0.85f),
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalIconButton(
-                                onClick = { onPass(like) },
-                                enabled = !inFlight,
-                                modifier = Modifier.size(44.dp)
-                            ) {
-                                Icon(Icons.Default.Close, contentDescription = "Pass on ${like.senderName}", tint = PassRed)
-                            }
-                            FilledTonalIconButton(
-                                onClick = { onLikeBack(like) },
-                                enabled = canLikeBack && !inFlight,
-                                modifier = Modifier.size(44.dp)
-                            ) {
-                                Icon(Icons.Default.Favorite, contentDescription = "Like ${like.senderName} back", tint = LikeGreen)
-                            }
-                        }
+                    }
+                }
+                Text(
+                    like.senderName,
+                    color = DateA11yPalette.textPrimary,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    if (like.isSuperLike) "Super Liked you" else "Liked you",
+                    color = DateA11yPalette.textPrimary,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                commentsBySender[like.senderId]?.let { comment ->
+                    Text(
+                        "\u201C${comment.text}\u201D",
+                        color = DateA11yPalette.textPrimary,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalIconButton(
+                        onClick = { onPass(like) },
+                        enabled = !inFlight,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Pass on ${like.senderName}", tint = PassRed, modifier = Modifier.size(16.dp))
+                    }
+                    FilledTonalIconButton(
+                        onClick = { onLikeBack(like) },
+                        enabled = canLikeBack && !inFlight,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(Icons.Default.Favorite, contentDescription = "Like ${like.senderName} back", tint = LikeGreen, modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -670,14 +654,21 @@ internal fun DatingPeopleRow(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         profile.displayNameWithAge(),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
                         color = DateA11yPalette.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     if (profile.country.isNotBlank()) {
-                        Text(profile.country, style = MaterialTheme.typography.bodySmall, color = DateA11yPalette.textSecondary)
+                        Text(
+                            profile.country,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = DateA11yPalette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         DatingStatusBadge(status)
@@ -696,20 +687,36 @@ internal fun DatingPeopleRow(
                 }
             }
             if (status == DatingRelationStatus.Matched) {
-                FilledTonalButton(onClick = onMessage, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(datingMatchChatLabel(matchChatId))
+                Button(
+                    onClick = onMessage,
+                    modifier = Modifier.height(32.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = DateA11yPalette.accentDiscover,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text(datingMatchChatLabel(matchChatId), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             } else {
                 Button(
                     onClick = onInvite,
                     enabled = canInvite && !inFlight && status != DatingRelationStatus.Liked,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.height(32.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = DateA11yPalette.accentDiscover,
+                        contentColor = Color.White
+                    )
                 ) {
                     Text(
                         if (!inFlight && status == DatingRelationStatus.None && (likedYou || superLikedYou)) "Like back"
-                        else datingInviteLabel(status, inFlight)
+                        else datingInviteLabel(status, inFlight),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
                     )
                 }
             }
@@ -785,39 +792,43 @@ internal fun DatingPhotoGridTile(
     onOpen: () -> Unit,
 ) {
     val profile = entry.profile
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(1f)
-            .clip(RoundedCornerShape(10.dp))
-            .background(DateA11yPalette.photoPlaceholder)
-            .clickable(onClickLabel = "Open ${profile.name}'s profile", onClick = onOpen)
+            .clickable(onClickLabel = "Open ${profile.name}'s profile", onClick = onOpen),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        AsyncImageDisplayUrl(
-            rawUrl = entry.url,
-            contentDescription = "${profile.name} photo ${entry.index + 1}",
-            modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Crop
-        )
-        if (status == DatingRelationStatus.Matched || status == DatingRelationStatus.Liked) {
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(5.dp)
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(status.badgeColor())
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(DateA11yPalette.photoPlaceholder)
+        ) {
+            AsyncImageDisplayUrl(
+                rawUrl = entry.url,
+                contentDescription = "${profile.name} photo ${entry.index + 1}",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
             )
+            if (status == DatingRelationStatus.Matched || status == DatingRelationStatus.Liked) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp)
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(status.badgeColor())
+                )
+            }
         }
         Text(
             profile.name.ifBlank { "Member" },
             modifier = Modifier
-                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))))
-                .padding(horizontal = 6.dp, vertical = 5.dp),
-            color = Color.White,
-            style = MaterialTheme.typography.labelMedium,
+                .padding(horizontal = 2.dp),
+            color = DateA11yPalette.textPrimary,
+            style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -982,10 +993,10 @@ internal fun DatingProfileFullScreen(
                     }
 
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(profile.displayNameWithAge(), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                        Text(profile.displayNameWithAge(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = DateA11yPalette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val workLine = listOf(profile.jobTitle, profile.school).filter { it.isNotBlank() }.joinToString(" · ")
                         if (workLine.isNotBlank()) {
-                            Text(workLine, style = MaterialTheme.typography.bodyMedium, color = DateA11yPalette.textSecondary)
+                            Text(workLine, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = DateA11yPalette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
 

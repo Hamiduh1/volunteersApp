@@ -100,6 +100,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -187,7 +188,7 @@ private val DateHubHighlightGradient = listOf(
     Color(0xFFFDF3D8)
 )
 private val DateHubInk = Color(0xFF16263F)
-private val DateHubMutedInk = Color(0xFF314A6B)
+private val DateHubMutedInk = Color(0xFF334155)
 
 /** Colorblind-friendly accents (blue + orange separation). */
 private val DateHubDatingLoopAccent = Color(0xFF0072B2)
@@ -830,7 +831,7 @@ private fun DateHubHeroCard(
             .clip(heroShape)
             .background(heroBrush)
             .border(1.dp, Color(0xFFC7D9F4), heroShape)
-            .padding(20.dp)
+            .padding(14.dp)
     ) {
         if (isStaffExempt) {
             Surface(
@@ -849,7 +850,7 @@ private fun DateHubHeroCard(
             }
         }
         Column(
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
                 text = "ADULTS ONLY - COMMUNITY MATCHING",
@@ -859,7 +860,7 @@ private fun DateHubHeroCard(
             )
             Text(
                 text = "Dating Hub",
-                style = MaterialTheme.typography.headlineSmall,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = DateHubInk,
                 modifier = Modifier.semantics { heading() }
@@ -1397,8 +1398,7 @@ private fun DatingLoopScreen(
     var showFilters by remember { mutableStateOf(false) }
     var showMatchesSheet by remember { mutableStateOf(false) }
     var showHeaderMenu by remember { mutableStateOf(false) }
-    val modernLayout = uiState.browseLayout != DatingBrowseLayout.Discover ||
-        uiState.datingLoopTab == DatingLoopTab.LikesYou
+    val modernLayout = true
     val fullScreenDeck = modernLayout &&
         uiState.browseLayout == DatingBrowseLayout.Swipe &&
         uiState.datingLoopTab != DatingLoopTab.LikesYou
@@ -1445,13 +1445,14 @@ private fun DatingLoopScreen(
                         Text(
                             "Discover",
                             color = DateA11yPalette.textPrimary,
-                                style = MaterialTheme.typography.titleLarge,
+                                style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                             Text(
                                 "Dating Loop",
                                 color = DateA11yPalette.textSecondary,
-                                style = MaterialTheme.typography.labelSmall
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     },
@@ -1625,7 +1626,7 @@ private fun DatingLoopScreen(
                                             else Modifier
                                         )
                                         .clip(RoundedCornerShape(18.dp))
-                                        .background(Brush.horizontalGradient(listOf(Color(0xFFE5486B), Color(0xFF7B3FC4))))
+                                        .background(Brush.horizontalGradient(listOf(DateA11yPalette.accentDiscover, DateA11yPalette.accentDiscoverLight)))
                                         .clickable(onClickLabel = "Create your dating profile", onClick = onOpenProfile)
                                 ) {
                                     Row(
@@ -1642,7 +1643,7 @@ private fun DatingLoopScreen(
                                             Text(
                                                 "Add photos and a bio so you can start liking people",
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = Color.White.copy(alpha = 0.9f)
+                                                color = Color.White
                                             )
                                         }
                                         Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, tint = Color.White)
@@ -1695,11 +1696,24 @@ private fun DatingLoopScreen(
                                     OutlinedTextField(
                                         value = filters.searchQuery,
                                         onValueChange = onSearchQueryChange,
-                                        placeholder = { Text("Search by name, bio, or country") },
-                                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                        placeholder = {
+                                            Text(
+                                                "Search by name, bio, or country",
+                                                color = DateA11yPalette.textSecondary,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        },
+                                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = DateA11yPalette.textPrimary) },
                                         singleLine = true,
-                                        shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier.fillMaxWidth()
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedTextColor = DateA11yPalette.textPrimary,
+                                            unfocusedTextColor = DateA11yPalette.textPrimary,
+                                            focusedPlaceholderColor = DateA11yPalette.textSecondary,
+                                            unfocusedPlaceholderColor = DateA11yPalette.textSecondary,
+                                            cursorColor = DateA11yPalette.accentDiscover
+                                        )
                                     )
                                 }
                                 item(key = "people_header") {

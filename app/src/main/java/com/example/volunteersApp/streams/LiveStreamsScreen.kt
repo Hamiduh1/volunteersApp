@@ -56,11 +56,9 @@ import androidx.compose.material.icons.filled.Search
 
 import androidx.compose.material.icons.filled.Visibility
 
-import androidx.compose.material3.ButtonDefaults
 
 import androidx.compose.material3.CircularProgressIndicator
 
-import androidx.compose.material3.ElevatedButton
 
 import androidx.compose.material3.ExperimentalMaterial3Api
 
@@ -286,7 +284,7 @@ private fun LiveStreamsContent(
 
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
 
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
 
     ) {
 
@@ -572,167 +570,74 @@ fun ModernStreamCard(
 
     ) {
 
-        if (!session.isLive) {
-            Row(
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LiveFeedThumbnail(
+                session = session,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                LiveFeedThumbnail(
+                    .width(112.dp)
+                    .height(64.dp),
+                compact = true,
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = session.title.ifBlank { "Live Session" },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = LiveStudioInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = liveFeedMetaLine(session, isOwnStream = currentUserId == session.hostId),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = LiveStudioMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(6.dp))
+                StreamActionButton(
                     session = session,
-                    modifier = Modifier
-                        .width(112.dp)
-                        .height(64.dp),
+                    onOpenFullScreen = onOpenFullScreen,
+                    onWatchReplay = onWatchReplay,
+                    onRequestJoin = onRequestJoin,
+                    isRequestPending = isRequestPending,
+                    isJoined = isJoined,
+                    isReplayLoading = isReplayLoading,
+                    canOpenLive = canOpenLive,
+                    canWatchReplay = canWatchReplay,
                     compact = true,
                 )
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = session.title.ifBlank { "Live Session" },
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = LiveStudioInk,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = liveFeedMetaLine(session, isOwnStream = currentUserId == session.hostId),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LiveStudioMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    StreamActionButton(
-                        session = session,
-                        onOpenFullScreen = onOpenFullScreen,
-                        onWatchReplay = onWatchReplay,
-                        onRequestJoin = onRequestJoin,
-                        isRequestPending = isRequestPending,
-                        isJoined = isJoined,
-                        isReplayLoading = isReplayLoading,
-                        canOpenLive = canOpenLive,
-                        canWatchReplay = canWatchReplay,
-                        compact = true,
-                    )
+            }
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "More options", tint = LiveStudioInk)
                 }
-                Box {
-                    IconButton(onClick = { menuOpen = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "More options", tint = LiveStudioInk)
-                    }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        if (shareUrl != null) {
-                            DropdownMenuItem(
-                                text = { Text("Share") },
-                                leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
-                                onClick = {
-                                    menuOpen = false
-                                    shareSheetUrl = shareUrl
-                                },
-                            )
-                        } else {
-                            DropdownMenuItem(
-                                text = { Text("Sharing is limited by the host") },
-                                enabled = false,
-                                onClick = {},
-                            )
-                        }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    if (shareUrl != null) {
+                        DropdownMenuItem(
+                            text = { Text("Share", color = LiveStudioInk, fontWeight = FontWeight.Medium) },
+                            leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                shareSheetUrl = shareUrl
+                            },
+                        )
+                    } else {
+                        DropdownMenuItem(
+                            text = { Text("Sharing is limited by the host") },
+                            enabled = false,
+                            onClick = {},
+                        )
                     }
                 }
             }
-        } else {
-        Column {
-
-            LiveFeedThumbnail(session = session)
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, top = 12.dp),
-                verticalAlignment = Alignment.Top,
-            ) {
-                LiveHostAvatar(
-                    name = session.hostName,
-                    photoUrl = session.hostProfilePicUrl,
-                    size = 36.dp,
-                    placeholderBrush = Brush.linearGradient(
-                        listOf(Color(0xFF374151), Color(0xFF1F2937)),
-                    ),
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = session.title.ifBlank { "Live Session" },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = LiveStudioInk,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = liveFeedMetaLine(session, isOwnStream = currentUserId == session.hostId),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LiveStudioMuted,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Box {
-                    IconButton(onClick = { menuOpen = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "More options", tint = LiveStudioInk)
-                    }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        if (shareUrl != null) {
-                            DropdownMenuItem(
-                                text = { Text("Share") },
-                                leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
-                                onClick = {
-                                    menuOpen = false
-                                    shareSheetUrl = shareUrl
-                                },
-                            )
-                        } else {
-                            DropdownMenuItem(
-                                text = { Text("Sharing is limited by the host") },
-                                enabled = false,
-                                onClick = {},
-                            )
-                        }
-                    }
-                }
-            }
-
-            Column(modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 12.dp)) {
-
-
-
-                StreamActionButton(
-
-                    session = session,
-
-                    onOpenFullScreen = onOpenFullScreen,
-
-                    onWatchReplay = onWatchReplay,
-
-                    onRequestJoin = onRequestJoin,
-
-                    isRequestPending = isRequestPending,
-
-                    isJoined = isJoined,
-
-                    isReplayLoading = isReplayLoading,
-
-                    canOpenLive = canOpenLive,
-
-                    canWatchReplay = canWatchReplay,
-
-                )
-
-            }
-
-        }
         }
 
     }
@@ -779,26 +684,24 @@ private fun LiveFeedThumbnail(
                 listOf(Color(0xFF374151), Color(0xFF1F2937)),
             ),
         )
-        if (!compact) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(10.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                when {
-                    session.isLive -> LiveFeedLiveBadge()
-                    session.isArchiveReady -> LiveThumbnailChip("REPLAY")
-                    session.isArchiveProcessing -> LiveThumbnailChip("PROCESSING")
-                    session.isScheduled -> LiveThumbnailChip("UPCOMING")
-                    else -> LiveThumbnailChip("ENDED")
-                }
-                if (session.viewAccessMode != LiveViewAccessMode.PUBLIC) {
-                    LiveThumbnailChip(session.viewAccessMode.labelShort)
-                }
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(if (compact) 4.dp else 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            when {
+                session.isLive -> LiveFeedLiveBadge()
+                session.isArchiveReady -> LiveThumbnailChip("REPLAY")
+                session.isArchiveProcessing -> LiveThumbnailChip("PROCESSING")
+                session.isScheduled -> LiveThumbnailChip("UPCOMING")
+                else -> LiveThumbnailChip("ENDED")
+            }
+            if (!compact && session.viewAccessMode != LiveViewAccessMode.PUBLIC) {
+                LiveThumbnailChip(session.viewAccessMode.labelShort)
             }
         }
-        if (session.isLive) {
+        if (session.isLive && !compact) {
             Surface(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -918,143 +821,97 @@ private fun StreamActionButton(
 
 ) {
 
-    if (onRequestJoin != null) {
-
-        // Like YouTube, watching never depends on the stage request.
-        if (session.isLive && canOpenLive) {
-            ElevatedButton(
-                onClick = onOpenFullScreen,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.elevatedButtonColors(
-                    containerColor = LiveStudioInk,
-                    contentColor = Color.White,
-                ),
-            ) {
-                Text("Watch live", fontWeight = FontWeight.SemiBold)
-            }
-            Spacer(Modifier.height(8.dp))
-        }
-
-        ElevatedButton(
-
-            onClick = {
-
-                if (!isRequestPending && !isJoined) onRequestJoin(session)
-
-            },
-
-            enabled = !isRequestPending && !isJoined,
-
-            modifier = Modifier.fillMaxWidth(),
-
-            shape = RoundedCornerShape(12.dp),
-
-            colors = ButtonDefaults.elevatedButtonColors(
-
-                containerColor = LiveStudioInk,
-
-                contentColor = Color.White,
-
-            ),
-
-        ) {
-
-            when {
-
-                isJoined -> Text("Joined", fontWeight = FontWeight.SemiBold)
-
-                isRequestPending -> Text("Requesting...", fontWeight = FontWeight.SemiBold)
-
-                else -> Text("Request to join stage", fontWeight = FontWeight.SemiBold)
-
-            }
-
-        }
-
-        return
-
+    val watchLabel = when {
+        session.isLive && !canOpenLive -> "Restricted"
+        session.isArchiveReady && !canWatchReplay -> "Private"
+        session.isLive -> "Watch"
+        session.isArchiveReady -> "Replay"
+        else -> "Ended"
     }
-
-
-
     val watchEnabled = (session.isLive && canOpenLive) ||
         (session.isArchiveReady && !isReplayLoading && canWatchReplay)
 
-    ElevatedButton(
-
-        onClick = {
-
-            when {
-
-                session.isLive && canOpenLive -> onOpenFullScreen()
-
-                session.isArchiveReady && canWatchReplay -> onWatchReplay?.invoke()
-
-            }
-
-        },
-
-        enabled = watchEnabled,
-
-        modifier = Modifier
-            .then(if (compact) Modifier else Modifier.fillMaxWidth())
-            .height(if (compact) 32.dp else 40.dp)
-            .then(
-                if (watchEnabled) {
-                    Modifier.clip(RoundedCornerShape(8.dp)).background(LiveStudioInk, RoundedCornerShape(8.dp))
-                } else {
-                    Modifier
-                }
-            ),
-
-        shape = RoundedCornerShape(8.dp),
-
-        colors = ButtonDefaults.elevatedButtonColors(
-
-            containerColor = Color.Transparent,
-
-            contentColor = Color.White,
-
-            disabledContainerColor = Color(0x1F767680),
-
-            disabledContentColor = LiveStudioMuted,
-
-        ),
-
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-
-        if (isReplayLoading) {
-
-            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
-
-        } else {
-
-            Text(
-
-                when {
-
-                    session.isLive && !canOpenLive -> "Restricted"
-
-                    session.isArchiveReady && !canWatchReplay -> "Private replay"
-
-                    session.isLive -> "Watch live"
-
-                    session.isArchiveReady -> "Watch replay"
-
-                    else -> "Ended"
-
+        if (onRequestJoin == null || (session.isLive && canOpenLive) || !session.isLive) {
+            LiveFeedActionPill(
+                label = watchLabel,
+                enabled = watchEnabled,
+                loading = isReplayLoading,
+                filled = true,
+                onClick = {
+                    when {
+                        session.isLive && canOpenLive -> onOpenFullScreen()
+                        session.isArchiveReady && canWatchReplay -> onWatchReplay?.invoke()
+                    }
                 },
-
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
-
         }
-
+        if (onRequestJoin != null) {
+            LiveFeedActionPill(
+                label = when {
+                    isJoined -> "Joined"
+                    isRequestPending -> "Pending"
+                    else -> "Join stage"
+                },
+                enabled = !isRequestPending && !isJoined,
+                loading = false,
+                filled = false,
+                onClick = {
+                    if (!isRequestPending && !isJoined) onRequestJoin(session)
+                },
+            )
+        }
     }
+}
 
+@Composable
+private fun LiveFeedActionPill(
+    label: String,
+    enabled: Boolean,
+    loading: Boolean,
+    filled: Boolean,
+    onClick: () -> Unit,
+) {
+    val background = when {
+        !enabled -> Color(0x1F767680)
+        filled -> LiveStudioInk
+        else -> LiveStudioSurface
+    }
+    val content = when {
+        !enabled -> LiveStudioMuted
+        filled -> Color.White
+        else -> LiveStudioInk
+    }
+    Surface(
+        onClick = onClick,
+        enabled = enabled && !loading,
+        shape = RoundedCornerShape(999.dp),
+        color = background,
+        border = if (filled || !enabled) null else BorderStroke(1.dp, LiveStudioBorder),
+    ) {
+        Box(
+            modifier = Modifier
+                .height(28.dp)
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (loading) {
+                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
+            } else {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = content,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
 }
 
 
@@ -1249,7 +1106,7 @@ private fun EmptyStreamsPlaceholder(isSearching: Boolean) {
 
                 text = title,
 
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleMedium,
 
                 fontWeight = FontWeight.Bold,
 

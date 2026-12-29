@@ -26,7 +26,7 @@ internal object DirectoryA11yPalette {
 
     val textPrimary = SocialInboxInk
     val textSecondary = SocialInboxMutedInk
-    val textTertiary = SocialInboxMutedInk.copy(alpha = 0.85f)
+    val textTertiary = SocialInboxMutedInk
 
     val cardSurface = SocialInboxSurface
     val cardSurfaceSoft = SocialInboxSurfaceSoft

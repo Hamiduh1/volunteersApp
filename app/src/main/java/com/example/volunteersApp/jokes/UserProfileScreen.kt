@@ -218,7 +218,7 @@ fun UserProfileScreen(
                     OutlinedTextField(
                         value = updatedText,
                         onValueChange = { updatedText = it.take(MINDLOOM_POST_TEXT_MAX_LENGTH) },
-                        label = { Text("Update text content") },
+                        label = { Text("Update text content", color = MindLoomTextSecondary) },
                         supportingText = {
                             Text("${updatedText.length}/$MINDLOOM_POST_TEXT_MAX_LENGTH")
                         },
@@ -321,10 +321,11 @@ private fun ProfileHeader(
         Text(
             text = "@$handle",
             style = MaterialTheme.typography.labelMedium,
-            color = MindLoomTextMeta,
+            color = MindLoomTextSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            fontSize = 12.sp
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold
         )
 
         // Stats Row
@@ -347,52 +348,83 @@ private fun ProfileHeader(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
+                    Surface(
                         onClick = onFollowClick,
-                        modifier = Modifier.weight(1f).heightIn(min = 36.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isFollowing) MindLoomAccentContainer else MindLoomAccent,
-                            contentColor = if (isFollowing) MindLoomTextPrimary else Color.White,
-                        )
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isFollowing) MindLoomAccentContainer else MindLoomAccent
                     ) {
-                        Icon(
-                            if (isFollowing) Icons.Default.PersonRemove else Icons.Default.PersonAdd,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            if (isFollowing) "Following" else "Follow",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                if (isFollowing) "Following" else "Follow",
+                                color = if (isFollowing) MindLoomTextPrimary else Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
                     }
-                    OutlinedButton(
+                    Surface(
                         onClick = onMessageClick,
                         enabled = !invitationAlreadySent,
-                        modifier = Modifier.weight(1f).heightIn(min = 36.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MindLoomAccent),
-                        border = BorderStroke(1.dp, MindLoomOutline),
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(999.dp),
+                        color = MindLoomSurface,
+                        border = BorderStroke(1.dp, MindLoomOutline)
                     ) {
-                        Icon(Icons.Default.Message, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            if (invitationAlreadySent) "Invited" else "Message",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                if (invitationAlreadySent) "Invited" else "Message",
+                                color = if (invitationAlreadySent) MindLoomTextMeta else MindLoomTextPrimary,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
-            OutlinedButton(
+            Surface(
                 onClick = onShareClick,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = MindLoomAccent),
-                border = BorderStroke(1.dp, MindLoomOutline),
+                shape = RoundedCornerShape(999.dp),
+                color = MindLoomSurface,
+                border = BorderStroke(1.dp, MindLoomOutline)
             ) {
-                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Share Profile", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Box(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Share,
+                            contentDescription = null,
+                            tint = MindLoomAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            "Share",
+                            color = MindLoomTextPrimary,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
     }
@@ -440,9 +472,10 @@ private fun ProfileStat(label: String, value: Long) {
         )
         Text(
             label,
-            color = MindLoomTextMeta,
+            color = MindLoomTextSecondary,
             style = MaterialTheme.typography.labelSmall,
-            fontSize = 10.sp
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold
         )
     }
 }
@@ -503,8 +536,9 @@ private fun MindLoomProfilePostsGrid(
                 ) {
                     Text(
                         text = "No posts yet.",
-                        color = MindLoomTextMeta,
-                        style = MaterialTheme.typography.bodyMedium
+                        color = MindLoomTextSecondary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }

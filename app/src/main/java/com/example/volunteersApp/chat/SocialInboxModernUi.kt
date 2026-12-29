@@ -60,25 +60,26 @@ fun SocialInboxModernHeader(
     }
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(16.dp),
         color = SocialInboxSurface,
         shadowElevation = 1.dp,
         border = androidx.compose.foundation.BorderStroke(1.dp, InboxBlue.copy(alpha = 0.14f)),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Social inbox",
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = SocialInboxInk,
                 )
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
                     color = SocialInboxMutedInk,
                 )
             }
@@ -108,7 +109,7 @@ fun SocialInboxModernTabRow(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         color = SocialInboxSurface,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
@@ -116,8 +117,8 @@ fun SocialInboxModernTabRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             SocialInboxTab.entries.forEach { tab ->
                 val selected = tab == selectedTab
@@ -158,7 +159,7 @@ fun SocialInboxModernTabRow(
                             Icon(
                                 imageVector = icon,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(16.dp),
                             )
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -166,6 +167,8 @@ fun SocialInboxModernTabRow(
                             selectedContainerColor = tab.accentColor().copy(alpha = 0.14f),
                             selectedLabelColor = tab.accentColor(),
                             selectedLeadingIconColor = tab.accentColor(),
+                            labelColor = SocialInboxInk,
+                            iconColor = SocialInboxMutedInk,
                         ),
                         border = null,
                     )
@@ -204,10 +207,15 @@ fun SocialInboxModernSearchBar(
         singleLine = true,
         shape = RoundedCornerShape(14.dp),
         colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = SocialInboxInk,
+            unfocusedTextColor = SocialInboxInk,
             focusedContainerColor = SocialInboxSurface,
             unfocusedContainerColor = SocialInboxSurface,
-            focusedBorderColor = accent.copy(alpha = 0.35f),
+            focusedBorderColor = accent.copy(alpha = 0.45f),
             unfocusedBorderColor = SocialInboxSurfaceSoftAlt,
+            focusedPlaceholderColor = SocialInboxMutedInk,
+            unfocusedPlaceholderColor = SocialInboxMutedInk,
+            cursorColor = accent,
         ),
     )
 }
@@ -269,7 +277,7 @@ fun ConversationAvatar(
             model = imageUrl,
             contentDescription = null,
             modifier = Modifier
-                .size(52.dp)
+                .size(44.dp)
                 .clip(CircleShape)
                 .then(
                     if (!isGroup && isOnline) {

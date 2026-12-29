@@ -66,8 +66,6 @@ import com.example.volunteersApp.wallet.WalletActionGoldText
 import com.example.volunteersApp.wallet.WalletBackground
 import com.example.volunteersApp.wallet.WalletCardBorder
 import com.example.volunteersApp.wallet.WalletSurface
-import com.example.volunteersApp.wallet.WalletTextPrimary
-import com.example.volunteersApp.wallet.WalletTextSecondary
 
 /**
  * Live palette shared with iOS (`LivePalette` in LiveModernUI.swift). Change colors here and there
@@ -139,8 +137,8 @@ fun LiveAccentButton(
 /** High-contrast studio palette — not color-only for state (shape/icon/label preferred). */
 val LiveStudioBackground = WalletBackground
 val LiveStudioSurface = WalletSurface
-val LiveStudioInk = WalletTextPrimary
-val LiveStudioMuted = WalletTextSecondary
+val LiveStudioInk = Color(0xFF0F172A)
+val LiveStudioMuted = Color(0xFF334155)
 val LiveStudioAccent = LivePalette.Accent
 val LiveStudioAccentSoft = LivePalette.Indigo.copy(alpha = 0.12f)
 // On-air signal only. Danger actions must use LiveStudioDanger, which stays red.
@@ -236,12 +234,12 @@ fun LiveStudioHeroCard(
         border = BorderStroke(1.dp, LiveStudioBorder),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
                 if (liveCount > 0) "$liveCount live now" else "Live",
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = LiveStudioInk,
             )
@@ -252,7 +250,10 @@ fun LiveStudioHeroCard(
                     "No one is live right now. Refresh or start a broadcast."
                 },
                 style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
                 color = LiveStudioMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -272,8 +273,8 @@ fun LiveGoLiveBanner(
         border = BorderStroke(1.dp, LiveStudioBorder),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -281,7 +282,7 @@ fun LiveGoLiveBanner(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(32.dp)
                         .clip(CircleShape)
                         .background(LiveStudioBackground),
                     contentAlignment = Alignment.Center,
@@ -290,7 +291,7 @@ fun LiveGoLiveBanner(
                         Icons.Default.Videocam,
                         contentDescription = null,
                         tint = LiveStudioInk,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(16.dp),
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
@@ -304,6 +305,7 @@ fun LiveGoLiveBanner(
                     Text(
                         "Preview your camera, then broadcast",
                         style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
                         color = LiveStudioMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -318,23 +320,25 @@ fun LiveGoLiveBanner(
                     onClick = onPreview,
                     modifier = Modifier
                         .weight(1f)
-                        .height(36.dp),
-                    shape = RoundedCornerShape(8.dp),
+                        .height(32.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                 ) {
-                    Text("Preview", fontWeight = FontWeight.Medium, maxLines = 1)
+                    Text("Preview", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, color = LiveStudioInk)
                 }
                 Button(
                     onClick = onGoLive,
                     modifier = Modifier
                         .weight(1f)
-                        .height(36.dp),
-                    shape = RoundedCornerShape(8.dp),
+                        .height(32.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = LiveStudioInk,
                         contentColor = Color.White,
                     ),
                 ) {
-                    Text("Go live", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text("Go live", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             }
         }
@@ -425,15 +429,15 @@ fun LiveStudioHeader(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.headlineSmall,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = LiveStudioInk,
             )
             Text(
                 text = subtitle ?: if (liveCount > 0) "$liveCount live now" else "No live broadcasts",
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 color = LiveStudioMuted,
-                fontWeight = if (subtitle == null && liveCount > 0) FontWeight.SemiBold else null,
+                fontWeight = FontWeight.Medium,
             )
         }
         if (showRefresh) {
@@ -469,7 +473,13 @@ fun LiveStudioSearchBar(
             value = value,
             onValueChange = onValueChange,
             modifier = Modifier.weight(1f),
-            placeholder = { Text("Search titles, hosts or @handles") },
+            placeholder = {
+                Text(
+                    "Search titles, hosts or @handles",
+                    color = LiveStudioMuted,
+                    fontWeight = FontWeight.Medium,
+                )
+            },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
             trailingIcon = {
                 if (value.isNotBlank()) {
@@ -483,6 +493,11 @@ fun LiveStudioSearchBar(
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = LiveStudioSurface,
                 unfocusedContainerColor = LiveStudioSurface,
+                focusedTextColor = LiveStudioInk,
+                unfocusedTextColor = LiveStudioInk,
+                focusedPlaceholderColor = LiveStudioMuted,
+                unfocusedPlaceholderColor = LiveStudioMuted,
+                cursorColor = LiveStudioInk,
             ),
         )
     }
