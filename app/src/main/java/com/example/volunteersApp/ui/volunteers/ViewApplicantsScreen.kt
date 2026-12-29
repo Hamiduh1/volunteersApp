@@ -86,6 +86,13 @@ fun ViewApplicantsScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            Text(
+                "Approve free registrations here. Paid tickets confirm automatically when payment completes.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+
             OutlinedTextField(
                 value = uiState.searchQuery,
                 onValueChange = { viewModel.onSearchQueryChanged(it) },

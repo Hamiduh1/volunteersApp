@@ -284,7 +284,7 @@ fun EmployerMainScreen(
                     val appsViewModel: EmployerApplicationsViewModel = viewModel()
                     EmployerApplicationsScreen(
                         jobId = null,
-                        passedTitle = "All Requests",
+                        passedTitle = "Requests",
                         viewModel = appsViewModel,
                         onBack = { navController.navigateUp() },
                         onItemClick = { app -> navController.navigate("application_detail/${app.applicationId}") }
@@ -532,8 +532,8 @@ private fun EmployerDrawerContent(
 ) {
     val mainItems = listOf(
         DrawerItem("home", "Home", Icons.Default.Home),
-        DrawerItem("jobs", "Posted Jobs", Icons.Default.Work),
-        DrawerItem("applications", "Applications", Icons.Default.Groups),
+        DrawerItem("jobs", "Posted Opportunities", Icons.Default.Work),
+        DrawerItem("applications", "Requests", Icons.Default.Groups),
         DrawerItem("profile", "Employer Profile", Icons.Default.AccountCircle),
         DrawerItem("wallet", "Wallet", Icons.Default.AccountBalanceWallet),
         DrawerItem("payments", "Payment Methods", Icons.Default.Dashboard),

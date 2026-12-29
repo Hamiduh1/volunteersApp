@@ -47,6 +47,10 @@ data class EventApplication(
     // Firestore automatically serializes enums to their string names (e.g., "PENDING").
     // When reading data, Firestore automatically converts the string back to the enum.
     val status: ApplicationStatus = ApplicationStatus.PENDING,
+    val paymentStatus: String = "",
+    val ticketPrice: Double = 0.0,
+    val transactionAmount: Double = 0.0,
+    val organizerNetAmount: Double = 0.0,
 
 
     // Timestamps
@@ -79,6 +83,17 @@ data class EventApplication(
     @get:Exclude
     val statusDisplayName: String
         get() = status.displayName
+
+    /** Paid tickets are updated by the provider lifecycle, not by an organizer's client. */
+    @get:Exclude
+    val canOrganizerReviewStatus: Boolean
+        get() {
+            val payment = paymentStatus.trim().uppercase(Locale.US)
+            if (payment in setOf("NOT_REQUIRED", "STAFF_EXEMPT")) return true
+            if (payment.isNotEmpty()) return false
+            if (status == ApplicationStatus.PENDING_PAYMENT) return false
+            return ticketPrice <= 0.0 && transactionAmount <= 0.0 && organizerNetAmount <= 0.0
+        }
 
 
     /**

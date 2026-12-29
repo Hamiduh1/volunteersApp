@@ -1,9 +1,12 @@
 package com.example.volunteersApp.organizer
 
 import android.content.Intent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -32,6 +35,8 @@ import com.example.volunteersApp.VertexViewModel
 import com.example.volunteersApp.models.EventModel
 import com.example.volunteersApp.models.OpportunityStatus
 import com.example.volunteersApp.streams.StartStreamActivity
+import com.example.volunteersApp.ui.shared.RoleHubBackground
+import com.example.volunteersApp.ui.shared.RoleHubHero
 import kotlinx.coroutines.launch
 
 /**
@@ -52,8 +57,19 @@ fun HostedEventsScreen(
     val aiResponse by vertexViewModel.generatedResponse.collectAsState()
     var showAiResponseDialog by remember { mutableStateOf(false) }
     var eventPendingDeletion by remember { mutableStateOf<EventModel?>(null) }
+    var selectedFilter by remember { mutableStateOf("All") }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val visibleEvents = remember(uiState.events, selectedFilter) {
+        uiState.events.filter { event ->
+            val closed = event.isDeleted || event.closeEntries || event.status == OpportunityStatus.CLOSED || !event.isActive
+            when (selectedFilter) {
+                "Open" -> !closed
+                "Closed" -> closed
+                else -> !event.isDeleted
+            }
+        }
+    }
 
     // When the AI generates a response, show the dialog
     LaunchedEffect(aiResponse) {
@@ -76,7 +92,8 @@ fun HostedEventsScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
+                .padding(padding)
+                .background(RoleHubBackground),
             contentAlignment = Alignment.Center
         ) {
             when {
@@ -85,12 +102,18 @@ fun HostedEventsScreen(
                 }
                 uiState.events.isEmpty() -> {
                     Column(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().padding(16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
+                        RoleHubHero(
+                            eyebrow = "Hosted Events",
+                            title = "Hosted Events",
+                            subtitle = "Create, edit, close entries, and stream accepted guests from one place.",
+                            badge = null,
+                            stats = emptyList()
+                        )
                         Text("You haven't created any events yet.", style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(8.dp))
                         Button(onClick = onCreateEvent) {
                             Text("Create Your First Event")
                         }
@@ -102,7 +125,39 @@ fun HostedEventsScreen(
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(uiState.events, key = { it.eventId }) { event ->
+                        item {
+                            RoleHubHero(
+                                eyebrow = "Hosted Events",
+                                title = "Hosted Events",
+                                subtitle = "Create, edit, close entries, and stream accepted guests from one place.",
+                                badge = null,
+                                stats = emptyList()
+                            )
+                        }
+                        item {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf("All", "Open", "Closed").forEach { filter ->
+                                    FilterChip(
+                                        selected = selectedFilter == filter,
+                                        onClick = { selectedFilter = filter },
+                                        label = { Text(filter) }
+                                    )
+                                }
+                            }
+                        }
+                        if (visibleEvents.isEmpty()) {
+                            item {
+                                Text(
+                                    "No events match this filter.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        items(visibleEvents, key = { it.eventId }) { event ->
                             HostedEventCard(
                                 event = event,
                                 onCardClick = { onEventClick(event.eventId) },
@@ -164,8 +219,7 @@ fun HostedEventsScreen(
                 title = { Text("Remove event?") },
                 text = {
                     Text(
-                        "Unused events are deleted. Events with registrations or a linked live " +
-                            "broadcast are closed instead, preserving volunteer and event history."
+                        "Events nobody has registered for are deleted. Events with registrations or a stream are closed and hidden from discovery so volunteer history stays intact."
                     )
                 },
                 confirmButton = {
@@ -206,7 +260,8 @@ private fun HostedEventCard(
     // New lambda to handle the AI generate action
     onGenerateClick: (String) -> Unit
 ) {
-    val eventIsClosed = event.status == OpportunityStatus.CLOSED || event.closeEntries
+    val eventIsClosed = event.status == OpportunityStatus.CLOSED || event.closeEntries || event.isDeleted
+    val eventIsFull = (event.volunteerLimit ?: 0) > 0 && event.participantsCount >= (event.volunteerLimit ?: 0)
     val statusColor = if (event.isActive && !eventIsClosed) Color(0xFF4CAF50) else Color.Gray
     ElevatedCard(
         onClick = onCardClick,
@@ -239,9 +294,11 @@ private fun HostedEventCard(
                     Box(modifier = Modifier.padding(start = 8.dp)) {
                         Text(
                             text = when {
+                                event.closeEntries -> "Entries closed"
+                                eventIsFull -> "Full"
                                 eventIsClosed -> "Closed"
                                 event.isActive -> "Published"
-                                else -> "Draft"
+                                else -> "Closed"
                             },
                             color = statusColor,
                             style = MaterialTheme.typography.labelSmall,

@@ -63,7 +63,11 @@ class ViewApplicantsViewModel : ViewModel() {
                     .ifBlank { doc.getString("eventTitle").orEmpty() },
                 volunteerName = doc.getString("volunteerName").orEmpty(),
                 volunteerEmail = doc.getString("volunteerEmail").orEmpty(),
-                status = ApplicationStatus.fromString(doc.getString("status"))
+                status = ApplicationStatus.fromString(doc.getString("status")),
+                paymentStatus = doc.getString("paymentStatus").orEmpty(),
+                ticketPrice = doc.getDouble("ticketPrice") ?: doc.getDouble("eventFee") ?: 0.0,
+                transactionAmount = doc.getDouble("transactionAmount") ?: 0.0,
+                organizerNetAmount = doc.getDouble("organizerNetAmount") ?: doc.getDouble("settledAmount") ?: 0.0
             )
         }.onFailure { ex ->
             Log.e(TAG, "Failed to parse applicant ${doc.id}", ex)
@@ -182,6 +186,8 @@ class ViewApplicantsViewModel : ViewModel() {
                 ApplicationStatus.REJECTED,
                 ApplicationStatus.REJECTED_BY_EMPLOYER
             )
+            ApplicationStatus.PENDING -> actual.isOrganizerReviewable ||
+                actual == ApplicationStatus.PENDING_PAYMENT
             else -> actual == selectedBucket
         }
     }
@@ -189,7 +195,33 @@ class ViewApplicantsViewModel : ViewModel() {
     fun updateStatus(eventId: String, applicationId: String, newStatus: ApplicationStatus) {
         viewModelScope.launch {
             try {
-                // This path assumes applications are sub-collections of events. It is correct.
+                val snapshot = db.collection(FirestoreCollection.EVENTS).document(eventId)
+                    .collection(FirestoreSubcollection.APPLICATIONS).document(applicationId)
+                    .get()
+                    .await()
+                val parsedStatus = ApplicationStatus.fromString(snapshot.getString("status"))
+                val paymentStatus = snapshot.getString("paymentStatus").orEmpty().trim().uppercase()
+                val ticketPrice = snapshot.getDouble("ticketPrice") ?: snapshot.getDouble("eventFee") ?: 0.0
+                val transactionAmount = snapshot.getDouble("transactionAmount") ?: 0.0
+                val organizerNetAmount = snapshot.getDouble("organizerNetAmount")
+                    ?: snapshot.getDouble("settledAmount")
+                    ?: 0.0
+                val canReviewPayment = paymentStatus in setOf("NOT_REQUIRED", "STAFF_EXEMPT") ||
+                    (paymentStatus.isEmpty() &&
+                        parsedStatus != ApplicationStatus.PENDING_PAYMENT &&
+                        ticketPrice <= 0.0 &&
+                        transactionAmount <= 0.0 &&
+                        organizerNetAmount <= 0.0)
+                if (!parsedStatus.isOrganizerReviewable) {
+                    _uiState.update { it.copy(error = "Only pending applications can be updated.") }
+                    return@launch
+                }
+                if (!canReviewPayment) {
+                    _uiState.update {
+                        it.copy(error = "Paid registrations are confirmed automatically when payment completes.")
+                    }
+                    return@launch
+                }
                 db.collection(FirestoreCollection.EVENTS).document(eventId)
                     .collection(FirestoreSubcollection.APPLICATIONS).document(applicationId)
                     .update("status", newStatus.name).await()

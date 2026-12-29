@@ -21,6 +21,7 @@ class StartStreamActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val sourceType = intent.getStringExtra(EXTRA_SOURCE_TYPE)?.trim()?.ifBlank { null } ?: "standalone"
         val linkedEventId = intent.getStringExtra(EXTRA_EVENT_ID)?.trim()?.ifBlank { null }
+        val openPreview = intent.getBooleanExtra(EXTRA_OPEN_PREVIEW, false)
         viewModel.setLaunchContext(sourceType, linkedEventId)
 
         setContent {
@@ -48,6 +49,7 @@ class StartStreamActivity : ComponentActivity() {
 
                 StartStreamScreen(
                     viewModel = viewModel,
+                    openPreviewOnStart = openPreview,
                     onBack = { finish() },
                     onStreamStarted = { },
                     offerShareChooserOnStart = false,
@@ -69,5 +71,6 @@ class StartStreamActivity : ComponentActivity() {
     companion object {
         const val EXTRA_SOURCE_TYPE = "extra_live_source_type"
         const val EXTRA_EVENT_ID = "extra_live_event_id"
+        const val EXTRA_OPEN_PREVIEW = "extra_live_open_preview"
     }
 }

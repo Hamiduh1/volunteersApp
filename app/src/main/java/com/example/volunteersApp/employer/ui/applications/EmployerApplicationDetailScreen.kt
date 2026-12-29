@@ -61,8 +61,7 @@ fun EmployerApplicationDetailScreen(
             )
         },
         bottomBar = {
-            if (uiState.application?.statusEnum == ApplicationStatus.PENDING ||
-                uiState.application?.statusEnum == ApplicationStatus.VIEWED) {
+            if (uiState.application?.isEmployerReviewable == true) {
                 ActionButtonsRow(
                     isLoading = uiState.isActionLoading,
                     onAccept = { viewModel.updateStatus(applicationId, ApplicationStatus.APPROVED) },

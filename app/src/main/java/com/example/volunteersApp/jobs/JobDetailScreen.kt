@@ -100,6 +100,20 @@ fun JobDetailContent(job: Job) {
             )
             Spacer(Modifier.width(16.dp))
             Column {
+                job.category.takeIf { it.isNotBlank() }?.let { category ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(6.dp),
+                    ) {
+                        Text(
+                            text = category,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
                 Text(job.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Text(job.employerName, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.secondary)
             }

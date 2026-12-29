@@ -106,7 +106,7 @@ fun OrganizerApplicationsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Manage Applications") },
+                title = { Text("Requests") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -122,6 +122,13 @@ fun OrganizerApplicationsScreen(
         Column(modifier = Modifier
             .padding(padding)
             .fillMaxSize()) {
+            Text(
+                "Approve free registrations here. Paid tickets confirm automatically when payment completes.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+
             // --- Search Bar ---
             OutlinedTextField(
                 value = state.searchQuery,

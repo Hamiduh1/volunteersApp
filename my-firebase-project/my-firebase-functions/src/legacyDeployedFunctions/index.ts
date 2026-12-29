@@ -559,11 +559,15 @@ const normalizeStringList = (value: unknown): string[] => {
 
 const userHasBlocked = async (blockerUid: string, blockedUid: string): Promise<boolean> => {
   if (!blockerUid || !blockedUid) return false;
-  const [primary, legacy] = await Promise.all([
+  const [primary, legacy, privacy] = await Promise.all([
     db.collection("users").doc(blockerUid).collection("blocked_users").doc(blockedUid).get(),
     db.collection("users").doc(blockerUid).collection("blockedUsers").doc(blockedUid).get(),
+    db.collection("users").doc(blockerUid).collection("settings").doc("chat_privacy").get(),
   ]);
-  return primary.exists || legacy.exists;
+  const privacyIds = privacy.data()?.blockedUserIds;
+  const blockedInChatPrivacy = Array.isArray(privacyIds) &&
+    privacyIds.some((value) => String(value || "").trim() === blockedUid);
+  return primary.exists || legacy.exists || blockedInChatPrivacy;
 };
 
 const assertUsersAreNotBlocked = async (uidA: string, uidB: string): Promise<void> => {
@@ -2369,25 +2373,6 @@ const canUserWatchLiveReplay = async (
   }
 };
 
-const hasActiveMindLoomReplayPost = async (
-  hostId: string,
-  sessionId: string
-): Promise<boolean> => {
-  if (!hostId || !sessionId) return false;
-  const postsSnap = await db.collection("users")
-    .doc(hostId)
-    .collection("jokes")
-    .where("sourceLiveSessionId", "==", sessionId)
-    .limit(40)
-    .get();
-  return postsSnap.docs.some((post) => {
-    const data = post.data() || {};
-    const type = String(data.mediaType || data.sourceType || "").trim().toUpperCase();
-    const status = String(data.status || "ACTIVE").trim().toUpperCase();
-    return type === "LIVE_REPLAY" && status === "ACTIVE" && data.isDeleted !== true;
-  });
-};
-
 const LIVE_ARCHIVE_PRIVATE_COLLECTION = "server_archive";
 const LIVE_ARCHIVE_PRIVATE_DOC_ID = "runtime";
 
@@ -2632,6 +2617,17 @@ const authorizeLiveReplayClaims = async (
   if (claims.purpose !== "playback" || !claims.uid) {
     if (!isLiveReplayLinkShareable(visibility)) {
       throw new Error("The host has turned off link access to this replay.");
+    }
+    const bearerUid = String(claims.uid || "").trim();
+    if (bearerUid && bearerUid !== hostId) {
+      const [hostBlockedViewer, viewerBlockedHost, streamBlocked] = await Promise.all([
+        userHasBlocked(hostId, bearerUid),
+        userHasBlocked(bearerUid, hostId),
+        isUserBlockedFromLiveSession(sessionId, bearerUid),
+      ]);
+      if (hostBlockedViewer || viewerBlockedHost || streamBlocked) {
+        throw new Error("You are not allowed to access this replay.");
+      }
     }
     return;
   }
@@ -2884,8 +2880,8 @@ const verifyLiveShareAccessToken = (token: string): LiveShareAccessClaims => {
 };
 
 /**
- * Signature, issuer and audience are always enforced. Expired links are still recognised so a
- * host-shared link can keep opening a replay whose visibility allows link access.
+ * Signature, issuer and audience are always enforced. Callers that still need the expired
+ * flag use this helper; live and replay share links themselves reject expired tokens.
  */
 const verifyLiveShareAccessTokenAllowingExpiry = (
   token: string
@@ -3054,8 +3050,8 @@ export const createLiveReplayAccessLink = functions.runWith({enforceAppCheck: tr
         let hasValidReplayShareToken = false;
         if (shareAccessToken && isLiveReplayLinkShareable(replayVisibility)) {
           try {
-            // Matches resolveLiveShareAccess: any host-signed link opens a link-shareable replay.
-            const {claims} = verifyLiveShareAccessTokenAllowingExpiry(shareAccessToken);
+            // Link-shareable replays still need a current host-signed token.
+            const claims = verifyLiveShareAccessToken(shareAccessToken);
             hasValidReplayShareToken = claims.sid === sessionId &&
               claims.hostId === hostId;
           } catch {
@@ -3064,22 +3060,21 @@ export const createLiveReplayAccessLink = functions.runWith({enforceAppCheck: tr
         }
         if (!hasValidReplayShareToken && shareAccessToken && isLiveReplayLinkShareable(replayVisibility)) {
           try {
+            // Playback tokens are watch credentials, not share links. Only a host-issued
+            // replay share token may reopen minting after the original share JWT is gone.
             const replayClaims = verifyLiveReplayAccessToken(shareAccessToken);
-            hasValidReplayShareToken = replayClaims.sid === sessionId &&
+            hasValidReplayShareToken = replayClaims.purpose === "share" &&
+              replayClaims.sid === sessionId &&
               (!replayClaims.hostId || replayClaims.hostId === hostId);
           } catch {
             hasValidReplayShareToken = false;
           }
         }
         if (!hasValidReplayShareToken) {
-          const mindLoomSharedLink = replayVisibility === "shared_link" &&
-            await hasActiveMindLoomReplayPost(hostId, sessionId);
-          if (!mindLoomSharedLink) {
-            throw new functions.https.HttpsError(
-              "permission-denied",
-              "This replay is not available for your account."
-            );
-          }
+          throw new functions.https.HttpsError(
+            "permission-denied",
+            "This replay is not available for your account."
+          );
         }
         via = "share_link";
       }
@@ -3479,7 +3474,7 @@ export const resolveLiveShareAccess = functions.https.onRequest(async (req, res)
     const hostName = String(session.hostName || session.hostUsername || "Host").trim() || "Host";
     // The token authorizes invite-only/shared-link access. Returning it in the
     // app link prevents the browser-to-app handoff from silently losing access.
-    const appUrl = buildLiveAppDeepLink(sessionId, hostId, claims ? token : undefined);
+    const appUrl = buildLiveAppDeepLink(sessionId, hostId, claims && !tokenExpired ? token : undefined);
     const isActive = isLiveSessionCurrentlyActive(session.status);
     const archiveStatus = String(session.archiveStatus || "").trim().toUpperCase();
     const primaryFile = String(session.archivePrimaryFile || "").trim();
@@ -3488,10 +3483,24 @@ export const resolveLiveShareAccess = functions.https.onRequest(async (req, res)
     const replayPending = ["STARTING", "RECORDING", "PROCESSING"].includes(archiveStatus);
     const viewAccessMode = normalizeLiveViewAccessMode(session.viewAccessMode);
     const base = {sessionId, hostId, title, hostName, appUrl};
+    const denyShare = (
+      statusCode: number,
+      payload: Record<string, unknown>
+    ): void => {
+      // Denied callers learn that access failed, not the private stream title or host name.
+      res.status(statusCode).json({
+        ...payload,
+        valid: false,
+        replayReady: false,
+        replayAvailable: false,
+        sessionId,
+      });
+    };
 
-    // Any host-signed link opens a replay the host has made link-shareable; public replays open from plain links.
-    // Visibility is rechecked on every media request, so link expiry is not the revocation mechanism here.
-    const replayOpenToLink = claims ?
+    // A current host-signed link opens a replay the host has made link-shareable.
+    // Public replays still open from plain links. Expired links do not.
+    const hasCurrentShareClaims = Boolean(claims) && !tokenExpired;
+    const replayOpenToLink = hasCurrentShareClaims ?
       isLiveReplayLinkShareable(replayVisibility) :
       replayVisibility === "public";
 
@@ -3522,16 +3531,14 @@ export const resolveLiveShareAccess = functions.https.onRequest(async (req, res)
     if (claims?.kind === "replay" || !isActive) {
       if (!replayOpenToLink) {
         const isReplayLink = claims?.kind === "replay";
-        res.status(isReplayLink ? 403 : 410).json({
+        denyShare(isReplayLink ? 403 : 410, {
           error: isReplayLink ?
-            "The host has turned off link access to this replay." :
+            (tokenExpired ?
+              "This replay link has expired. Ask the host for a new link." :
+              "The host has turned off link access to this replay.") :
             "This live session has ended.",
           state: isReplayLink ? "restricted" : "ended",
           status: isReplayLink ? "restricted" : "ended",
-          valid: false,
-          replayReady: false,
-          replayAvailable: false,
-          ...base,
         });
         return;
       }
@@ -3539,11 +3546,12 @@ export const resolveLiveShareAccess = functions.https.onRequest(async (req, res)
         sendReplay();
         return;
       }
-      res.status(410).json({
+      res.status(200).json({
+        success: true,
+        valid: true,
         error: replayPending ? "The replay is still being prepared." : "Replay is not available for this broadcast.",
         state: replayPending ? "processing" : "ended",
         status: replayPending ? "processing" : "ended",
-        valid: false,
         replayReady: false,
         replayAvailable: false,
         ...base,
@@ -3552,22 +3560,22 @@ export const resolveLiveShareAccess = functions.https.onRequest(async (req, res)
     }
 
     if (viewAccessMode === "accepted_event_volunteers") {
-      res.status(403).json({
+      denyShare(403, {
         error: "Browser share links are not available for event-only live streams.",
         state: "restricted",
-        ...base,
+        status: "restricted",
       });
       return;
     }
 
     const hasLiveInvite = claims?.kind === "live" && !tokenExpired;
     if (!hasLiveInvite && viewAccessMode !== "public") {
-      res.status(403).json({
+      denyShare(403, {
         error: claims ?
           "This live invite has expired. Open it in Volunteers App or ask the host for a new link." :
           "This live stream is not open to browser viewers. Open it in Volunteers App.",
         state: "restricted",
-        ...base,
+        status: "restricted",
       });
       return;
     }
@@ -9370,58 +9378,90 @@ const stopLiveArchiveRecording = async (
  * A blocked user's RTC token stays valid until it expires, so a modified client could keep
  * watching or publishing. Agora's kicking rule removes them from the channel right away.
  */
+const kickLiveChannelUser = async (
+  sessionId: string,
+  targetUid: string,
+  privileges: string[],
+  reason: string
+): Promise<void> => {
+  const sessionSnap = await db.collection("live_sessions").doc(sessionId).get();
+  if (!sessionSnap.exists) return;
+  const session = (sessionSnap.data() || {}) as Record<string, unknown>;
+  const status = String(session.status || "").trim().toLowerCase();
+  if (!["live", "active", "started"].includes(status)) return;
+
+  const hostId = String(session.hostId || session.hostUid || "").trim();
+  const channelName = String(session.agoraChannelName || session.channelName || "").trim();
+  if (!targetUid || targetUid === hostId || !isLiveChannelOwnedByHost(channelName, hostId)) return;
+
+  const recordingConfig = getAgoraRecordingConfig();
+  const {appId, ttlSeconds} = getAgoraConfig();
+  if (!appId || !recordingConfig.customerId || !recordingConfig.customerSecret) {
+    functions.logger.error("Agora REST credentials missing; live channel kick was skipped.", {
+      sessionId,
+      reason,
+    });
+    return;
+  }
+
+  try {
+    await axios.post(
+      "https://api.agora.io/dev/v1/kicking-rule",
+      {
+        appid: appId,
+        cname: channelName,
+        uid: stableAgoraUidFromFirebaseUid(targetUid),
+        // Outlasts any token already issued; new tokens are refused by the matching access check.
+        time: Math.min(1440, Math.max(1, Math.ceil(ttlSeconds / 60))),
+        privileges,
+      },
+      {
+        timeout: 15000,
+        headers: {
+          Authorization: buildAgoraRecordingAuthorizationHeader(
+            recordingConfig.customerId,
+            recordingConfig.customerSecret
+          ),
+          "Content-Type": "application/json;charset=utf-8",
+        },
+      }
+    );
+  } catch (error) {
+    functions.logger.warn("Failed to kick live channel user from Agora.", {
+      sessionId,
+      reason,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+};
+
 export const onLiveViewerBlockedKickFromChannel = functions.firestore
   .document("live_sessions/{sessionId}/blocked_users/{blockedUid}")
   .onCreate(async (_snapshot, context) => {
     const sessionId = String(context.params.sessionId || "").trim();
     const blockedUid = String(context.params.blockedUid || "").trim();
     if (!sessionId || !blockedUid) return;
+    await kickLiveChannelUser(sessionId, blockedUid, ["join_channel"], "blocked_viewer");
+  });
 
-    const sessionSnap = await db.collection("live_sessions").doc(sessionId).get();
-    if (!sessionSnap.exists) return;
-    const session = (sessionSnap.data() || {}) as Record<string, unknown>;
-    const status = String(session.status || "").trim().toLowerCase();
-    if (!["live", "active", "started"].includes(status)) return;
-
-    const hostId = String(session.hostId || session.hostUid || "").trim();
-    const channelName = String(session.agoraChannelName || session.channelName || "").trim();
-    if (blockedUid === hostId || !isLiveChannelOwnedByHost(channelName, hostId)) return;
-
-    const recordingConfig = getAgoraRecordingConfig();
-    const {appId, ttlSeconds} = getAgoraConfig();
-    if (!appId || !recordingConfig.customerId || !recordingConfig.customerSecret) {
-      functions.logger.warn("Agora REST credentials missing; blocked live viewer was not kicked.", {sessionId});
-      return;
-    }
-
-    try {
-      await axios.post(
-        "https://api.agora.io/dev/v1/kicking-rule",
-        {
-          appid: appId,
-          cname: channelName,
-          uid: stableAgoraUidFromFirebaseUid(blockedUid),
-          // Outlasts any token already issued; new tokens are refused by the block check.
-          time: Math.min(1440, Math.max(1, Math.ceil(ttlSeconds / 60))),
-          privileges: ["join_channel"],
-        },
-        {
-          timeout: 15000,
-          headers: {
-            Authorization: buildAgoraRecordingAuthorizationHeader(
-              recordingConfig.customerId,
-              recordingConfig.customerSecret
-            ),
-            "Content-Type": "application/json;charset=utf-8",
-          },
-        }
-      );
-    } catch (error) {
-      functions.logger.warn("Failed to kick blocked live viewer from Agora channel.", {
-        sessionId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+export const onLiveStageGuestRemovedKickFromChannel = functions.firestore
+  .document("join_requests/{requestId}")
+  .onUpdate(async (change) => {
+    const before = (change.before.data() || {}) as Record<string, unknown>;
+    const after = (change.after.data() || {}) as Record<string, unknown>;
+    const beforeStatus = String(before.status || "").trim().toLowerCase();
+    const afterStatus = String(after.status || "").trim().toLowerCase();
+    if (afterStatus !== "rejected" || beforeStatus === "rejected") return;
+    const sessionId = String(after.streamId || "").trim();
+    const guestUid = String(after.volunteerId || "").trim();
+    if (!sessionId || !guestUid) return;
+    // Drop publishing immediately; the guest can stay in the audience until they leave.
+    await kickLiveChannelUser(
+      sessionId,
+      guestUid,
+      ["publish_audio", "publish_video"],
+      "stage_removed"
+    );
   });
 
 export const onLiveSessionCreatedStartArchive = functions.runWith({

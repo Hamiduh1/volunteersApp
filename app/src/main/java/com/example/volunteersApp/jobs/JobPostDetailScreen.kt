@@ -92,6 +92,19 @@ private fun JobPostDetailContent(job: JobPosting) {
         // REMOVED: Obsolete imageUrl field from the UI
 
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            job.category?.takeIf { it.isNotBlank() }?.let { category ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(6.dp),
+                ) {
+                    Text(
+                        text = category,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
             Text(
                 text = job.title ?: "Details Unavailable",
                 style = MaterialTheme.typography.headlineSmall,

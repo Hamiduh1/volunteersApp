@@ -82,12 +82,37 @@ class EditEventViewModel : ViewModel() {
                     // Optional: In a production app, you might want to delete the old image here.
                 }
 
+                val currentEvent = _uiState.value.initialEvent
+                    ?: db.collection(FirestoreCollection.EVENTS).document(eventId).get().await()
+                        .toEventModelOrNull()
+                val requestedPayment = (updates["payment"] as? Number)?.toDouble()
+                    ?: (updates["eventFee"] as? Number)?.toDouble()
+                val originalPayment = currentEvent?.payment ?: currentEvent?.eventFee ?: 0.0
+                val paymentLocked = (currentEvent?.participantsCount ?: 0) > 0
+                if (paymentLocked && requestedPayment != null && kotlin.math.abs(requestedPayment - originalPayment) > 0.001) {
+                    _uiState.update {
+                        it.copy(isLoading = false, error = "Ticket price stays locked after volunteers register.")
+                    }
+                    return@launch
+                }
+                if ((requestedPayment ?: originalPayment) > 0.0) {
+                    val setupMessage = com.example.volunteersApp.organizer.paidEventSellerSetupMessage("save this paid event")
+                    if (setupMessage != null) {
+                        _uiState.update { it.copy(isLoading = false, error = setupMessage) }
+                        return@launch
+                    }
+                }
+
                 val finalUpdates = updates.toMutableMap()
                 if (newImageUri != null) {
                     finalUpdates["imageUrl"] = finalImageUrl
                 }
                 // Keep the shared iOS/Android mirror fields consistent with the edited values.
                 finalUpdates["payment"]?.let { finalUpdates["eventFee"] = it }
+                if (paymentLocked) {
+                    finalUpdates.remove("payment")
+                    finalUpdates.remove("eventFee")
+                }
                 finalUpdates["eventDateTime"]?.let { finalUpdates["eventTimestamp"] = it }
                 finalUpdates["lastUpdatedAt"] = FieldValue.serverTimestamp()
 

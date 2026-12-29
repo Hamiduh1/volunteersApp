@@ -188,6 +188,15 @@ class EmployerPostJobViewModel : ViewModel() {
                     return@launch
                 }
 
+                val employerDoc = db.collection(FirestoreCollection.EMPLOYERS).document(userId).get().await()
+                if (!employerDoc.exists()) {
+                    _actionResult.emit(
+                        Resource.Error("Finish employer enrollment after verifying your account, then try again.")
+                    )
+                    _uiState.update { it.copy(isLoading = false) }
+                    return@launch
+                }
+
                 val collectionRef = db.collection(FirestoreCollection.JOBS)
                 val volunteersNeeded = state.volunteersNeeded.toIntOrNull() ?: 0
                 val scheduledTimestamp = Timestamp(scheduledAt)
@@ -216,7 +225,7 @@ class EmployerPostJobViewModel : ViewModel() {
                 if (state.isEditMode && state.postingId != null) {
                     collectionRef.document(state.postingId)
                         .update(jobPayload).await()
-                    _actionResult.emit(Resource.Success("Job/Opportunity updated successfully!"))
+                    _actionResult.emit(Resource.Success("Opportunity saved."))
                 } else {
                     val newJobRef = collectionRef.document()
                     jobPayload["postingId"] = newJobRef.id
@@ -228,7 +237,7 @@ class EmployerPostJobViewModel : ViewModel() {
                     jobPayload["timestamp"] = FieldValue.serverTimestamp()
                     jobPayload["createdAt"] = FieldValue.serverTimestamp()
                     newJobRef.set(jobPayload).await()
-                    _actionResult.emit(Resource.Success("Job/Opportunity posted successfully!"))
+                    _actionResult.emit(Resource.Success("Opportunity published."))
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to post job", e)

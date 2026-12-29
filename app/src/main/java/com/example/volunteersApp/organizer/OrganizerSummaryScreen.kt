@@ -47,6 +47,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.google.accompanist.swiperefresh.SwipeRefresh
 import com.google.accompanist.swiperefresh.rememberSwipeRefreshState
 import com.example.volunteersApp.VertexViewModel
+import com.example.volunteersApp.ui.shared.RoleHubHero
 import com.example.volunteersApp.models.EventModel
 import com.example.volunteersApp.models.EventWithVolunteerCount
 import com.example.volunteersApp.models.Resource
@@ -102,6 +103,16 @@ fun OrganizerSummaryScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
+            item {
+                RoleHubHero(
+                    eyebrow = "Organizer Summary",
+                    title = "Organizer Summary",
+                    subtitle = "Track applications, approvals, capacity, and settled event earnings.",
+                    badge = null,
+                    stats = emptyList()
+                )
+            }
+
             // --- 1. AI-Powered Suggestions ---
             item {
                 SummarySectionHeader("AI Suggestions", Icons.Default.AutoAwesome)

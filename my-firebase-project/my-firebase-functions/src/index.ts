@@ -112,6 +112,7 @@ export {
   onLiveSessionCreatedStartArchive,
   onLiveSessionEndedFinalizeArchive,
   onLiveViewerBlockedKickFromChannel,
+  onLiveStageGuestRemovedKickFromChannel,
   onMarketplaceItemCreated,
   onWalletTransferPayoutStatusChanged,
   reconcileExpiredAgentCustomerWalletWithdrawals,

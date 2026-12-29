@@ -1,10 +1,26 @@
 package com.example.volunteersApp.ui.volunteers
 
-import androidx.compose.foundation.layout.*import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Email
-import androidx.compose.material3.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,7 +40,6 @@ fun ApplicantCard(
     onAccept: () -> Unit,
     onReject: () -> Unit,
     onContact: () -> Unit,
-    // Add this new parameter for AI functionality
     onGenerateMessage: (prompt: String) -> Unit
 ) {
     ElevatedCard(
@@ -37,7 +52,6 @@ fun ApplicantCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AsyncImage(
-                    // You should replace this with the actual volunteer profile image URL if available
                     model = applicant.volunteerProfileImageUrl ?: R.drawable.default_profile_image,
                     contentDescription = "Profile image of ${applicant.volunteerName}",
                     modifier = Modifier
@@ -52,7 +66,6 @@ fun ApplicantCard(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
-                    // Display event name if available, good for a general application list
                     if (applicant.eventName.isNotBlank()) {
                         Text(
                             applicant.eventName,
@@ -66,7 +79,7 @@ fun ApplicantCard(
                         else -> Color.Gray
                     }
                     Text(
-                        applicant.status.name,
+                        applicant.status.displayName,
                         color = statusColor,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold
@@ -83,9 +96,8 @@ fun ApplicantCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // --- Action Buttons ---
-            if (applicant.status == ApplicationStatus.PENDING) {
-                // Show Accept/Reject buttons for PENDING applications
+            val canReview = applicant.status.isOrganizerReviewable && applicant.canOrganizerReviewStatus
+            if (canReview) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -104,8 +116,13 @@ fun ApplicantCard(
                         Text("Reject", color = MaterialTheme.colorScheme.error)
                     }
                 }
+            } else if (applicant.status.isOrganizerReviewable && !applicant.canOrganizerReviewStatus) {
+                Text(
+                    "Paid tickets confirm automatically when payment completes.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             } else {
-                // --- AI GENERATE BUTTON for decided applications ---
                 OutlinedButton(
                     onClick = {
                         val action = if (applicant.status == ApplicationStatus.APPROVED) "welcoming" else "politely rejecting"
@@ -117,10 +134,10 @@ fun ApplicantCard(
                     Icon(
                         Icons.Default.AutoAwesome,
                         contentDescription = "Generate with AI",
-                        modifier = Modifier.size(ButtonDefaults.IconSize)
+                        modifier = Modifier.size(18.dp)
                     )
-                    Spacer(Modifier.size(ButtonDefaults.IconSpacing))
-                    Text("Generate ${applicant.status.name.lowercase().replaceFirstChar { it.titlecase() }} Message")
+                    Spacer(Modifier.width(8.dp))
+                    Text("Generate Message")
                 }
             }
         }

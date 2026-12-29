@@ -61,6 +61,14 @@ class ApplicationRepository {
             reasonForRejection = snapshot.getString("reasonForRejection"),
             organizerNotes = snapshot.getString("organizerNotes"),
             status = parsedStatus,
+            paymentStatus = snapshot.getString("paymentStatus").orEmpty(),
+            ticketPrice = snapshot.getDouble("ticketPrice")
+                ?: snapshot.getDouble("eventFee")
+                ?: 0.0,
+            transactionAmount = snapshot.getDouble("transactionAmount") ?: 0.0,
+            organizerNetAmount = snapshot.getDouble("organizerNetAmount")
+                ?: snapshot.getDouble("settledAmount")
+                ?: 0.0,
             applicationTimestamp = snapshot.getTimestamp("applicationTimestamp")
                 ?: snapshot.getTimestamp("appliedDate"),
             lastUpdatedTimestamp = snapshot.getTimestamp("lastUpdatedTimestamp")
@@ -354,6 +362,13 @@ class ApplicationRepository {
                 eventsCollection.document(eventId).collection(FirestoreSubcollection.APPLICATIONS).document(applicationId)
             } else {
                 eventApplicationsCollection.document(applicationId)
+            }
+            val current = toEventApplication(docRef.get().await())
+            if (!current.status.isOrganizerReviewable) {
+                return Resource.Error("Only pending applications can be updated.")
+            }
+            if (!current.canOrganizerReviewStatus) {
+                return Resource.Error("Paid registrations are confirmed automatically when payment completes.")
             }
 
             val updates = hashMapOf<String, Any>(

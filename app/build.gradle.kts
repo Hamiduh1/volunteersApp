@@ -72,8 +72,8 @@ android {
         // Do not lower this without a full dependency compatibility pass.
         minSdk = 26
         targetSdk = 36
-        versionCode = 31
-        versionName = "1.0.26"
+        versionCode = 33
+        versionName = "1.0.28"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Leave ABI filters unset so the Play App Bundle can ship arm32/arm64/x86
         // splits for phones, tablets, Chromebooks, and emulators.
@@ -336,4 +336,13 @@ dependencies {
 
 configurations.all {
     exclude(group = "org.jetbrains.kotlin", module = "kotlin-android-extensions-runtime")
+    resolutionStrategy {
+        // Keep the Sceneform 16 KB native-lib bump from moving unrelated resolved libraries.
+        force(
+            "androidx.appcompat:appcompat:1.7.0",
+            "androidx.appcompat:appcompat-resources:1.7.0",
+            "org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.9.10",
+            "org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.10",
+        )
+    }
 }

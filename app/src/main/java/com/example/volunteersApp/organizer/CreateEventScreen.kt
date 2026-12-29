@@ -375,6 +375,13 @@ fun CreateEventScreen(
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp)
             )
+            if ((eventFee.toDoubleOrNull() ?: 0.0) > 0.0) {
+                Text(
+                    "Paid events need Stripe Seller earnings in Wallet > Payment Methods. Tickets confirm automatically when payment completes.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
             Divider(modifier = Modifier.padding(vertical = 8.dp))
 
@@ -484,7 +491,7 @@ fun CreateEventScreen(
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("CREATE EVENT", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("PUBLISH EVENT", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
             }
 

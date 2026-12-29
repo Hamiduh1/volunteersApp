@@ -123,6 +123,12 @@ fun EditEventScreen(
         }
     }
 
+    LaunchedEffect(uiState.error) {
+        uiState.error?.let { message ->
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        }
+    }
+
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         selectedImageUri = uri
     }
@@ -254,13 +260,20 @@ fun EditEventScreen(
                     singleLine = true
                 )
 
+                val paymentLocked = (initialEvent?.participantsCount ?: 0) > 0
                 OutlinedTextField(
                     value = payment,
-                    onValueChange = { payment = it },
+                    onValueChange = { if (!paymentLocked) payment = it },
                     label = { Text("Payment") },
                     modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true
+                    singleLine = true,
+                    enabled = !paymentLocked,
+                    supportingText = {
+                        if (paymentLocked) {
+                            Text("Ticket price stays locked after volunteers register.")
+                        }
+                    }
                 )
 
                 OutlinedTextField(

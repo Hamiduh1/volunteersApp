@@ -5609,6 +5609,13 @@ private fun TransferReviewSheet(
             }
             SendMoneyLane.BANK -> {
                 bankAccountDetail?.let { ReviewDetailRow("Bank account", it) }
+                ReviewDetailRow(
+                    "Corridor",
+                    bankQuoteCorridorLabel(
+                        uiState.senderCountry,
+                        (selectedRecipient as? Beneficiary)?.country,
+                    ),
+                )
                 ReviewDetailRow("Route", deliveryLabel)
             }
             SendMoneyLane.MOBILE_MONEY -> {
@@ -7091,6 +7098,19 @@ private fun localSpendReferenceCurrencyOptions(defaultCurrency: String): List<St
     return (listOf(defaultCurrency, SEND_MONEY_CHARGE_CURRENCY) + catalog).distinct()
 }
 
+/** Flag plus ISO country code for a send corridor, for example 🇺🇸 US. */
+private fun countryFlagIsoLabel(country: String?): String {
+    val raw = country?.trim().orEmpty()
+    if (raw.isBlank()) return "—"
+    val iso = normalizeGlobalCountryIso(raw).ifBlank { raw.uppercase(Locale.US) }
+    val flag = countryFlag(raw)
+    return if (flag.isNotBlank()) "$flag $iso" else iso
+}
+
+/** Bank quote corridor uses recipient country, not the USD payout currency. */
+private fun bankQuoteCorridorLabel(senderCountry: String, recipientCountry: String?): String =
+    "${countryFlagIsoLabel(senderCountry)} → ${countryFlagIsoLabel(recipientCountry)}"
+
 /** Sender's local currency leg (when it is not USD) followed by the USD transfer leg. */
 private fun sendMoneySourceLegs(senderCountry: String, localCurrency: String): String {
     val local = localCurrency.trim().uppercase(Locale.US)
@@ -7227,13 +7247,13 @@ private fun BankAmountStep(
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         SendMoneyInfoBadge(
-            text = sendMoneySourceLegs(senderCountry, localCurrency),
+            text = countryFlagIsoLabel(senderCountry),
             modifier = Modifier.weight(1f),
             containerColor = BankAccentContainer,
             contentColor = BankText,
         )
         SendMoneyInfoBadge(
-            text = "${beneficiary?.country?.let { countryFlag(it) }.orEmpty()} ${targetCurrency ?: "—"}",
+            text = countryFlagIsoLabel(beneficiary?.country),
             modifier = Modifier.weight(1f),
             containerColor = BankAccentContainer,
             contentColor = BankText,
@@ -7309,7 +7329,7 @@ private fun BankRoutingPreview(
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Route preview", fontWeight = FontWeight.Bold, color = BankText)
             Text(
-                "${sendMoneySourceLegs(sourceCountry, localCurrency)} → ${countryFlag(beneficiary.country)} ${targetCurrency ?: "USD"}",
+                bankQuoteCorridorLabel(sourceCountry, beneficiary.country),
                 style = MaterialTheme.typography.bodyMedium,
                 color = SendMoneyTextPrimary
             )
@@ -7391,7 +7411,7 @@ private fun BankQuotePreviewCard(
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Live transfer quote", fontWeight = FontWeight.Bold, color = BankText)
             Text(
-                "${sendMoneySourceLegs(senderCountry, localCurrency)} → ${countryFlag(beneficiary.country)} ${targetCurrency ?: quote.recipientCurrency ?: "USD"}",
+                bankQuoteCorridorLabel(senderCountry, beneficiary.country),
                 style = MaterialTheme.typography.bodyMedium,
                 color = SendMoneyTextPrimary
             )

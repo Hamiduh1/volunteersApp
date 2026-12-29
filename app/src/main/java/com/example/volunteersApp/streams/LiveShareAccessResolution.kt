@@ -30,14 +30,7 @@ internal fun parseLiveShareAccessResolution(
     val sessionId = json.optString("sessionId").trim()
     val success = json.optBoolean("success", false) || json.optBoolean("valid", false)
     val replayReady = json.optBoolean("replayReady", false) || state.equals("replay", ignoreCase = true)
-    val endedLike = status.equals("ended", ignoreCase = true) ||
-        status.equals("processing", ignoreCase = true) ||
-        state.equals("ended", ignoreCase = true) ||
-        state.equals("processing", ignoreCase = true)
-    val accepted = sessionId.isNotBlank() && (
-        (httpOk && success) ||
-            endedLike
-        )
+    val accepted = sessionId.isNotBlank() && httpOk && success
     return LiveShareAccessResolution(
         valid = accepted,
         sessionId = sessionId,

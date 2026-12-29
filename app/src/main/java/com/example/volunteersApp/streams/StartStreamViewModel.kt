@@ -320,6 +320,16 @@ class StartStreamViewModel : ViewModel() {
                     "in Firebase Console (Logcat tag: FirebaseAppCheck), restart the app, then try again."
             )
         }
+
+        val currentUser = auth.currentUser
+        val profile = db.collection(FirestoreCollection.USERS).document(uid).get().await()
+        val phoneVerified = profile.getBoolean("phoneVerified") == true ||
+            profile.getTimestamp("phoneVerifiedAt") != null
+        val profileEmailVerified = profile.getBoolean("emailVerified") == true ||
+            profile.getTimestamp("emailVerifiedAt") != null
+        if (currentUser?.isEmailVerified != true && !phoneVerified && !profileEmailVerified) {
+            throw IllegalStateException("Verify your email or phone before going live.")
+        }
     }
 
     private fun userMessageForLiveCreateFailure(error: Throwable): String {

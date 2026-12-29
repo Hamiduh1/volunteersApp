@@ -130,6 +130,13 @@ fun EmployerApplicationsScreen(
         Column(modifier = Modifier
             .padding(padding)
             .fillMaxSize()) {
+            Text(
+                "Review pending, viewed, and waitlisted applicants. Approved and rejected requests stay in their tabs.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+
             TabRow(selectedTabIndex = selectedTabIndex) {
                 tabs.forEachIndexed { index, title ->
                     Tab(

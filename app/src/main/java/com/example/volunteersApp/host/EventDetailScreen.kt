@@ -205,15 +205,35 @@ private fun EventContent(event: EventModel, modifier: Modifier = Modifier) {
     }
 
     Column(modifier = modifier.verticalScroll(rememberScrollState())) {
-        AsyncImage(
-            model = event.imageUrl,
-            contentDescription = "Event Banner",
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(240.dp)
+                .height(168.dp)
                 .background(Color.LightGray),
-            contentScale = ContentScale.Crop
-        )
+        ) {
+            AsyncImage(
+                model = event.imageUrl,
+                contentDescription = "Event Banner",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+            event.category.takeIf { it.isNotBlank() }?.let { category ->
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp),
+                    color = Color.White.copy(alpha = 0.92f),
+                    shape = RoundedCornerShape(6.dp),
+                ) {
+                    Text(
+                        text = category,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        }
 
         Column(
             modifier = Modifier.padding(16.dp),

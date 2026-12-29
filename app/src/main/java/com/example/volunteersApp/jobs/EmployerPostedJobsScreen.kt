@@ -1,8 +1,11 @@
 package com.example.volunteersApp.jobs
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -17,6 +20,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.volunteersApp.VertexViewModel
 import com.example.volunteersApp.ui.shared.AiResponseDialog
+import com.example.volunteersApp.ui.shared.RoleHubBackground
+import com.example.volunteersApp.ui.shared.RoleHubHero
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -30,8 +35,20 @@ fun EmployerPostedJobsScreen(
     val uiState by viewModel.uiState.collectAsState()
     val aiResponse by vertexViewModel.generatedResponse.collectAsState()
     var jobToDelete by remember { mutableStateOf<JobPosting?>(null) }
+    var selectedFilter by remember { mutableStateOf("All") }
     var showAiResponse by remember { mutableStateOf(false) }
     var pendingAiQuery by remember { mutableStateOf(false) }
+    val visibleJobs = remember(uiState.jobs, selectedFilter) {
+        uiState.jobs.filter { job ->
+            val closed = job.isDeleted || !job.isActive || job.closeEntries ||
+                job.status.equals("closed", ignoreCase = true)
+            when (selectedFilter) {
+                "Open" -> !closed
+                "Closed" -> closed
+                else -> !job.isDeleted
+            }
+        }
+    }
 
     LaunchedEffect(aiResponse) {
         if (pendingAiQuery && aiResponse != null) {
@@ -53,7 +70,7 @@ fun EmployerPostedJobsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("My Posted Jobs") },
+                title = { Text("Posted Opportunities") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -86,7 +103,12 @@ fun EmployerPostedJobsScreen(
             )
         }
     ) { padding ->
-        Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .background(RoleHubBackground)
+        ) {
             when {
                 uiState.isLoading && uiState.jobs.isEmpty() -> {
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
@@ -99,38 +121,61 @@ fun EmployerPostedJobsScreen(
                         textAlign = TextAlign.Center
                     )
                 }
-                uiState.jobs.isEmpty() -> {
-                    Column(
-                        modifier = Modifier.align(Alignment.Center).padding(32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(
-                            Icons.Default.WorkOutline,
-                            null,
-                            modifier = Modifier.size(64.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(16.dp))
-                        Text(
-                            "No jobs posted yet.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
                 else -> {
                     LazyColumn(
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(uiState.jobs, key = { it.postingId }) { job ->
-                            PostedJobCard(
-                                job = job,
-                                onEdit = { onEditJob(job.postingId) },
-                                onDelete = { jobToDelete = job },
-                                onToggleStatus = { viewModel.toggleJobStatus(job) },
-                                onViewApplicants = { onViewApplicants(job.postingId) }
+                        item {
+                            RoleHubHero(
+                                eyebrow = "Posted Opportunities",
+                                title = "Posted Opportunities",
+                                subtitle = "Archived opportunities close to new applicants and leave the posted list.",
+                                badge = null,
+                                employerTone = true,
+                                stats = emptyList()
                             )
+                        }
+                        item {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf("All", "Open", "Closed").forEach { filter ->
+                                    FilterChip(
+                                        selected = selectedFilter == filter,
+                                        onClick = { selectedFilter = filter },
+                                        label = { Text(filter) }
+                                    )
+                                }
+                            }
+                        }
+                        if (uiState.jobs.isEmpty()) {
+                            item {
+                                Text(
+                                    "No opportunities posted yet.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth().padding(24.dp)
+                                )
+                            }
+                        } else if (visibleJobs.isEmpty()) {
+                            item {
+                                Text(
+                                    "No opportunities match this filter.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            items(visibleJobs, key = { it.postingId }) { job ->
+                                PostedJobCard(
+                                    job = job,
+                                    onEdit = { onEditJob(job.postingId) },
+                                    onDelete = { jobToDelete = job },
+                                    onToggleStatus = { viewModel.toggleJobStatus(job) },
+                                    onViewApplicants = { onViewApplicants(job.postingId) }
+                                )
+                            }
                         }
                     }
                 }
@@ -142,20 +187,20 @@ fun EmployerPostedJobsScreen(
     jobToDelete?.let { job ->
         AlertDialog(
             onDismissRequest = { jobToDelete = null },
-            title = { Text("Remove job?") },
+            title = { Text("Archive opportunity?") },
             text = {
                 Text(
-                    "Unused jobs are deleted. If anyone has applied, the job will be closed and kept in history."
+                    "Archived opportunities close to new applicants and leave the posted list."
                 )
             },
             confirmButton = {
                 TextButton(onClick = { 
                     viewModel.deleteJob(job)
                     jobToDelete = null 
-                }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+                }) { Text("Archive", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { jobToDelete = null }) { Text("Cancel") }
+                TextButton(onClick = { jobToDelete = null }) { Text("Keep opportunity") }
             }
         )
     }

@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * Handles the high-level UI state for the navigation drawer and general employer-side events.
  */
 class EmployerMainViewModel : ViewModel() {
-    private val _currentTitle = MutableStateFlow("Employer Dashboard")
+    private val _currentTitle = MutableStateFlow("Employer Hub")
     val currentTitle = _currentTitle.asStateFlow()
 
     fun updateTitle(route: String?) {
@@ -20,11 +20,11 @@ class EmployerMainViewModel : ViewModel() {
     private fun getTitleForRoute(route: String?): String {
         MirroredNavigationCatalog.titleForRoute(route)?.let { return it }
         return when {
-            route == "home" -> "Employer Dashboard"
-            route == "jobs" -> "My Posted Jobs"
-            route?.startsWith("edit_job") == true -> "Edit Job"
-            route == "applications" -> "All Applications"
-            route?.startsWith("applications/") == true -> "Job Applications"
+            route == "home" -> "Employer Hub"
+            route == "jobs" -> "Posted Opportunities"
+            route?.startsWith("edit_job") == true -> "Edit Opportunity"
+            route == "applications" -> "Requests"
+            route?.startsWith("applications/") == true -> "Requests"
             route == "profile" -> "Organization Profile"
             route == "wallet" -> "Global Wallet"
             route == "payments" -> "Payment Methods"

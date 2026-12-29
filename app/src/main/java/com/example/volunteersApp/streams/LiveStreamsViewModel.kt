@@ -81,6 +81,8 @@ data class LiveStreamsUiState(
 
     val blockedHostIds: Set<String> = emptySet(),
 
+    val blockedSessionIds: Set<String> = emptySet(),
+
     val followingHostIds: Set<String> = emptySet(),
 
     val acceptedEventIds: Set<String> = emptySet(),
@@ -117,7 +119,8 @@ data class LiveStreamsUiState(
 
             var sessions = allSessions.filter { session ->
 
-                session.hostId.isBlank() || session.hostId !in blockedHostIds
+                (session.hostId.isBlank() || session.hostId !in blockedHostIds) &&
+                    session.sessionId !in blockedSessionIds
 
             }
 
@@ -230,6 +233,8 @@ class LiveStreamsViewModel : ViewModel() {
 
     private var followingListener: ListenerRegistration? = null
 
+    private var blockedSessionsListener: ListenerRegistration? = null
+
     private var eventApplicationsListener: ListenerRegistration? = null
 
     private var organizedEventIds: Set<String> = emptySet()
@@ -281,6 +286,8 @@ class LiveStreamsViewModel : ViewModel() {
         listenForUserRequests()
 
         refreshBlockedHosts()
+
+        listenForBlockedSessions()
 
         listenForFollowingHosts()
 
@@ -653,7 +660,17 @@ class LiveStreamsViewModel : ViewModel() {
 
             runCatching {
 
-                db.fetchBlockedUserIds(currentUserId)
+                val fromChat = db.fetchBlockedUserIds(currentUserId)
+                val userRef = db.collection(FirestoreCollection.USERS).document(currentUserId)
+                val fromIosBlocks = listOf("blocked_users", "blockedUsers").flatMap { name ->
+                    runCatching {
+                        userRef.collection(name).get().await().documents.map { it.id }
+                    }.getOrDefault(emptyList())
+                }
+                (fromChat + fromIosBlocks)
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .toSet()
 
             }.onSuccess { blocked ->
 
@@ -666,6 +683,42 @@ class LiveStreamsViewModel : ViewModel() {
             }
 
         }
+
+    }
+
+
+
+    private fun listenForBlockedSessions() {
+
+        val currentUserId = auth.currentUser?.uid ?: return
+
+        blockedSessionsListener?.remove()
+
+        blockedSessionsListener = db.collectionGroup(FirestoreSubcollection.BLOCKED_USERS)
+
+            .whereEqualTo("userId", currentUserId)
+
+            .addSnapshotListener { snapshots, error ->
+
+                if (error != null) {
+
+                    Log.w(TAG, "Blocked live sessions listen failed.", error)
+
+                    return@addSnapshotListener
+
+                }
+
+                val blockedSessionIds = snapshots?.documents?.mapNotNull { doc ->
+
+                    doc.reference.parent.parent
+                        ?.takeIf { parent -> parent.parent?.id == FirestoreCollection.LIVE_SESSIONS }
+                        ?.id
+
+                }?.toSet().orEmpty()
+
+                _uiState.update { it.copy(blockedSessionIds = blockedSessionIds) }
+
+            }
 
     }
 
@@ -887,6 +940,8 @@ class LiveStreamsViewModel : ViewModel() {
 
         refreshBlockedHosts()
 
+        listenForBlockedSessions()
+
         listenForFollowingHosts()
 
         listenForAcceptedEventApplications()
@@ -1023,6 +1078,8 @@ class LiveStreamsViewModel : ViewModel() {
 
         followingListener?.remove()
 
+        blockedSessionsListener?.remove()
+
         eventApplicationsListener?.remove()
 
         userRequestsListener?.remove()
@@ -1032,6 +1089,8 @@ class LiveStreamsViewModel : ViewModel() {
         archiveListener = null
 
         followingListener = null
+
+        blockedSessionsListener = null
 
         eventApplicationsListener = null
 

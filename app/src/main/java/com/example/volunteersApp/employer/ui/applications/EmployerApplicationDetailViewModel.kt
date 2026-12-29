@@ -95,6 +95,9 @@ class EmployerApplicationDetailViewModel : ViewModel() {
                 )
                 val application = currentApplication
                     ?: throw IllegalStateException("This application is no longer available.")
+                if (!application.isEmployerReviewable) {
+                    throw IllegalStateException("Only pending applications can be updated.")
+                }
                 updateApplicationAndMirror(application, updates)
 
                 _actionResult.emit(Resource.Success(Unit))

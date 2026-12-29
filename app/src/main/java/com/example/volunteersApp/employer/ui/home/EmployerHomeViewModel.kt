@@ -14,10 +14,13 @@ import com.example.volunteersApp.firebase.FirestoreCollection
 import com.example.volunteersApp.firebase.FirestoreSubcollection
 
 data class EmployerHomeUiState(
-    val welcomeMessage: String = "Welcome!",
+    val welcomeMessage: String = "Employer",
     val isLoading: Boolean = false,
     val jobCount: Int = 0,
-    val applicationCount: Int = 0
+    val openJobCount: Int = 0,
+    val applicationCount: Int = 0,
+    val pendingApplicationCount: Int = 0,
+    val approvedApplicationCount: Int = 0
 )
 
 class EmployerHomeViewModel : ViewModel() {
@@ -28,20 +31,20 @@ class EmployerHomeViewModel : ViewModel() {
     val uiState = _uiState.asStateFlow()
 
     init {
-        generateWelcomeMessage()
-        fetchDashboardData()
+        refresh()
     }
 
-    private fun generateWelcomeMessage() {
-        val user = auth.currentUser
-        val name = user?.displayName ?: user?.email ?: "Employer"
-        _uiState.update { it.copy(welcomeMessage = "Welcome, $name!") }
-    }
-
-    private fun fetchDashboardData() {
+    fun refresh() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
-            val userId = auth.currentUser?.uid ?: return@launch
+            val userId = auth.currentUser?.uid
+            if (userId == null) {
+                _uiState.update { it.copy(isLoading = false) }
+                return@launch
+            }
+            val displayName = auth.currentUser?.displayName?.trim().orEmpty()
+                .ifBlank { auth.currentUser?.email?.substringBefore("@").orEmpty() }
+                .ifBlank { "Employer" }
 
             try {
                 val jobsSnapshot = db.collection(FirestoreCollection.JOBS)
@@ -52,11 +55,29 @@ class EmployerHomeViewModel : ViewModel() {
                     .whereEqualTo("employerUid", userId)
                     .get()
                     .await()
+                val openJobs = jobsSnapshot.documents.count { doc ->
+                    val deleted = doc.getBoolean("isDeleted") == true
+                    val inactive = doc.getBoolean("isActive") == false
+                    val status = doc.getString("status")?.trim()?.lowercase().orEmpty().ifBlank { "open" }
+                    !deleted && !inactive && status != "closed"
+                }
+                val pending = applicationsSnapshot.documents.count { doc ->
+                    val status = doc.getString("status")?.trim()?.uppercase().orEmpty()
+                    status in setOf("PENDING", "VIEWED", "WAITLISTED", "")
+                }
+                val approved = applicationsSnapshot.documents.count { doc ->
+                    val status = doc.getString("status")?.trim()?.uppercase().orEmpty()
+                    status in setOf("APPROVED", "ACCEPTED", "ATTENDED", "COMPLETED")
+                }
 
                 _uiState.update {
                     it.copy(
+                        welcomeMessage = displayName,
                         jobCount = jobsSnapshot.size(),
+                        openJobCount = openJobs,
                         applicationCount = applicationsSnapshot.size(),
+                        pendingApplicationCount = pending,
+                        approvedApplicationCount = approved,
                         isLoading = false
                     )
                 }

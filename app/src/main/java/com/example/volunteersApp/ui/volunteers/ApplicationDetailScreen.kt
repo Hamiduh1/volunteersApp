@@ -75,8 +75,8 @@ fun ApplicationDetailScreen(
     var showRejectDialog by remember { mutableStateOf(false) }
     var rejectionReason by remember { mutableStateOf("") }
 
-    LaunchedEffect(eventId, volunteerId) {
-        viewModel.loadDetails(eventId, volunteerId)
+    LaunchedEffect(eventId, volunteerId, applicationId) {
+        viewModel.loadDetails(eventId, volunteerId, applicationId)
     }
 
     LaunchedEffect(Unit) {
@@ -133,7 +133,15 @@ fun ApplicationDetailScreen(
                             }
                         }
 
-                        if (isOrganizer && application.status == ApplicationStatus.PENDING) {
+                        if (isOrganizer && application.status.isOrganizerReviewable && !application.canOrganizerReviewStatus) {
+                            Text(
+                                "Paid tickets confirm automatically when payment completes.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        if (isOrganizer && application.status.isOrganizerReviewable && application.canOrganizerReviewStatus) {
                             Text("Update Application Status", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Button(

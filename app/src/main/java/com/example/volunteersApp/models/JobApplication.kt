@@ -52,6 +52,9 @@ data class JobApplication(
     val canWithdraw: Boolean
         get() = statusEnum == ApplicationStatus.PENDING || statusEnum == ApplicationStatus.VIEWED
 
+    val isEmployerReviewable: Boolean
+        get() = statusEnum.isEmployerReviewable
+
     val companyName: String?
         get() = organizationName
 }

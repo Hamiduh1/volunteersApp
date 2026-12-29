@@ -1,34 +1,44 @@
 package com.example.volunteersApp.employer.ui.home
 
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.Icon
-import androidx.compose.material3.*
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Assignment
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Business
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Work
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.volunteersApp.VertexViewModel
 import com.example.volunteersApp.ui.shared.AiResponseDialog
+import com.example.volunteersApp.ui.shared.RoleHubActionRow
+import com.example.volunteersApp.ui.shared.RoleHubBackground
+import com.example.volunteersApp.ui.shared.RoleHubCard
+import com.example.volunteersApp.ui.shared.RoleHubHero
+import com.example.volunteersApp.ui.shared.RoleHubMetric
+import com.example.volunteersApp.ui.shared.RoleHubWorkspaceButton
 
-/**
- * Modernized Employer Home Screen using Jetpack Compose.
- * Provides a clean dashboard interface for organization management.
- */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EmployerHomeScreen(
     viewModel: EmployerHomeViewModel,
@@ -43,6 +53,10 @@ fun EmployerHomeScreen(
     val aiResponse by vertexViewModel.generatedResponse.collectAsState()
     var showAiResponse by remember { mutableStateOf(false) }
     var pendingAiQuery by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.refresh()
+    }
 
     LaunchedEffect(aiResponse) {
         if (pendingAiQuery && aiResponse != null) {
@@ -61,204 +75,120 @@ fun EmployerHomeScreen(
         )
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Employer Hub", fontWeight = FontWeight.Bold) },
-                actions = {
-                    IconButton(
-                        onClick = {
-                            pendingAiQuery = true
-                            vertexViewModel.generate(
-                                buildString {
-                                    append("Create a short manager dashboard insight using the following:\n")
-                                    append("Jobs posted: ${uiState.jobCount}\n")
-                                    append("Applications: ${uiState.applicationCount}\n")
-                                    append("Create two practical recommendations for improving volunteer conversion.")
-                                }
-                            )
-                        }
-                    ) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = "AI Insights")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(RoleHubBackground),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            RoleHubHero(
+                eyebrow = uiState.welcomeMessage,
+                title = "Employer Command Center",
+                subtitle = "Publish opportunities, review applicants, and keep your hiring loop moving clearly.",
+                badge = if (uiState.isLoading) "Refreshing" else "Active",
+                employerTone = true,
+                stats = listOf(
+                    Triple("Jobs", uiState.jobCount.toString(), Icons.Default.Work),
+                    Triple("Open", uiState.openJobCount.toString(), Icons.Default.Assignment),
+                    Triple("Pending", uiState.pendingApplicationCount.toString(), Icons.Default.Groups),
+                    Triple("Approved", uiState.approvedApplicationCount.toString(), Icons.Default.Person)
                 )
             )
         }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            // Welcome Section
-            item {
-                Card(
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                RoleHubMetric("Jobs Posted", uiState.jobCount.toString(), Icons.Default.Work, Color(0xFF17385C), Modifier.weight(1f))
+                RoleHubMetric("Open Jobs", uiState.openJobCount.toString(), Icons.Default.Assignment, Color(0xFF146988), Modifier.weight(1f))
+            }
+        }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                RoleHubMetric("Applicants", uiState.applicationCount.toString(), Icons.Default.Groups, Color(0xFF0F766E), Modifier.weight(1f))
+                RoleHubMetric("Pending", uiState.pendingApplicationCount.toString(), Icons.Default.Person, Color(0xFFB45309), Modifier.weight(1f))
+            }
+        }
+
+        item {
+            RoleHubCard {
+                Text("Workspace", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer
-                    ),
-                    shape = RoundedCornerShape(16.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(modifier = Modifier.padding(24.dp)) {
-                        Text(
-                            text = uiState.welcomeMessage,
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Manage your organization and opportunities efficiently.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
-                        )
-                    }
+                    RoleHubWorkspaceButton("Jobs", Icons.Default.Work, Color(0xFF17385C), onViewJobs, Modifier.weight(1f))
+                    RoleHubWorkspaceButton("Requests", Icons.Default.Groups, Color(0xFF0F766E), onViewApplications, Modifier.weight(1f))
+                    RoleHubWorkspaceButton("Profile", Icons.Default.Business, Color(0xFF2563EB), onManageProfile, Modifier.weight(1f))
                 }
             }
+        }
 
-            // Metrics Section
-            item {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    MetricCard(title = "Jobs Posted", value = uiState.jobCount.toString(), modifier = Modifier.weight(1f))
-                    MetricCard(title = "Applications", value = uiState.applicationCount.toString(), modifier = Modifier.weight(1f))
-                }
-            }
-
-            // Section Label
-            item {
-                Text(
-                    text = "Quick Management",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(vertical = 8.dp)
-                )
-            }
-
-            // Dashboard Actions
-            item {
-                DashboardActionItem(
+        item {
+            RoleHubCard {
+                Text("Quick actions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                RoleHubActionRow(
                     title = "Post New Opportunity",
-                    subtitle = "Create a job or event for volunteers",
-                    icon = Icons.Default.AddCircle,
-                    accentColor = MaterialTheme.colorScheme.primary,
+                    subtitle = "Publish a live opportunity with a future date.",
+                    icon = Icons.Default.Add,
+                    tint = Color(0xFF17385C),
                     onClick = onPostJob
                 )
-            }
-
-            item {
-                DashboardActionItem(
+                RoleHubActionRow(
                     title = "Manage Posted Jobs",
-                    subtitle = "Edit or close your active listings",
+                    subtitle = "Edit, close, or archive posted opportunities.",
                     icon = Icons.Default.Assignment,
-                    accentColor = MaterialTheme.colorScheme.secondary,
+                    tint = Color(0xFF146988),
                     onClick = onViewJobs
                 )
-            }
-
-            item {
-                DashboardActionItem(
+                RoleHubActionRow(
                     title = "Review Applications",
-                    subtitle = "Check and approve volunteer requests",
-                    icon = Icons.Default.People,
-                    accentColor = Color(0xFF4CAF50),
+                    subtitle = "Pending, viewed, and waitlisted applicants.",
+                    icon = Icons.Default.Groups,
+                    tint = Color(0xFF0F766E),
                     onClick = onViewApplications
                 )
-            }
-
-            item {
-                DashboardActionItem(
+                RoleHubActionRow(
                     title = "Go Live Now",
-                    subtitle = "Engage with your community in real-time",
-                    icon = Icons.Default.LiveTv,
-                    accentColor = Color(0xFFFF5252),
+                    subtitle = "Engage with your community in real time.",
+                    icon = Icons.Default.Videocam,
+                    tint = Color(0xFFB42318),
                     onClick = onGoLive
                 )
-            }
-
-            item {
-                DashboardActionItem(
+                RoleHubActionRow(
                     title = "Organization Profile",
-                    subtitle = "Update details and contact info",
+                    subtitle = "Update details and contact info.",
                     icon = Icons.Default.Business,
-                    accentColor = Color(0xFF2196F3),
+                    tint = Color(0xFF2563EB),
                     onClick = onManageProfile
                 )
-            }
-
-            item { Spacer(modifier = Modifier.height(32.dp)) }
-        }
-    }
-}
-
-@Composable
-private fun MetricCard(title: String, value: String, modifier: Modifier = Modifier) {
-    Card(modifier = modifier) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(text = title, style = MaterialTheme.typography.labelMedium, color = Color.Gray)
-            Text(text = value, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        }
-    }
-}
-
-@Composable
-private fun DashboardActionItem(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    accentColor: Color,
-    onClick: () -> Unit
-) {
-    ElevatedCard(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .padding(16.dp)
-                .fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                modifier = Modifier.size(48.dp),
-                color = accentColor.copy(alpha = 0.1f),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.width(16.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.Gray
+                RoleHubActionRow(
+                    title = "Get AI-Powered Insights",
+                    subtitle = "Two practical recommendations for this hiring loop.",
+                    icon = Icons.Default.AutoAwesome,
+                    tint = Color(0xFF4F46E5),
+                    onClick = {
+                        pendingAiQuery = true
+                        vertexViewModel.generate(
+                            buildString {
+                                append("Create a short manager dashboard insight using the following:\n")
+                                append("Jobs posted: ${uiState.jobCount}\n")
+                                append("Open jobs: ${uiState.openJobCount}\n")
+                                append("Applications: ${uiState.applicationCount}\n")
+                                append("Pending: ${uiState.pendingApplicationCount}\n")
+                                append("Create two practical recommendations for improving volunteer conversion.")
+                            }
+                        )
+                    }
                 )
             }
-
-            Icon(
-                imageVector = Icons.Default.ChevronRight,
-                contentDescription = null,
-                tint = Color.LightGray
-            )
         }
     }
 }

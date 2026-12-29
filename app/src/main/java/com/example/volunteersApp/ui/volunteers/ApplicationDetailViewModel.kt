@@ -42,12 +42,12 @@ class ApplicationDetailViewModel(
      * Loads application and volunteer details.
      * Works for both Organizers (reviewing) and Volunteers (viewing status).
      */
-    fun loadDetails(eventId: String, volunteerId: String) {
+    fun loadDetails(eventId: String, volunteerId: String, applicationId: String = volunteerId) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             
             // 1. Fetch Application Details
-            repository.getApplicationById(volunteerId, eventId).collect { resource ->
+            repository.getApplicationById(applicationId.ifBlank { volunteerId }, eventId).collect { resource ->
                 when (resource) {
                     is Resource.Loading -> {
                         _uiState.update { it.copy(isLoading = true) }

@@ -106,6 +106,14 @@ class CreateEventViewModel : ViewModel() {
                 return@launch
             }
 
+            if (eventFee > 0.0) {
+                val setupMessage = paidEventSellerSetupMessage("create this paid event")
+                if (setupMessage != null) {
+                    _uiState.update { it.copy(isLoading = false, errorMessage = setupMessage) }
+                    return@launch
+                }
+            }
+
             try {
                 val eventId = db.collection(FirestoreCollection.EVENTS).document().id
                 var finalImageUrl: String? = null

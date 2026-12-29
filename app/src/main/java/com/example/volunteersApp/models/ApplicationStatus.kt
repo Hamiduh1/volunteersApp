@@ -18,6 +18,12 @@ enum class ApplicationStatus(val displayName: String, val color: Color) {
     WAITLISTED("Waitlisted", Color(0xFF7C3AED)),
     UNKNOWN("Unknown", Color(0xFF475467));
 
+    val isOrganizerReviewable: Boolean
+        get() = this == PENDING || this == VIEWED || this == WAITLISTED
+
+    val isEmployerReviewable: Boolean
+        get() = this == PENDING || this == VIEWED || this == WAITLISTED
+
     companion object {
         fun fromString(status: String?): ApplicationStatus {
             val normalized = status?.trim().orEmpty()

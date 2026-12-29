@@ -84,6 +84,7 @@ fun StartStreamScreen(
     onStreamStarted: (sessionId: String) -> Unit,
     offerShareChooserOnStart: Boolean = false,
     onResumeSession: ((sessionId: String) -> Unit)? = null,
+    openPreviewOnStart: Boolean = false,
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val scrollState = rememberScrollState()
@@ -96,6 +97,15 @@ fun StartStreamScreen(
     var permissionRequestAttempted by remember { mutableStateOf(false) }
     var previewEnabled by remember {
         mutableStateOf(precheckResult.cameraGranted && precheckResult.microphoneGranted)
+    }
+    LaunchedEffect(openPreviewOnStart) {
+        if (!openPreviewOnStart) return@LaunchedEffect
+        precheckResult = LiveBroadcastPrecheck.evaluate(context)
+        if (precheckResult.cameraGranted && precheckResult.microphoneGranted) {
+            previewEnabled = true
+        } else {
+            showPrecheck = true
+        }
     }
     val previewController = remember { LiveCameraPreviewController() }
     val latestLoading by rememberUpdatedState(uiState.isLoading)
@@ -284,6 +294,29 @@ fun StartStreamScreen(
                 onClick = { showPrecheck = true },
                 modifier = Modifier.fillMaxWidth(),
             )
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = {
+                    if (previewEnabled) {
+                        previewController.stop()
+                        previewEnabled = false
+                    } else if (precheckResult.cameraGranted && precheckResult.microphoneGranted) {
+                        previewEnabled = true
+                    } else {
+                        showPrecheck = true
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(40.dp),
+                shape = RoundedCornerShape(8.dp),
+            ) {
+                Icon(
+                    if (previewEnabled) Icons.Default.VideocamOff else Icons.Default.Videocam,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(if (previewEnabled) "Hide preview" else "Preview")
+            }
             Spacer(Modifier.height(16.dp))
 
             val activeSessionId = uiState.activeSessionId
@@ -498,13 +531,13 @@ private fun LivePrecheckChipsRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    Column(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        LivePrecheckChip("Camera", Icons.Default.Videocam, result.cameraGranted, onClick, Modifier.weight(1f))
-        LivePrecheckChip("Mic", Icons.Default.Mic, result.microphoneGranted, onClick, Modifier.weight(1f))
-        LivePrecheckChip("Network", Icons.Default.Wifi, result.networkAvailable, onClick, Modifier.weight(1f))
+        LivePrecheckChip("Camera", Icons.Default.Videocam, result.cameraGranted, onClick)
+        LivePrecheckChip("Mic", Icons.Default.Mic, result.microphoneGranted, onClick)
+        LivePrecheckChip("Network", Icons.Default.Wifi, result.networkAvailable, onClick)
     }
 }
 
@@ -518,27 +551,28 @@ private fun LivePrecheckChip(
 ) {
     Surface(
         onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(12.dp),
-        color = if (passed) Color(0xFFF1F1F1) else LiveStudioDanger.copy(alpha = 0.08f),
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = if (passed) Color(0xFFF4F4F4) else LiveStudioDanger.copy(alpha = 0.08f),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(icon, contentDescription = null, tint = LiveStudioInk, modifier = Modifier.size(18.dp))
+            Icon(icon, contentDescription = null, tint = LiveStudioInk, modifier = Modifier.size(16.dp))
             Text(
                 label,
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.bodyMedium,
                 color = LiveStudioInk,
+                maxLines = 1,
                 modifier = Modifier.weight(1f),
             )
-            Icon(
-                if (passed) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
-                contentDescription = if (passed) "$label ready" else "$label needs attention",
-                tint = if (passed) LiveStudioSuccess else LiveStudioDanger,
-                modifier = Modifier.size(18.dp),
+            Text(
+                if (passed) "Ready" else "Check",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (passed) LiveStudioSuccess else LiveStudioDanger,
+                maxLines = 1,
             )
         }
     }

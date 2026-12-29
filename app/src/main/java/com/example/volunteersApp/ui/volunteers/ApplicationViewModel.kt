@@ -146,6 +146,10 @@ class ApplicationViewModel(private val applicationRepository: ApplicationReposit
                     volunteerName = doc.getString("volunteerName").orEmpty(),
                     volunteerEmail = doc.getString("volunteerEmail").orEmpty(),
                     status = ApplicationStatus.fromString(doc.getString("status")),
+                    paymentStatus = doc.getString("paymentStatus").orEmpty(),
+                    ticketPrice = doc.getDouble("ticketPrice") ?: doc.getDouble("eventFee") ?: 0.0,
+                    transactionAmount = doc.getDouble("transactionAmount") ?: 0.0,
+                    organizerNetAmount = doc.getDouble("organizerNetAmount") ?: doc.getDouble("settledAmount") ?: 0.0,
                     applicationTimestamp = doc.getTimestamp("applicationTimestamp")
                         ?: doc.getTimestamp("appliedDate")
                 )
@@ -208,6 +212,8 @@ class ApplicationViewModel(private val applicationRepository: ApplicationReposit
                 ApplicationStatus.REJECTED,
                 ApplicationStatus.REJECTED_BY_EMPLOYER
             )
+            ApplicationStatus.PENDING -> actual.isOrganizerReviewable ||
+                actual == ApplicationStatus.PENDING_PAYMENT
             else -> actual == selectedBucket
         }
     }

@@ -79,7 +79,7 @@ class EmployerApplicationsViewModel(
     fun fetchAllApplicationsForCurrentEmployer() {
         val employerId = auth.currentUser?.uid ?: return
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null, jobTitle = "All Applications") }
+            _uiState.update { it.copy(isLoading = true, error = null, jobTitle = "Requests") }
 
             try {
                 val currentSnapshot = db.collection(FirestoreSubcollection.APPLICATIONS)
@@ -121,6 +121,9 @@ class EmployerApplicationsViewModel(
                 )
                 val application = app
                     ?: throw IllegalStateException("This application is no longer available.")
+                if (!application.isEmployerReviewable) {
+                    throw IllegalStateException("Only pending applications can be updated.")
+                }
                 updateApplicationAndMirror(application, updates)
                 // Refresh the list after update
                 fetchAllApplicationsForCurrentEmployer()
@@ -160,6 +163,12 @@ class EmployerApplicationsViewModel(
                 ApplicationStatus.COMPLETED.name
             )
             null -> true
+            ApplicationStatus.PENDING -> normalized in setOf(
+                ApplicationStatus.PENDING.name,
+                ApplicationStatus.VIEWED.name,
+                ApplicationStatus.WAITLISTED.name,
+                ""
+            )
             else -> normalized == filter.name
         }
     }

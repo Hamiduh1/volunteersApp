@@ -1,19 +1,23 @@
 package com.example.volunteersApp.organizer
 
-import androidx.compose.animation.AnimatedVisibility
-
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AssignmentInd
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.Insights
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -21,39 +25,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.volunteersApp.VertexViewModel
 import com.example.volunteersApp.ui.shared.AiResponseDialog
+import com.example.volunteersApp.ui.shared.RoleHubActionRow
+import com.example.volunteersApp.ui.shared.RoleHubBackground
+import com.example.volunteersApp.ui.shared.RoleHubCard
+import com.example.volunteersApp.ui.shared.RoleHubHero
+import com.example.volunteersApp.ui.shared.RoleHubMetric
+import com.example.volunteersApp.ui.shared.RoleHubWorkspaceButton
 
-/**
- * A data class to hold the UI state for the OrganizerDashboardScreen.
- */
 data class OrganizerDashboardUiState(
     val organizerName: String? = null,
     val canGoLive: Boolean = false,
     val isLoading: Boolean = false,
     val error: String? = null,
     val eventCount: Int = 0,
-    val totalVolunteers: Int = 0
+    val totalVolunteers: Int = 0,
+    val settlementLabel: String = "$0.00"
 )
 
-/**
- * Premium Modernized Organizer Dashboard
- * - Beautiful Material 3 design with smooth animations
- * - Enhanced metric cards with gradient backgrounds
- * - Animated action cards with scale effects
- * - Professional visual hierarchy
- */
 @Composable
 fun OrganizerDashboardScreen(
     onNavigate: (String) -> Unit,
@@ -61,14 +56,12 @@ fun OrganizerDashboardScreen(
     vertexViewModel: VertexViewModel
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val aiResponse by vertexViewModel.generatedResponse.collectAsState()
+    var showAiResponseDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.refresh()
     }
-
-    // Vertex AI State
-    val aiResponse by vertexViewModel.generatedResponse.collectAsState()
-    var showAiResponseDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(aiResponse) {
         if (aiResponse != null) {
@@ -86,337 +79,129 @@ fun OrganizerDashboardScreen(
         )
     }
 
+    val displayName = uiState.organizerName?.trim().orEmpty().ifBlank { "Organizer" }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
+            .background(RoleHubBackground),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Welcome Header
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "Welcome Back, ${uiState.organizerName ?: "Organizer"}",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.primary
+            RoleHubHero(
+                eyebrow = displayName,
+                title = "Organizer Control Center",
+                subtitle = "Plan events, manage applications, and track provider-backed organizer settlements.",
+                badge = if (uiState.canGoLive) "Live Ready" else null,
+                stats = listOf(
+                    Triple("Events", uiState.eventCount.toString(), Icons.Default.Event),
+                    Triple("Volunteers", uiState.totalVolunteers.toString(), Icons.Default.AssignmentInd),
+                    Triple("Settlements", uiState.settlementLabel, Icons.Default.AccountBalanceWallet)
                 )
-                Text(
-                    "Here's your organization overview",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            )
         }
 
-        // Premium Metric Cards with Gradient Backgrounds
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                PremiumMetricCard(
-                    title = "Events",
-                    value = uiState.eventCount.toString(),
-                    icon = Icons.Default.Event,
-                    gradientStart = 0xFF6366F1,
-                    gradientEnd = 0xFF8B5CF6,
-                    modifier = Modifier.weight(1f)
-                )
-                PremiumMetricCard(
-                    title = "Volunteers",
-                    value = uiState.totalVolunteers.toString(),
-                    icon = Icons.Default.PeopleAlt,
-                    gradientStart = 0xFF10B981,
-                    gradientEnd = 0xFF14B8A6,
-                    modifier = Modifier.weight(1f)
-                )
+                RoleHubMetric("Events", uiState.eventCount.toString(), Icons.Default.Event, Color(0xFF1F5E82), Modifier.weight(1f))
+                RoleHubMetric("Volunteers", uiState.totalVolunteers.toString(), Icons.Default.AssignmentInd, Color(0xFF0F766E), Modifier.weight(1f))
+                RoleHubMetric("Settlements", uiState.settlementLabel, Icons.Default.AccountBalanceWallet, Color(0xFFB45309), Modifier.weight(1f))
             }
         }
 
-        // Earnings Card
         item {
-            PremiumMetricCard(
-                title = "Settlement",
-                value = "Provider-led",
-                icon = Icons.Default.TrendingUp,
-                gradientStart = 0xFFFB923C,
-                gradientEnd = 0xFFF97316,
-                modifier = Modifier.fillMaxWidth(),
-                isLarge = true
-            )
-        }
-
-        // Section Title
-        item {
-            Text(
-                "Quick Actions",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(vertical = 8.dp)
-            )
-        }
-
-        // AI Insights Card
-        item {
-            ModernAiCard(
-                onGenerateInsights = {
-                    val prompt = """
-                        Generate a short, encouraging summary for an event organizer.
-                        Here are their current stats:
-                        - Total Events: ${uiState.eventCount}
-                        - Total Volunteers: ${uiState.totalVolunteers}
-                        - Settlement status: provider confirmed amounts are shown in Global Wallet
-                        
-                        Based on these stats, give them one positive piece of feedback and one suggestion for what to do next.
-                        Keep it under 50 words.
-                    """.trimIndent()
-                    vertexViewModel.generate(prompt)
-                }
-            )
-        }
-
-        // Action Cards
-        item {
-            ModernActionCard(
-                title = "Create New Event",
-                subtitle = "Set up your next volunteering opportunity",
-                icon = Icons.Default.Add,
-                route = "create_event",
-                onNavigate = onNavigate
-            )
-        }
-
-        item {
-            ModernActionCard(
-                title = "Manage Events",
-                subtitle = "View, edit, or see applicants",
-                icon = Icons.Default.Event,
-                route = "hosted_events",
-                onNavigate = onNavigate
-            )
-        }
-
-        item {
-            ModernActionCard(
-                title = "View Applications",
-                subtitle = "See all volunteer requests",
-                icon = Icons.Default.AssignmentInd,
-                route = "requests",
-                onNavigate = onNavigate
-            )
-        }
-
-        item {
-            ModernActionCard(
-                title = "My Wallet",
-                subtitle = "Review provider settlement and payout readiness",
-                icon = Icons.Default.Wallet,
-                route = "organizer_wallet",
-                onNavigate = onNavigate
-            )
-        }
-
-        item {
-            Spacer(modifier = Modifier.height(16.dp))
-        }
-    }
-}
-
-@Composable
-private fun PremiumMetricCard(
-    title: String,
-    value: String,
-    icon: ImageVector,
-    gradientStart: Long,
-    gradientEnd: Long,
-    modifier: Modifier = Modifier,
-    isLarge: Boolean = false
-) {
-    val scaleAnim by animateFloatAsState(
-        targetValue = 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-        label = "metricScale"
-    )
-
-    Surface(
-        modifier = modifier
-            .scale(scaleAnim)
-            .clip(RoundedCornerShape(20.dp)),
-        color = androidx.compose.ui.graphics.Color(gradientStart),
-        shape = RoundedCornerShape(20.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            androidx.compose.ui.graphics.Color(gradientStart),
-                            androidx.compose.ui.graphics.Color(gradientEnd)
-                        )
-                    )
-                )
-                .padding(if (isLarge) 20.dp else 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(28.dp),
-                    tint = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.8f)
-                )
-            }
-
-            Text(
-                title,
-                style = MaterialTheme.typography.labelMedium,
-                color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.9f),
-                fontWeight = FontWeight.SemiBold
-            )
-
-            Text(
-                value,
-                style = if (isLarge) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.ExtraBold,
-                color = androidx.compose.ui.graphics.Color.White
-            )
-        }
-    }
-}
-
-@Composable
-private fun ModernAiCard(onGenerateInsights: () -> Unit) {
-    var isPressed by remember { mutableStateOf(false) }
-
-    val scaleAnim by animateFloatAsState(
-        targetValue = if (isPressed) 0.95f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-        label = "aiCardScale"
-    )
-
-    ElevatedCard(
-        onClick = { 
-            isPressed = true
-            onGenerateInsights()
-        },
-        modifier = Modifier
-            .fillMaxWidth()
-            .scale(scaleAnim),
-        shape = RoundedCornerShape(20.dp),
-        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 4.dp)
-    ) {
-        ListItem(
-            headlineContent = { 
-                Text(
-                    "Get AI-Powered Insights",
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 16.sp
-                ) 
-            },
-            supportingContent = { 
-                Text(
-                    "Get a summary of your progress and suggestions",
-                    style = MaterialTheme.typography.bodySmall
-                ) 
-            },
-            leadingContent = { 
-                Icon(
-                    Icons.Default.AutoAwesome,
-                    null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(28.dp)
-                ) 
-            },
-            trailingContent = { 
-                Icon(
-                    Icons.Default.ChevronRight,
-                    null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                ) 
-            },
-            colors = ListItemDefaults.colors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-            )
-        )
-    }
-}
-
-@Composable
-private fun ModernActionCard(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    route: String,
-    onNavigate: (String) -> Unit
-) {
-    var isPressed by remember { mutableStateOf(false) }
-
-    val scaleAnim by animateFloatAsState(
-        targetValue = if (isPressed) 0.95f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-        label = "actionCardScale"
-    )
-
-    ElevatedCard(
-        onClick = { 
-            isPressed = true
-            onNavigate(route) 
-        },
-        modifier = Modifier
-            .fillMaxWidth()
-            .scale(scaleAnim),
-        shape = RoundedCornerShape(20.dp),
-        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 3.dp)
-    ) {
-        ListItem(
-            headlineContent = { 
-                Text(
-                    title,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 16.sp
-                ) 
-            },
-            supportingContent = { 
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall
-                ) 
-            },
-            leadingContent = { 
-                Surface(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(12.dp)),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
-                    shape = RoundedCornerShape(12.dp)
+            RoleHubCard {
+                Text("Workspace", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                        Icon(
-                            icon,
-                            null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(24.dp)
+                    RoleHubWorkspaceButton("Events", Icons.Default.Event, Color(0xFF1F5E82), { onNavigate("hosted_events") }, Modifier.weight(1f))
+                    RoleHubWorkspaceButton("Requests", Icons.Default.AssignmentInd, Color(0xFF0F766E), { onNavigate("requests") }, Modifier.weight(1f))
+                    RoleHubWorkspaceButton("Summary", Icons.Default.Insights, Color(0xFF7C3AED), { onNavigate("summary") }, Modifier.weight(1f))
+                }
+            }
+        }
+
+        item {
+            RoleHubCard {
+                Text("Quick actions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                RoleHubActionRow(
+                    title = "Create New Event",
+                    subtitle = "Publish a live event with a future date.",
+                    icon = Icons.Default.Add,
+                    tint = Color(0xFF1F5E82),
+                    onClick = { onNavigate("create_event") }
+                )
+                RoleHubActionRow(
+                    title = "Manage Events",
+                    subtitle = "Create, edit, close entries, and stream accepted guests.",
+                    icon = Icons.Default.Event,
+                    tint = Color(0xFF146988),
+                    onClick = { onNavigate("hosted_events") }
+                )
+                RoleHubActionRow(
+                    title = "Review Applications",
+                    subtitle = "All, pending, approved, and rejected.",
+                    icon = Icons.Default.AssignmentInd,
+                    tint = Color(0xFF0F766E),
+                    onClick = { onNavigate("requests") }
+                )
+                RoleHubActionRow(
+                    title = "Event Summary",
+                    subtitle = "Track applications, approvals, capacity, and settled event earnings.",
+                    icon = Icons.Default.Insights,
+                    tint = Color(0xFF7C3AED),
+                    onClick = { onNavigate("summary") }
+                )
+                RoleHubActionRow(
+                    title = "Settlement Mirror",
+                    subtitle = "Review provider-backed organizer settlements.",
+                    icon = Icons.Default.AccountBalanceWallet,
+                    tint = Color(0xFFB45309),
+                    onClick = { onNavigate("organizer_wallet") }
+                )
+                RoleHubActionRow(
+                    title = "Organizer Profile",
+                    subtitle = "Keep hosting details current.",
+                    icon = Icons.Default.Person,
+                    tint = Color(0xFF2563EB),
+                    onClick = { onNavigate("org_profile") }
+                )
+                if (uiState.canGoLive) {
+                    RoleHubActionRow(
+                        title = "Live Studio",
+                        subtitle = "Go live publicly or stream an event to its accepted guests.",
+                        icon = Icons.Default.Videocam,
+                        tint = Color(0xFFB42318),
+                        onClick = { onNavigate("live") }
+                    )
+                }
+                RoleHubActionRow(
+                    title = "Get AI-Powered Insights",
+                    subtitle = "A short summary of progress and one next step.",
+                    icon = Icons.Default.AutoAwesome,
+                    tint = Color(0xFF4F46E5),
+                    onClick = {
+                        vertexViewModel.generate(
+                            """
+                            Generate a short, encouraging summary for an event organizer.
+                            Here are their current stats:
+                            - Total Events: ${uiState.eventCount}
+                            - Total Volunteers: ${uiState.totalVolunteers}
+                            - Settled earnings: ${uiState.settlementLabel}
+
+                            Give one positive piece of feedback and one suggestion for what to do next.
+                            Keep it under 50 words.
+                            """.trimIndent()
                         )
                     }
-                }
-            },
-            trailingContent = { 
-                Icon(
-                    Icons.Default.ChevronRight,
-                    null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                ) 
-            },
-            colors = ListItemDefaults.colors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-            )
-        )
+                )
+            }
+        }
     }
 }

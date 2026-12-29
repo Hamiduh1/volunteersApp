@@ -630,10 +630,10 @@ private fun ModernNavigationDrawer(
     val mainItems = buildList {
         add(Triple("org_home", "Home", Icons.Default.Home))
         add(Triple("hosted_events", "Hosted Events", Icons.Default.Event))
-        add(Triple("requests", "Applications", Icons.Default.Groups))
-        add(Triple("summary", "Event Summary", Icons.Default.Dashboard))
+        add(Triple("requests", "Requests", Icons.Default.Groups))
+        add(Triple("summary", "Organizer Summary", Icons.Default.Dashboard))
         add(Triple("org_profile", "Organizer Profile", Icons.Default.AccountCircle))
-        add(Triple("organizer_wallet", "Organizer Wallet", Icons.Default.AccountBalanceWallet))
+        add(Triple("organizer_wallet", "Settlement Mirror", Icons.Default.AccountBalanceWallet))
         add(Triple("global_wallet", WalletProductReleasePolicy.hubTitle, Icons.Default.AccountBalanceWallet))
         add(Triple("payments", "Payment Methods", Icons.Default.Dashboard))
         add(Triple("live", "Live", Icons.Default.Videocam))
@@ -910,10 +910,10 @@ private fun isOrganizerRouteInFamily(
 private fun getOrganizerTitle(currentRoute: String?): String {
     MirroredNavigationCatalog.titleForRoute(currentRoute)?.let { return it }
     return when (currentRoute) {
-        "org_home" -> "Dashboard"
-        "hosted_events" -> "My Events"
-        "requests" -> "Volunteer Applications"
-        "summary" -> "Activity Summary"
+        "org_home" -> "Organizer Hub"
+        "hosted_events" -> "Hosted Events"
+        "requests" -> "Requests"
+        "summary" -> "Organizer Summary"
         "owner_dashboard" -> "Owner Command Center"
         "admin_payouts" -> "Payout Queue"
         "admin_deposits" -> "Mobile Money Collection Audit"
@@ -924,7 +924,7 @@ private fun getOrganizerTitle(currentRoute: String?): String {
         "owner_fee_settings" -> "Fee Settings"
         "owner_system_config" -> "System Config"
         "org_profile" -> "My Profile"
-        "organizer_wallet" -> "Organizer Wallet"
+        "organizer_wallet" -> "Settlement Mirror"
         "global_wallet" -> WalletProductReleasePolicy.hubTitle
         "global_wallet_transact" -> "Send Money"
         "global_wallet_history" -> "${WalletProductReleasePolicy.hubTitle} History"

@@ -466,7 +466,7 @@ fun EmployerPostJobScreen(
                         CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
                     } else {
                         Text(
-                            if (uiState.isEditMode) "UPDATE JOB/OPPORTUNITY" else "POST JOB/OPPORTUNITY",
+                            if (uiState.isEditMode) "SAVE OPPORTUNITY" else "PUBLISH OPPORTUNITY",
                             fontWeight = FontWeight.Bold
                         )
                     }
