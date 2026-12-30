@@ -367,7 +367,7 @@ fun PaymentMethodsScreen(
                                             "Use a charge-ready card or eligible mobile money account to pay for Send Money. Add your bank account with Stripe payout setup. SWIFT banks are payout-only and cannot fund."
                                         },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color.Gray
+                                    color = Color(0xFF334155)
                                 )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -420,7 +420,7 @@ fun PaymentMethodsScreen(
                                                 "No funding methods yet. Add a card or eligible mobile-money account. Add your bank account with Stripe payout setup."
                                             },
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = Color.Gray
+                                            color = Color(0xFF334155)
                                         )
                                     }
 
@@ -515,7 +515,7 @@ fun PaymentMethodsScreen(
                                 Text(
                                         "This route is for App User delivery only. It is not a funding bank, a local or SWIFT beneficiary for Send Money, or a Stripe Connect payout account.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color.Gray
+                                    color = Color(0xFF334155)
                                 )
                                     Button(
                                         onClick = {
@@ -559,7 +559,7 @@ fun PaymentMethodsScreen(
                                         Text(
                                             "No verified receive routes yet. Add a local bank, SWIFT bank, or mobile-money route.",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = Color.Gray
+                                            color = Color(0xFF334155)
                                         )
                                     }
 
@@ -645,7 +645,7 @@ fun PaymentMethodsScreen(
                                 Text(
                                     "Set up Stripe Connect only to receive eligible earnings from Marketplace and Garage Sales, Dating services with earnings, paid events, organizer earnings, and other in-app commerce services.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color.Gray
+                                    color = Color(0xFF334155)
                                 )
                                 Text(
                                     "Never used for Send Money, partner payouts, local or SWIFT banks, mobile money, App User payouts, top-ups, or cash-out. Stripe Connect is business account setup, not a payment card or remittance route.",
@@ -656,7 +656,7 @@ fun PaymentMethodsScreen(
                                 Text(
                                     "Paying for a purchase, sponsored ad, Dating feature, or organizer fee uses Stripe Checkout and does not require the payer to open a Connect account.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color.Gray
+                                    color = Color(0xFF334155)
                                 )
                                 Text(
                                     "Choose the in-app service that will receive your business earnings:",
@@ -681,7 +681,7 @@ fun PaymentMethodsScreen(
                                     Text(
                                         "Loading Stripe Connect status...",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = Color.Gray
+                                        color = Color(0xFF334155)
                                     )
                                 } else if (payoutSetupStatus != null) {
                                     val s = payoutSetupStatus!!
@@ -705,7 +705,7 @@ fun PaymentMethodsScreen(
                                     Text(
                                         "Stripe Connect status unavailable.",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = Color.Gray
+                                        color = Color(0xFF334155)
                                     )
                                 }
                                 if (!isStatusLoading && payoutSetupStatus?.commerceReady == true &&
@@ -846,7 +846,7 @@ fun PaymentMethodsScreen(
                                     "Business payout enrollment is not available for this account right now. " +
                                         "Send Money and remittance delivery do not use Stripe Connect.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color.Gray,
+                                    color = Color(0xFF334155),
                                 )
                         }
                     }
@@ -985,7 +985,7 @@ private fun PaymentMethodsAccordion(
                     Text(
                         subtitle,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.Gray,
+                        color = Color(0xFF334155),
                     )
                 }
                 Icon(
@@ -1020,7 +1020,7 @@ private fun PaymentMethodsSectionHeader(
         Text(
             subtitle,
             style = MaterialTheme.typography.bodySmall,
-            color = Color.Gray
+            color = Color(0xFF334155)
         )
     }
 }
@@ -1034,8 +1034,8 @@ private fun PaymentMethodsInlineHeader(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+        Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = WalletTextPrimary)
+        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Color(0xFF334155))
     }
 }
 
@@ -1232,8 +1232,8 @@ fun MobileMoneyItem(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1245,17 +1245,18 @@ fun MobileMoneyItem(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Default.PhoneAndroid, null)
+                    Icon(Icons.Default.PhoneAndroid, null, tint = Color(0xFF087F5B))
                     Column {
                         Text(
                             mobile.network.ifBlank { mobile.label }.ifBlank { "Mobile money" },
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            color = WalletTextPrimary,
                         )
                         if (mobile.phoneNumber.isNotBlank()) {
-                            Text(mobile.phoneNumber, style = MaterialTheme.typography.bodySmall)
+                            Text(mobile.phoneNumber, style = MaterialTheme.typography.bodySmall, color = Color(0xFF334155))
                         }
                         if (mobile.registeredName.isNotBlank()) {
-                        Text(mobile.registeredName, style = MaterialTheme.typography.bodySmall)
+                        Text(mobile.registeredName, style = MaterialTheme.typography.bodySmall, color = Color(0xFF334155))
                         }
                         if (mobile.appUserReceiveRouteVerified) {
                             Text(
@@ -1295,7 +1296,7 @@ fun MobileMoneyItem(
                 Text(
                     text = "Confirm this phone with a one-time code before using it to fund Send Money.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = Color(0xFF334155)
                 )
                 if (!mobile.lastVerificationError.isNullOrBlank() && normalizedStatus == "FAILED") {
                     Text(

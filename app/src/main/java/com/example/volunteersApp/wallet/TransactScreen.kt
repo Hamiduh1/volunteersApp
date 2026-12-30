@@ -1032,7 +1032,7 @@ fun TransactScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (!reviewReady && !reviewBlockMessage.isNullOrBlank()) {
@@ -1059,13 +1059,14 @@ fun TransactScreen(
                                         uiState.transferQuote?.resolvedTotalDebit(amountValue) ?: amountValue
                                     ),
                                     style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    color = SendMoneyTextPrimary,
                                 )
                             }
                             Button(
                                 onClick = { showReviewSheet = true },
                                 enabled = reviewReady,
-                                modifier = Modifier.height(52.dp),
+                                modifier = Modifier.height(44.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = laneAccentColor(selectedLane),
                                     contentColor = Color.White,
@@ -1103,9 +1104,9 @@ fun TransactScreen(
                 .background(SendMoneyBackground)
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp),
+                .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 88.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (laneSelected && isSelectedLaneProcessing) {
                 LaneTransferInProgressCard(selectedLane = selectedLane!!)
@@ -1134,7 +1135,7 @@ fun TransactScreen(
                     border = BorderStroke(1.dp, SendMoneyCardBorder)
                 ) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
@@ -1232,8 +1233,6 @@ fun TransactScreen(
                         }
                     },
                 )
-                Spacer(Modifier.height(16.dp))
-
                 SendMoneyStepAccordion(
                     stepNumber = 1,
                     title = "Recipient",
@@ -2259,13 +2258,14 @@ private fun BeneficiaryPickerSheet(
     ) {
         Text(
             title,
-            style = MaterialTheme.typography.titleLarge,
+            style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
             color = SendMoneyTextPrimary
         )
         Text(
             subtitle,
             style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
             color = SendMoneyTextSecondary
         )
         OutlinedTextField(
@@ -2384,8 +2384,9 @@ private fun AppUserRecipientsSheet(
     ) {
         Text(
             "App User Recipients",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = SendMoneyTextPrimary,
         )
         Text(
             "Choose a member, then select one of their server-verified receive routes.",
@@ -2568,8 +2569,9 @@ private fun SendMoneyHistorySheet(
     ) {
         Text(
             title,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = SendMoneyTextPrimary,
         )
 
         if (transactions.isEmpty()) {
@@ -2772,7 +2774,7 @@ fun RecentTransactionsSection(transactions: List<Transaction>) {
 
         LazyColumn(contentPadding = PaddingValues(16.dp)) {
             item {
-                Text("Choose payment method", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(bottom = 4.dp))
+                Text("Choose payment method", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = SendMoneyTextPrimary, modifier = Modifier.padding(bottom = 4.dp))
                 Text(
                     "Use a verified card, bank account, or mobile money method.",
                     style = MaterialTheme.typography.bodySmall,
@@ -3204,11 +3206,11 @@ fun BeneficiaryRegistrationSheet(
             .fillMaxWidth()
             .fillMaxHeight(0.9f)
             .navigationBarsPadding()
-            .padding(24.dp)
-            .padding(bottom = 40.dp)
+            .padding(16.dp)
+            .padding(bottom = 28.dp)
             .imePadding()
             .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
             when {
@@ -3216,7 +3218,7 @@ fun BeneficiaryRegistrationSheet(
                 isBank -> "Add local-bank recipient"
                 else -> "Set up mobile money"
             },
-            style = MaterialTheme.typography.headlineSmall,
+            style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
             color = when {
                 isBank -> BankText
@@ -3233,10 +3235,10 @@ fun BeneficiaryRegistrationSheet(
                 1.dp,
                 if (isBank) BankStrongContainer else MobileMoneyStrongContainer,
             ),
-            shape = RoundedCornerShape(18.dp)
+            shape = RoundedCornerShape(16.dp)
         ) {
             Row(
-                modifier = Modifier.padding(14.dp),
+                modifier = Modifier.padding(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -5176,7 +5178,7 @@ private fun SendMoneyTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 8.dp),
+                .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) {
@@ -5189,13 +5191,14 @@ private fun SendMoneyTopBar(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     "Send money",
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = SendMoneyTextPrimary,
                 )
                 Text(
                     "Fast transfers to members, mobile money, or bank",
                     style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
                     color = SendMoneyTextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -5226,11 +5229,11 @@ private fun LaneTransferInProgressCard(selectedLane: SendMoneyLane) {
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.outlinedCardColors(containerColor = SendMoneyAccentContainer),
         border = BorderStroke(1.dp, SendMoneySelectedBorder),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
     ) {
         Row(
-            modifier = Modifier.padding(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             CircularProgressIndicator(
@@ -5283,7 +5286,7 @@ private fun SendMoneyHeroCard(
     }
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = Color.Transparent),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
@@ -5294,27 +5297,28 @@ private fun SendMoneyHeroCard(
                     brush = Brush.linearGradient(
                         colors = heroColors
                     ),
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(16.dp),
                 )
-                .padding(20.dp)
+                .padding(14.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     laneLabel,
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.85f),
+                    color = Color.White,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
                     heroTitle,
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
                 )
                 Text(
                     laneDetail,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.9f),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
                 )
             }
         }
@@ -5550,7 +5554,7 @@ private fun TransferReviewSheet(
             .fillMaxHeight(0.9f)
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -5561,7 +5565,7 @@ private fun TransferReviewSheet(
                 isBank -> "Review bank transfer"
                 else -> "Review transfer"
             },
-            style = MaterialTheme.typography.headlineSmall,
+            style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
             color = reviewTitleColor,
         )
@@ -5578,11 +5582,11 @@ private fun TransferReviewSheet(
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = reviewAccentContainer),
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(16.dp),
             border = BorderStroke(1.dp, reviewStrongContainer)
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier.padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text("Total to pay", style = MaterialTheme.typography.labelMedium, color = SendMoneyTextSecondary)
@@ -5736,7 +5740,7 @@ private fun SendMoneyStepAccordion(
     val stepAccent = if (dimmed) SendMoneyLockedGray else accentColor
     OutlinedCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.outlinedCardColors(
             containerColor = if (dimmed) SendMoneyLockedSurface else if (expanded) stepAccent.copy(alpha = 0.08f) else SendMoneySurface,
         ),
@@ -5749,7 +5753,7 @@ private fun SendMoneyStepAccordion(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(role = Role.Button, onClick = onExpand)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -5793,8 +5797,8 @@ private fun SendMoneyStepAccordion(
             Column {
                 HorizontalDivider(color = stepAccent.copy(alpha = 0.22f))
                 Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                     content = content,
                 )
             }
@@ -5825,8 +5829,8 @@ private fun WalletProviderBlockCard(
         border = BorderStroke(1.dp, Color(0xFFFFB74D))
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(block.headline, fontWeight = FontWeight.Bold, color = SendMoneyTextPrimary)
             Text(
@@ -5925,16 +5929,16 @@ private fun SendMoneyRouteIntro(selectedLane: SendMoneyLane) {
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.outlinedCardColors(containerColor = routeIntro.containerColor),
         border = BorderStroke(1.dp, SendMoneyCardBorder),
-        shape = RoundedCornerShape(18.dp)
+        shape = RoundedCornerShape(16.dp)
     ) {
         Row(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(36.dp)
                     .background(routeIntro.iconContainerColor, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
@@ -5988,13 +5992,13 @@ private fun SendMoneyLaneSelector(
 ) {
     ElevatedCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.elevatedCardColors(containerColor = SendMoneySurface),
-        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 1.dp)
+        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 0.dp)
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
                 "How should they receive it?",
@@ -6064,7 +6068,7 @@ private fun SendMoneyLaneCard(
     val cardBackground = if (selected) containerColor else SendMoneySurface
     OutlinedCard(
         modifier = modifier
-            .heightIn(min = if (compact) 142.dp else 92.dp)
+            .heightIn(min = if (compact) 112.dp else 76.dp)
             .selectable(
                 selected = selected,
                 onClick = onClick,
@@ -6072,14 +6076,14 @@ private fun SendMoneyLaneCard(
             ),
         colors = CardDefaults.outlinedCardColors(containerColor = cardBackground),
         border = BorderStroke(if (selected) 2.dp else 1.dp, borderColor),
-        shape = RoundedCornerShape(18.dp)
+        shape = RoundedCornerShape(16.dp)
     ) {
         if (compact) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -6112,8 +6116,8 @@ private fun SendMoneyLaneCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(14.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SendMoneyLaneIcon(icon = icon, selected = selected)
@@ -6152,7 +6156,7 @@ private fun SendMoneyLaneIcon(
 ) {
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(36.dp)
             .background(
                 color = if (selected) SendMoneySelectedBorder.copy(alpha = 0.16f) else Color(0xFFE9EEF5),
                 shape = CircleShape,
@@ -6189,23 +6193,23 @@ private fun RecipientActionButtons(
             onClick = onPickRecipient,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 52.dp),
-            shape = RoundedCornerShape(14.dp),
+                .heightIn(min = 44.dp),
+            shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = accent,
                 contentColor = Color.White,
             ),
         ) {
-            Icon(Icons.Default.People, contentDescription = null, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(10.dp))
+            Icon(Icons.Default.People, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
             Text("Browse saved recipients", fontWeight = FontWeight.SemiBold)
         }
         OutlinedButton(
             onClick = onAddRecipient,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 52.dp),
-            shape = RoundedCornerShape(14.dp),
+                .heightIn(min = 44.dp),
+            shape = RoundedCornerShape(12.dp),
             border = BorderStroke(1.5.dp, accent),
             colors = ButtonDefaults.outlinedButtonColors(
                 containerColor = accentContainer,
@@ -6462,9 +6466,9 @@ private fun AppUserSelectedMemberCard(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.outlinedCardColors(containerColor = SendMoneyAccentContainer),
         border = BorderStroke(1.dp, SendMoneySelectedBorder),
-        shape = RoundedCornerShape(18.dp)
+        shape = RoundedCornerShape(16.dp)
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Selected member", style = MaterialTheme.typography.labelMedium, color = SendMoneyTextSecondary)
             Text(user.name.orEmpty().ifBlank { "Member" }, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
             recipientCountry?.takeIf { it.isNotBlank() }?.let {
@@ -6497,9 +6501,9 @@ private fun AppUserDeliveryStep(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.outlinedCardColors(containerColor = SendMoneyAccentContainer),
         border = BorderStroke(1.dp, SendMoneyCardBorder),
-        shape = RoundedCornerShape(18.dp)
+        shape = RoundedCornerShape(16.dp)
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = Icons.Default.AccountBalance,
@@ -6646,18 +6650,18 @@ private fun BankRecipientStep(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = BankAccentContainer),
         border = BorderStroke(1.dp, BankStrongContainer),
     ) {
         Row(
-            modifier = Modifier.padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(36.dp)
                     .background(BankAccent, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
@@ -6670,7 +6674,7 @@ private fun BankRecipientStep(
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     "Choose a bank recipient",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = BankText,
                 )
@@ -6696,7 +6700,7 @@ private fun BankRecipientStep(
                 }
             }
         },
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = bankOutlinedFieldColors(),
         singleLine = true
     )
@@ -6804,9 +6808,9 @@ private fun BankSelectedRecipientCard(
         colors = CardDefaults.cardColors(containerColor = BankAccentContainer),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         border = BorderStroke(1.dp, BankAccent),
-        shape = RoundedCornerShape(18.dp)
+        shape = RoundedCornerShape(16.dp)
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Selected recipient", style = MaterialTheme.typography.labelMedium, color = BankText)
             Text(
                 beneficiary.name,
@@ -6875,10 +6879,10 @@ private fun TransferAmountInput(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.outlinedCardColors(containerColor = SendMoneySurface),
         border = BorderStroke(1.dp, SendMoneyCardBorder),
-        shape = RoundedCornerShape(18.dp)
+        shape = RoundedCornerShape(16.dp)
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text("You send", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = SendMoneyTextPrimary)
@@ -6949,10 +6953,10 @@ private fun LocalSpendReferenceEntry(
         colors = CardDefaults.cardColors(containerColor = SendMoneySurface),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         border = BorderStroke(1.dp, SendMoneyCardBorder),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
@@ -7326,7 +7330,7 @@ private fun BankRoutingPreview(
         border = BorderStroke(1.dp, BankStrongContainer),
         shape = RoundedCornerShape(16.dp),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Route preview", fontWeight = FontWeight.Bold, color = BankText)
             Text(
                 bankQuoteCorridorLabel(sourceCountry, beneficiary.country),
@@ -7362,7 +7366,7 @@ private fun TransferQuotePendingCard(message: String, onRetry: (() -> Unit)? = n
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         border = BorderStroke(1.dp, SendMoneyCardBorder)
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 if (routeUnavailable) "Route unavailable" else "Live quote",
                 fontWeight = FontWeight.Bold,
@@ -7408,7 +7412,7 @@ private fun BankQuotePreviewCard(
         border = BorderStroke(1.dp, BankStrongContainer),
         shape = RoundedCornerShape(16.dp),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Live transfer quote", fontWeight = FontWeight.Bold, color = BankText)
             Text(
                 bankQuoteCorridorLabel(senderCountry, beneficiary.country),
@@ -7503,7 +7507,7 @@ private fun MobileMoneyQuotePreviewCard(
         border = BorderStroke(1.dp, MobileMoneyStrongContainer),
         shape = RoundedCornerShape(16.dp),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Live transfer quote", fontWeight = FontWeight.Bold, color = MobileMoneyText)
             Text(
                 "${sendMoneySourceLegs(senderCountry, localCurrency)} → ${beneficiary.network} → ${countryFlag(beneficiary.country)} ${targetCurrency ?: quote.recipientCurrency ?: "—"}",
@@ -7629,18 +7633,18 @@ private fun MobileMoneyRecipientStep(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MobileMoneyAccentContainer),
         border = BorderStroke(1.dp, MobileMoneyStrongContainer),
     ) {
         Row(
-            modifier = Modifier.padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(36.dp)
                     .background(MobileMoneyAccent, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
@@ -7653,7 +7657,7 @@ private fun MobileMoneyRecipientStep(
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     "Choose a recipient",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = MobileMoneyText,
                 )
@@ -7679,7 +7683,7 @@ private fun MobileMoneyRecipientStep(
                 }
             }
         },
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = mobileMoneyOutlinedFieldColors(),
         singleLine = true
     )
@@ -7740,6 +7744,7 @@ private fun MobileMoneyRecipientStep(
                         Text(
                             "${countryFlag(beneficiary.country)} ${beneficiary.name}",
                             fontWeight = FontWeight.SemiBold,
+                            color = SendMoneyTextPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -7768,11 +7773,11 @@ private fun MobileMoneySelectedRecipientCard(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.outlinedCardColors(containerColor = MobileMoneyAccentContainer),
         border = BorderStroke(1.dp, MobileMoneyAccent),
-        shape = RoundedCornerShape(18.dp)
+        shape = RoundedCornerShape(16.dp)
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text("Mobile money recipient", style = MaterialTheme.typography.labelMedium, color = MobileMoneyText)
             Text(
@@ -7990,9 +7995,9 @@ private fun MobileMoneyFundingStep(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.outlinedCardColors(containerColor = SendMoneyLockedWarningContainer),
             border = BorderStroke(1.dp, SendMoneyLockedWarning.copy(alpha = 0.45f)),
-            shape = RoundedCornerShape(18.dp)
+            shape = RoundedCornerShape(16.dp)
         ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = Icons.Default.Lock,
@@ -8042,9 +8047,9 @@ private fun MobileMoneyFundingStep(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.outlinedCardColors(containerColor = SendMoneySurface),
             border = BorderStroke(1.dp, SendMoneyCardBorder),
-            shape = RoundedCornerShape(18.dp)
+            shape = RoundedCornerShape(16.dp)
         ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     "No funding methods are ready yet.",
                     fontWeight = FontWeight.Bold,
@@ -8564,7 +8569,7 @@ fun TransferQuotePreviewCard(
         colors = CardDefaults.cardColors(containerColor = SendMoneySurface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 text = "Live transfer quote",
                 style = MaterialTheme.typography.labelMedium,
@@ -8635,7 +8640,7 @@ fun ConversionPreviewCard(amount: Double, uiState: TransactUiState, recipientCou
                 colors = CardDefaults.cardColors(containerColor = SendMoneySurface),
                 elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = "Estimated customer conversion",
                         style = MaterialTheme.typography.labelMedium,

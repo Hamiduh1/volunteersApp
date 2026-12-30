@@ -27,8 +27,8 @@ val WalletSuccess = Color(0xFF2E7D32)
 
 internal val SendMoneyBackground = WalletBackground
 internal val SendMoneySurface = WalletSurface
-internal val SendMoneyTextPrimary = WalletTextPrimary
-internal val SendMoneyTextSecondary = WalletTextSecondary
+internal val SendMoneyTextPrimary = Color(0xFF0F172A)
+internal val SendMoneyTextSecondary = Color(0xFF334155)
 internal val SendMoneyCardBorder = WalletCardBorder
 internal val SendMoneySelectedBorder = WalletSelectedBorder
 internal val SendMoneyAccent = WalletAccent
@@ -43,7 +43,7 @@ internal val BankAccent = Color(0xFFA16207)
 internal val BankAccentContainer = Color(0xFFFFF8EC)
 internal val BankStrongContainer = Color(0xFFFEEDED)
 internal val BankText = Color(0xFF713F12)
-internal val SendMoneyLockedGray = Color(0xFF98A2B3)
+internal val SendMoneyLockedGray = Color(0xFF475569)
 internal val SendMoneyLockedSurface = Color(0xFFF2F4F7)
 internal val SendMoneyLockedWarning = Color(0xFFB54708)
 internal val SendMoneyLockedWarningContainer = Color(0xFFFFFAEB)
@@ -52,13 +52,13 @@ internal val SendMoneyColorScheme = lightColorScheme(
     primary = WalletAccent,
     onPrimary = Color.White,
     primaryContainer = WalletAccentContainer,
-    onPrimaryContainer = WalletTextPrimary,
+    onPrimaryContainer = SendMoneyTextPrimary,
     background = WalletBackground,
-    onBackground = WalletTextPrimary,
+    onBackground = SendMoneyTextPrimary,
     surface = WalletSurface,
-    onSurface = WalletTextPrimary,
+    onSurface = SendMoneyTextPrimary,
     surfaceVariant = Color(0xFFF1F5F9),
-    onSurfaceVariant = WalletTextSecondary,
+    onSurfaceVariant = SendMoneyTextSecondary,
     outline = WalletCardBorder,
     outlineVariant = WalletCardBorder,
     secondaryContainer = WalletAccentContainer,
@@ -87,48 +87,64 @@ fun walletOutlinedFieldColors() = OutlinedTextFieldDefaults.colors(
 )
 
 @Composable
-internal fun sendMoneyOutlinedFieldColors() = walletOutlinedFieldColors()
+internal fun sendMoneyOutlinedFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = SendMoneyTextPrimary,
+    unfocusedTextColor = SendMoneyTextPrimary,
+    focusedLabelColor = SendMoneyTextSecondary,
+    unfocusedLabelColor = SendMoneyTextSecondary,
+    focusedContainerColor = SendMoneySurface,
+    unfocusedContainerColor = SendMoneySurface,
+    disabledContainerColor = SendMoneySurface,
+    errorContainerColor = SendMoneySurface,
+    focusedPlaceholderColor = SendMoneyTextSecondary,
+    unfocusedPlaceholderColor = SendMoneyTextSecondary,
+    focusedBorderColor = WalletSelectedBorder,
+    unfocusedBorderColor = WalletCardBorder,
+    cursorColor = SendMoneyTextPrimary,
+    focusedTrailingIconColor = SendMoneyTextPrimary,
+    unfocusedTrailingIconColor = SendMoneyTextSecondary,
+)
 
 @Composable
 internal fun mobileMoneyOutlinedFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedTextColor = WalletTextPrimary,
-    unfocusedTextColor = WalletTextPrimary,
+    focusedTextColor = SendMoneyTextPrimary,
+    unfocusedTextColor = SendMoneyTextPrimary,
     focusedLabelColor = MobileMoneyAccent,
-    unfocusedLabelColor = WalletTextSecondary,
+    unfocusedLabelColor = SendMoneyTextSecondary,
     focusedContainerColor = Color.White,
     unfocusedContainerColor = Color.White,
     disabledContainerColor = Color.White,
     errorContainerColor = Color.White,
-    focusedPlaceholderColor = WalletTextSecondary,
-    unfocusedPlaceholderColor = WalletTextSecondary,
+    focusedPlaceholderColor = SendMoneyTextSecondary,
+    unfocusedPlaceholderColor = SendMoneyTextSecondary,
     focusedBorderColor = MobileMoneyAccent,
     unfocusedBorderColor = WalletCardBorder,
     cursorColor = MobileMoneyAccent,
     focusedLeadingIconColor = MobileMoneyAccent,
-    unfocusedLeadingIconColor = WalletTextSecondary,
+    unfocusedLeadingIconColor = SendMoneyTextSecondary,
     focusedTrailingIconColor = MobileMoneyAccent,
-    unfocusedTrailingIconColor = WalletTextSecondary,
+    unfocusedTrailingIconColor = SendMoneyTextSecondary,
 )
 
 @Composable
 internal fun bankOutlinedFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedTextColor = WalletTextPrimary,
-    unfocusedTextColor = WalletTextPrimary,
+    focusedTextColor = SendMoneyTextPrimary,
+    unfocusedTextColor = SendMoneyTextPrimary,
     focusedLabelColor = BankAccent,
-    unfocusedLabelColor = WalletTextSecondary,
+    unfocusedLabelColor = SendMoneyTextSecondary,
     focusedContainerColor = Color.White,
     unfocusedContainerColor = Color.White,
     disabledContainerColor = Color.White,
     errorContainerColor = Color.White,
-    focusedPlaceholderColor = WalletTextSecondary,
-    unfocusedPlaceholderColor = WalletTextSecondary,
+    focusedPlaceholderColor = SendMoneyTextSecondary,
+    unfocusedPlaceholderColor = SendMoneyTextSecondary,
     focusedBorderColor = BankAccent,
     unfocusedBorderColor = Color.Black.copy(alpha = 0.28f),
     cursorColor = BankAccent,
     focusedLeadingIconColor = BankAccent,
-    unfocusedLeadingIconColor = WalletTextSecondary,
+    unfocusedLeadingIconColor = SendMoneyTextSecondary,
     focusedTrailingIconColor = BankAccent,
-    unfocusedTrailingIconColor = WalletTextSecondary,
+    unfocusedTrailingIconColor = SendMoneyTextSecondary,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
