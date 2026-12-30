@@ -2,7 +2,28 @@ package com.example.volunteersApp.streams
 
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentSnapshot
+import java.time.Instant
 import java.util.Date
+
+internal fun parseLiveSessionDate(value: Any?): Date? {
+    fun epochDate(epoch: Long): Date? = when {
+        epoch > 1_000_000_000_000L -> Date(epoch)
+        epoch > 0L -> Date(epoch * 1000L)
+        else -> null
+    }
+
+    return when (value) {
+        is Timestamp -> value.toDate()
+        is Date -> value
+        is Number -> epochDate(value.toLong())
+        is String -> {
+            val text = value.trim()
+            val epoch = text.toLongOrNull()
+            if (epoch != null) epochDate(epoch) else runCatching { Date.from(Instant.parse(text)) }.getOrNull()
+        }
+        else -> null
+    }
+}
 
 fun DocumentSnapshot.toLiveSession(): LiveSession? {
     if (!exists()) return null
@@ -54,21 +75,7 @@ fun DocumentSnapshot.toLiveSession(): LiveSession? {
 
     fun date(vararg keys: String): Date? {
         for (key in keys) {
-            getTimestamp(key)?.toDate()?.let { return it }
-            when (val raw = payload[key]) {
-                is Timestamp -> return raw.toDate()
-                is Date -> return raw
-                is Number -> {
-                    val value = raw.toLong()
-                    if (value > 1_000_000_000_000L) return Date(value)
-                    if (value > 0L) return Date(value * 1000L)
-                }
-                is String -> {
-                    val value = raw.trim().toLongOrNull() ?: continue
-                    if (value > 1_000_000_000_000L) return Date(value)
-                    if (value > 0L) return Date(value * 1000L)
-                }
-            }
+            parseLiveSessionDate(payload[key])?.let { return it }
         }
         return null
     }
@@ -125,5 +132,6 @@ fun DocumentSnapshot.toLiveSession(): LiveSession? {
         hostHeartbeatAt = date("hostHeartbeatAt"),
         peakViewerCount = long("peakViewerCount") ?: 0L,
         hostAgoraUid = long("hostAgoraUid")?.takeIf { it in 1L..0xFFFF_FFFFL }?.toInt(),
+        archiveReadyAt = date("archiveReadyAt", "replayReadyAt"),
     )
 }

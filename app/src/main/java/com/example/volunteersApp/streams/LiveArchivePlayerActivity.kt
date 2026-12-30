@@ -74,6 +74,7 @@ import com.google.firebase.functions.FirebaseFunctionsException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import java.text.DateFormat
 
 class LiveArchivePlayerActivity : ComponentActivity() {
 
@@ -329,8 +330,16 @@ private fun LiveArchivePlayerScreen(
                         if (replaySession.peakViewerCount > 0L) {
                             add("${formatCompactCount(replaySession.peakViewerCount)} peak viewers")
                         }
-                        formatRelativeAgo((replaySession.endedAt ?: replaySession.startTime)?.time)
-                            ?.let { add("Streamed $it") }
+                        liveSessionDisplayDate(replaySession)?.let { date ->
+                            val label = if (replaySession.startTime != null || replaySession.createdAt != null) {
+                                "Streamed"
+                            } else if (replaySession.endedAt != null || replaySession.endTime != null) {
+                                "Ended"
+                            } else {
+                                "Replay ready"
+                            }
+                            add("$label ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(date)}")
+                        }
                         replaySession.broadcastDurationMs?.let { add(formatLiveDuration(it)) }
                     }.joinToString(" · ")
                     if (meta.isNotBlank()) {

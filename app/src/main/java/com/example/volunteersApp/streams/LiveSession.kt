@@ -44,6 +44,8 @@ data class LiveSession(
     val peakViewerCount: Long = 0L,
     /** Agora uid the host joined with (server-issued); null for hosts on older builds. */
     val hostAgoraUid: Int? = null,
+    /** When the replay finished processing, if recorded by the server. */
+    val archiveReadyAt: Date? = null,
 ) {
     /** A LIVE doc whose host stopped heartbeating (app killed or offline) before the server reconciler ran. */
     fun isLiveStale(nowMs: Long = System.currentTimeMillis()): Boolean {

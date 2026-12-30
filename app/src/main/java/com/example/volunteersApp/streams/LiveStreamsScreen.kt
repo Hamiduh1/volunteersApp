@@ -120,6 +120,10 @@ import com.google.firebase.auth.auth
 
 import kotlinx.coroutines.launch
 
+import java.time.LocalDate
+
+import java.time.ZoneId
+
 
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -427,7 +431,20 @@ private fun LiveStreamsContent(
 
         } else {
 
-            items(filteredSessions, key = { it.sessionId }) { session ->
+            val feedZone = ZoneId.systemDefault()
+            val feedToday = LocalDate.now(feedZone)
+            groupLiveSessionsByDate(filteredSessions, feedZone).forEach { group ->
+                item(key = "stream-date-${group.date ?: "undated"}") {
+                    Text(
+                        text = liveSessionDateHeading(group.date, today = feedToday),
+                        modifier = Modifier.fillMaxWidth().padding(start = 2.dp, top = 12.dp, bottom = 2.dp),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = LiveStudioInk,
+                    )
+                }
+
+            items(group.sessions, key = { "stream-${it.sessionId}" }) { session ->
 
                 ModernStreamCard(
 
@@ -501,6 +518,8 @@ private fun LiveStreamsContent(
 
             }
 
+            }
+
         }
 
     }
@@ -570,71 +589,89 @@ fun ModernStreamCard(
 
     ) {
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            LiveFeedThumbnail(
-                session = session,
-                modifier = Modifier
-                    .width(112.dp)
-                    .height(64.dp),
-                compact = true,
-            )
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = session.title.ifBlank { "Live Session" },
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = LiveStudioInk,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = liveFeedMetaLine(session, isOwnStream = currentUserId == session.hostId),
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    color = LiveStudioMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(6.dp))
-                StreamActionButton(
+        Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                LiveFeedThumbnail(
                     session = session,
-                    onOpenFullScreen = onOpenFullScreen,
-                    onWatchReplay = onWatchReplay,
-                    onRequestJoin = onRequestJoin,
-                    isRequestPending = isRequestPending,
-                    isJoined = isJoined,
-                    isReplayLoading = isReplayLoading,
-                    canOpenLive = canOpenLive,
-                    canWatchReplay = canWatchReplay,
+                    modifier = Modifier.width(112.dp).height(76.dp),
                     compact = true,
                 )
-            }
-            Box {
-                IconButton(onClick = { menuOpen = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "More options", tint = LiveStudioInk)
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = session.title.ifBlank { "Live Session" },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = LiveStudioInk,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = liveFeedHostLine(session, isOwnStream = currentUserId == session.hostId),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = LiveStudioInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    if (shareUrl != null) {
-                        DropdownMenuItem(
-                            text = { Text("Share", color = LiveStudioInk, fontWeight = FontWeight.Medium) },
-                            leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
-                            onClick = {
-                                menuOpen = false
-                                shareSheetUrl = shareUrl
-                            },
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    StreamActionButton(
+                        session = session,
+                        onOpenFullScreen = onOpenFullScreen,
+                        onWatchReplay = onWatchReplay,
+                        onRequestJoin = onRequestJoin,
+                        isRequestPending = isRequestPending,
+                        isJoined = isJoined,
+                        isReplayLoading = isReplayLoading,
+                        canOpenLive = canOpenLive,
+                        canWatchReplay = canWatchReplay,
+                    )
+                    val audience = when {
+                        onRequestJoin != null -> null
+                        session.isLive -> "${formatCompactCount(session.viewerCount)} watching"
+                        session.peakViewerCount > 0L -> "${formatCompactCount(session.peakViewerCount)} peak"
+                        else -> null
+                    }
+                    if (audience != null) {
+                        Text(
+                            text = audience,
+                            modifier = Modifier.padding(start = 8.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LiveStudioMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                    } else {
-                        DropdownMenuItem(
-                            text = { Text("Sharing is limited by the host") },
-                            enabled = false,
-                            onClick = {},
-                        )
+                    }
+                }
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "More options", tint = LiveStudioInk)
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        if (shareUrl != null) {
+                            DropdownMenuItem(
+                                text = { Text("Share", color = LiveStudioInk, fontWeight = FontWeight.Medium) },
+                                leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    shareSheetUrl = shareUrl
+                                },
+                            )
+                        } else {
+                            DropdownMenuItem(
+                                text = { Text("Sharing is limited by the host") },
+                                enabled = false,
+                                onClick = {},
+                            )
+                        }
                     }
                 }
             }
@@ -653,7 +690,7 @@ fun ModernStreamCard(
 
 }
 
-/** 16:9 YouTube-style thumbnail: host art, LIVE/REPLAY badge, viewers and duration overlays. */
+/** Host art with live status and, where available, viewer and duration overlays. */
 @Composable
 private fun LiveFeedThumbnail(
     session: LiveSession,
@@ -692,7 +729,7 @@ private fun LiveFeedThumbnail(
         ) {
             when {
                 session.isLive -> LiveFeedLiveBadge()
-                session.isArchiveReady -> LiveThumbnailChip("REPLAY")
+                session.isArchiveReady -> Unit
                 session.isArchiveProcessing -> LiveThumbnailChip("PROCESSING")
                 session.isScheduled -> LiveThumbnailChip("UPCOMING")
                 else -> LiveThumbnailChip("ENDED")
@@ -761,21 +798,9 @@ private fun LiveThumbnailChip(text: String, modifier: Modifier = Modifier) {
     }
 }
 
-private fun liveFeedMetaLine(session: LiveSession, isOwnStream: Boolean): String {
-    val host = if (isOwnStream) "Your stream" else session.hostName.ifBlank { "Host" }
-    return when {
-        session.isLive -> buildList {
-            add(host)
-            add("${formatCompactCount(session.viewerCount)} watching")
-            formatRelativeAgo((session.startTime ?: session.createdAt)?.time)?.let { add("Started $it") }
-        }.joinToString(" · ")
-        session.isScheduled -> "$host · Upcoming"
-        else -> buildList {
-            add(host)
-            if (session.peakViewerCount > 0L) add("${formatCompactCount(session.peakViewerCount)} peak viewers")
-            formatRelativeAgo((session.endedAt ?: session.endTime ?: session.startTime)?.time)?.let { add("Streamed $it") }
-        }.joinToString(" · ")
-    }
+internal fun liveFeedHostLine(session: LiveSession, isOwnStream: Boolean): String {
+    val host = session.hostName.ifBlank { session.hostUsername.orEmpty() }.ifBlank { "Host unavailable" }
+    return if (isOwnStream) "$host (you)" else host
 }
 
 /**
@@ -817,15 +842,15 @@ private fun StreamActionButton(
 
     canWatchReplay: Boolean,
 
-    compact: Boolean = false,
-
 ) {
 
     val watchLabel = when {
         session.isLive && !canOpenLive -> "Restricted"
         session.isArchiveReady && !canWatchReplay -> "Private"
         session.isLive -> "Watch"
-        session.isArchiveReady -> "Replay"
+        session.isArchiveReady -> "Watch replay"
+        session.isArchiveProcessing -> "Processing"
+        session.isScheduled -> "Upcoming"
         else -> "Ended"
     }
     val watchEnabled = (session.isLive && canOpenLive) ||
@@ -894,7 +919,7 @@ private fun LiveFeedActionPill(
     ) {
         Box(
             modifier = Modifier
-                .height(28.dp)
+                .height(36.dp)
                 .padding(horizontal = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
