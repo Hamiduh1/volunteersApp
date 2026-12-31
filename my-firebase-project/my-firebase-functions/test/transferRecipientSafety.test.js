@@ -47,7 +47,7 @@ describe("Outage customer confirmation for no-name-enquiry corridors", () => {
       mobileMoneyResolutionFallback({
         ...base, countryCode: "UG", allowOutageCustomerConfirmation: false,
       }),
-      "CUSTOMER_CONFIRMATION"
+      "PENDING"
     );
   });
 
@@ -264,14 +264,14 @@ describe("mobileMoneyResolutionFallback", () => {
       "AFRIEX_API_KEY_REJECTED",
       "AFRIEX_PAYMENT_METHOD_PERMISSION_DENIED",
     ]) {
-      const expectedWhenConfirming = [
-        "AFRIEX_RESOLUTION_UPSTREAM_UNAVAILABLE",
-        "AFRIEX_RESOLUTION_TEMPORARILY_UNAVAILABLE",
-      ].includes(failureCode) ? "CUSTOMER_CONFIRMATION" : "PENDING";
+      const expectedWhenConfirming = "PENDING";
       assert.equal(mobileMoneyResolutionFallback({countryCode: "UG", failureCode, allowOutageFallback: true, allowCustomerConfirmation: true}), expectedWhenConfirming);
       assert.equal(
         mobileMoneyResolutionFallback({countryCode: "UG", failureCode, allowOutageFallback: false, allowCustomerConfirmation: true}),
-        expectedWhenConfirming === "CUSTOMER_CONFIRMATION" ? "CUSTOMER_CONFIRMATION" : "REJECT"
+        [
+          "AFRIEX_RESOLUTION_UPSTREAM_UNAVAILABLE",
+          "AFRIEX_RESOLUTION_TEMPORARILY_UNAVAILABLE",
+        ].includes(failureCode) ? "PENDING" : "REJECT"
       );
     }
     assert.equal(mobileMoneyResolutionFallback({
@@ -300,14 +300,14 @@ describe("mobileMoneyResolutionFallback", () => {
       allowOutageFallback: false,
       allowCustomerConfirmation: true,
       allowOutageCustomerConfirmation: false,
-    }), "CUSTOMER_CONFIRMATION");
+    }), "PENDING");
     assert.equal(mobileMoneyResolutionFallback({
       countryCode: "NG",
       failureCode: "AFRIEX_RESOLUTION_UPSTREAM_UNAVAILABLE",
       allowOutageFallback: false,
       allowCustomerConfirmation: true,
       allowOutageCustomerConfirmation: false,
-    }), "REJECT");
+    }), "PENDING");
   });
 });
 

@@ -79,5 +79,11 @@ describe("App User receive-route loop wiring", () => {
       "const countryCode = getAfriexCountryIso2(country);");
     assert.match(block, /PENDING_PROVIDER_VERIFICATION/);
     assert.match(block, /phoneOwnershipVerified !== true/);
+    const activation = sliceBetween(
+      legacy,
+      "const syncAfriexPayoutDestinationForSavedMethod",
+      "export const syncAfriexPayoutMethods");
+    assert.match(activation, /resolveAfriexMobileMoneyPaymentMethod\(/);
+    assert.doesNotMatch(activation, /must not block destination provisioning/);
   });
 });

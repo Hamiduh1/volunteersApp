@@ -28,6 +28,11 @@ import {
 import {
   shouldActivateAppUserReceiveOnSync,
 } from "../paymentMethodRoutePurpose.js";
+import {resolveAfriexActivationCustomer} from "../afriexActivationCustomer.js";
+import {
+  createOrMatchAfriexUserCustomer,
+  matchesAfriexUserCustomer,
+} from "../afriexUserCustomer.js";
 import {
   buildAfriexLiveModeDiagnostics,
   createAfriexCustomer as createAfriexCustomerRequest,
@@ -1339,61 +1344,19 @@ export const ensureAfriexCustomer = functions
     const rootData = (rootSnap.data() || {}) as Record<string, unknown>;
     const merged = await withPrivateUserFields(uid, rootData);
 
-    const existingCustomerId = asNonEmptyString(
-      merged.afriexCustomerId,
-      merged.providerCustomerId
-    );
-    if (existingCustomerId) {
-      return {
-        success: true,
-        created: false,
-        customerId: existingCustomerId,
-        liveMode: resolveAfriexRuntimeConfig().liveMode,
-      };
-    }
-
-    const fullName = resolveHostedWalletFullName(merged);
-    const email = asNonEmptyString(merged.email);
     const customerProfile = resolveAfriexCustomerProfile(merged);
-    const phone = customerProfile.phone;
-    const countryCode = customerProfile.countryCode;
-    if (!fullName || !email || !phone || !countryCode) {
-      const missing: string[] = [];
-      if (!fullName) missing.push("full name");
-      if (!email) missing.push("email");
-      if (!phone) missing.push("phone number");
-      if (!countryCode) missing.push("supported country");
-      throw new functions.https.HttpsError(
-        "failed-precondition",
-        `Complete your profile before mobile money setup (${missing.join(", ")}).`
-      );
-    }
-    const runtime = resolveAfriexRuntimeConfig();
-    const created = await createAfriexCustomerRequest(runtime, {
-      fullName,
-      email,
-      phone,
-      countryCode,
-      meta: {senderId: uid},
+    const customerId = await ensureAfriexCustomerForSavedPayoutMethod({
+      userId: uid,
+      userData: merged,
+      methodData: {},
+      countryCode: customerProfile.countryCode || "",
+      country: customerProfile.countryCode || "",
     });
-    if (!created.ok || !created.customerId) {
-      throw new functions.https.HttpsError(
-        "failed-precondition",
-        created.friendlyMessage || "Could not create Afriex customer."
-      );
-    }
-
-    await setPrivateUserFields(uid, {
-      afriexCustomerId: created.customerId,
-      afriexCustomerProvisionedAtMs: Date.now(),
-      afriexLiveMode: runtime.liveMode,
-    });
-
     return {
       success: true,
-      created: true,
-      customerId: created.customerId,
-      liveMode: runtime.liveMode,
+      created: false,
+      customerId,
+      liveMode: resolveAfriexRuntimeConfig().liveMode,
     };
   });
 
@@ -1675,25 +1638,14 @@ export const createAfriexWithdrawPaymentMethod = functions
 
     const rootSnap = await rootUserRef(uid).get();
     const merged = await withPrivateUserFields(uid, (rootSnap.data() || {}) as Record<string, unknown>);
-    let customerId = asNonEmptyString(payload.customerId, merged.afriexCustomerId, merged.providerCustomerId);
-    if (!customerId) {
-      const customerProfile = resolveAfriexCustomerProfile(merged);
-      const ensured = await createAfriexCustomerRequest(runtime, {
-        fullName: resolveHostedWalletFullName(merged) || accountName,
-        email: asNonEmptyString(merged.email) || `${uid}@users.volunteersapp.local`,
-        phone: customerProfile.phone || accountNumber,
-        countryCode: customerProfile.countryCode || countryCode,
-        meta: {senderId: uid},
-      });
-      if (!ensured.ok || !ensured.customerId) {
-        throw new functions.https.HttpsError(
-          "failed-precondition",
-          ensured.friendlyMessage || "Could not ensure Afriex customer."
-        );
-      }
-      customerId = ensured.customerId;
-      await setPrivateUserFields(uid, {afriexCustomerId: customerId});
-    }
+    const customerProfile = resolveAfriexCustomerProfile(merged);
+    const customerId = await ensureAfriexCustomerForSavedPayoutMethod({
+      userId: uid,
+      userData: merged,
+      methodData: {},
+      countryCode: customerProfile.countryCode || countryCode,
+      country: customerProfile.countryCode || countryCode,
+    });
 
     const providerRuntime = getAfriexProviderRuntime();
     const paymentMethodId = await createAfriexPaymentMethod({
@@ -1779,17 +1731,14 @@ export const createAfriexWithdrawTransaction = functions
 
     const rootSnap = await rootUserRef(uid).get();
     const merged = await withPrivateUserFields(uid, (rootSnap.data() || {}) as Record<string, unknown>);
-    const customerId = asNonEmptyString(
-      payload.customerId,
-      merged.afriexCustomerId,
-      merged.providerCustomerId
-    );
-    if (!customerId) {
-      throw new functions.https.HttpsError(
-        "failed-precondition",
-        "Call ensureAfriexCustomer or createAfriexWithdrawPaymentMethod first."
-      );
-    }
+    const customerProfile = resolveAfriexCustomerProfile(merged);
+    const customerId = await ensureAfriexCustomerForSavedPayoutMethod({
+      userId: uid,
+      userData: merged,
+      methodData: {},
+      countryCode: customerProfile.countryCode || countryCode,
+      country: customerProfile.countryCode || countryCode,
+    });
 
     const payoutRef = db.collection("payout_requests").doc();
     const forceFail = payload.forceFail === true;
@@ -18948,7 +18897,6 @@ const parseProviderWalletMirrorRecord = (
     walletData?.providerCustomerId,
     rootWallet.providerCustomerId,
     rootData?.providerCustomerId,
-    provider === WalletRuntimeProvider.Afriex ? rootData?.afriexCustomerId : undefined
   ) || null;
   record.providerWalletId = asNonEmptyString(
     walletData?.providerWalletId,
@@ -22926,6 +22874,9 @@ const provisionAfriexHostedWalletMirror = async (params: {
   };
 
   if (nextRecord.providerCustomerId) {
+    // Re-check the stored customer against this account before any hosted
+    // wallet collection or payout can reuse it.
+    nextRecord.providerCustomerId = await resolveLiveAfriexSenderCustomerId(params.uid);
     await persistProviderWalletMirrorRecord(params.uid, nextRecord);
     return nextRecord;
   }
@@ -23319,22 +23270,14 @@ const ensureAfriexPayoutDestination = async (params: {
       institutionCode: institution.institutionCode || undefined,
     });
   } catch (error) {
-    const resolveUnavailable =
-      isAfriexMobileMoneyResolveCountryUnsupportedError(error) ||
-      isAfriexMobileMoneyResolveTemporarilyUnavailableError(error);
-    if (!resolveUnavailable) {
-      throw error;
-    }
-    functions.logger.warn("Afriex mobile money resolve is unavailable; continuing with destination provisioning fallback.", {
+    functions.logger.warn("Afriex mobile money resolve failed before payout.", {
       payoutRequestId: params.payoutRef.id,
       senderId,
       beneficiaryId: beneficiaryId || null,
       countryIso2,
       institutionCode: institution.institutionCode || null,
-      resolveStatus: isAfriexMobileMoneyResolveTemporarilyUnavailableError(error) ?
-        "TEMPORARILY_UNAVAILABLE" :
-        "COUNTRY_UNSUPPORTED",
     });
+    throw error;
   }
   const recipientName = asNonEmptyString(
     resolvedPaymentMethod.recipientName,
@@ -23357,6 +23300,11 @@ const ensureAfriexPayoutDestination = async (params: {
         getAfriexDestinationPaymentMethodId(linkedMethodData || {}, params.payoutData) ||
         getAfriexDestinationPaymentMethodId(recipientInfo, params.payoutData) ||
         "");
+  const liveSenderCustomerId = await resolveLiveAfriexSenderCustomerId(senderId);
+  if (!customerId || customerId !== liveSenderCustomerId) {
+    destinationId = "";
+  }
+  customerId = liveSenderCustomerId;
   const customerEmail = normalizeEmailLower(
     asNonEmptyString(recipientInfo["email"], linkedMethodData?.email) ||
     buildAfriexAutoProvisionedCustomerEmail({
@@ -23428,17 +23376,12 @@ const ensureAfriexPayoutDestination = async (params: {
   };
 };
 
-const ensureAfriexSenderCustomerForSwiftPayout = async (params: {
-  senderId: string;
-  providerUrl: string;
-  headers: Record<string, string>;
-  timeoutMs: number;
-}): Promise<string> => {
-  const senderId = asNonEmptyString(params.senderId);
+const resolveLiveAfriexSenderCustomerId = async (senderIdRaw: string): Promise<string> => {
+  const senderId = asNonEmptyString(senderIdRaw);
   if (!senderId) {
     throw new functions.https.HttpsError(
       "failed-precondition",
-      "A SWIFT payout requires the sending account."
+      "A payout requires the sending account."
     );
   }
 
@@ -23450,43 +23393,22 @@ const ensureAfriexSenderCustomerForSwiftPayout = async (params: {
     senderId,
     (senderSnap.data() || {}) as Record<string, unknown>
   );
-  const existingCustomerId = asNonEmptyString(senderData.afriexCustomerId);
-  if (existingCustomerId) {
-    return existingCustomerId;
-  }
-
-  const fullName = resolveHostedWalletFullName(senderData);
-  const email = normalizeEmailLower(asNonEmptyString(senderData.email));
   const profile = resolveAfriexCustomerProfile(senderData);
-  if (!fullName || !email || !profile.phone || !profile.countryCode) {
-    const missing = [
-      fullName ? "" : "full name",
-      email ? "" : "email",
-      profile.phone ? "" : "phone number",
-      profile.countryCode ? "" : "country",
-    ].filter((value) => value.length > 0);
-    throw new functions.https.HttpsError(
-      "failed-precondition",
-      `Complete the sender profile before making a SWIFT transfer (${missing.join(", ")}).`
-    );
-  }
-
-  const customerId = await createAfriexCustomer({
-    providerUrl: params.providerUrl,
-    headers: params.headers,
-    timeoutMs: params.timeoutMs,
-    fullName,
-    email,
-    phone: profile.phone,
-    countryCode: profile.countryCode,
-    senderId,
+  return ensureAfriexCustomerForSavedPayoutMethod({
+    userId: senderId,
+    userData: senderData,
+    methodData: {},
+    countryCode: profile.countryCode || "",
+    country: profile.countryCode || "",
   });
-  await setPrivateUserFields(senderId, {
-    afriexCustomerId: customerId,
-    afriexCustomerProvisionedAtMs: Date.now(),
-  });
-  return customerId;
 };
+
+const ensureAfriexSenderCustomerForSwiftPayout = async (params: {
+  senderId: string;
+  providerUrl: string;
+  headers: Record<string, string>;
+  timeoutMs: number;
+}): Promise<string> => resolveLiveAfriexSenderCustomerId(params.senderId);
 
 const resolveSwiftTransferInvoicePublicBaseUrl = (): string => {
   const configured = asNonEmptyString(process.env.SWIFT_INVOICE_PUBLIC_BASE_URL);
@@ -23827,12 +23749,6 @@ const ensureAfriexBankPayoutDestination = async (params: {
       .digest("hex") :
     null;
   if (providerChannel === "SWIFT") {
-    customerId = await ensureAfriexSenderCustomerForSwiftPayout({
-      senderId,
-      providerUrl: params.providerUrl,
-      headers: params.headers,
-      timeoutMs: params.timeoutMs,
-    });
     const storedFingerprint = asNonEmptyString(
       recipientInfo["afriexDestinationFingerprint"],
       linkedMethodData?.afriexDestinationFingerprint
@@ -23847,6 +23763,16 @@ const ensureAfriexBankPayoutDestination = async (params: {
     ) {
       destinationId = "";
     }
+  }
+  const previousCustomerId = customerId;
+  customerId = await ensureAfriexSenderCustomerForSwiftPayout({
+    senderId,
+    providerUrl: params.providerUrl,
+    headers: params.headers,
+    timeoutMs: params.timeoutMs,
+  });
+  if (!previousCustomerId || previousCustomerId !== customerId) {
+    destinationId = "";
   }
 
   const shouldResolveBankDestination =
@@ -41145,38 +41071,6 @@ const ensureAfriexCustomerForSavedPayoutMethod = async (params: {
   countryCode: string;
   country: string;
 }): Promise<string> => {
-  const existingCustomerId = asNonEmptyString(
-    params.methodData.providerCustomerId,
-    params.methodData.afriexCustomerId,
-    params.userData.afriexCustomerId,
-    params.userData.providerCustomerId
-  );
-  if (existingCustomerId) return existingCustomerId;
-
-  const profile = resolveAfriexCustomerProfile(params.userData);
-  const fullName = resolveHostedWalletFullName(params.userData);
-  const email = normalizeEmailLower(asNonEmptyString(params.userData.email));
-  const destinationPhone = normalizeAfriexCustomerPhoneForCountry(
-    asNonEmptyString(
-      params.methodData.phoneNumber,
-      params.methodData.phone,
-      params.methodData.mobileNumber,
-      profile.phone
-    ),
-    params.country
-  );
-  if (!fullName || !email || !destinationPhone) {
-    const missing = [
-      fullName ? "" : "full name",
-      email ? "" : "email",
-      destinationPhone ? "" : "phone number",
-    ].filter((value) => value.length > 0);
-    throw new functions.https.HttpsError(
-      "failed-precondition",
-      `Complete your profile with ${missing.join(", ")} before activating this payout destination.`
-    );
-  }
-
   const provider = getMobileMoneyProviderHttpOptions();
   if (provider.providerName !== "AFRIEX") {
     throw new functions.https.HttpsError(
@@ -41184,22 +41078,108 @@ const ensureAfriexCustomerForSavedPayoutMethod = async (params: {
       "This payout destination can only be activated when Afriex is the configured provider."
     );
   }
-  const customerId = await createAfriexCustomer({
-    providerUrl: provider.providerUrl,
-    headers: provider.headers,
-    timeoutMs: provider.timeoutMs,
-    fullName,
-    email,
-    phone: destinationPhone,
-    countryCode: params.countryCode,
-    senderId: params.userId,
+  const canonicalRef = rootUserRef(params.userId).collection("private").doc("afriex_customer");
+  const canonicalSnapshot = await canonicalRef.get();
+  const canonicalData = canonicalSnapshot.data() || {};
+  const storedCustomerId = asNonEmptyString(canonicalData.customerId) || null;
+  const customerUrl = buildAfriexCustomerUrl(provider.providerUrl);
+  const fetchCustomer = async (id: string): Promise<Record<string, unknown>> => {
+    const response = await axios.get(`${customerUrl}/${encodeURIComponent(id)}`, {
+      headers: provider.headers,
+      timeout: provider.timeoutMs,
+    });
+    return unwrapAfriexDataObject(response.data);
+  };
+  const profile = resolveAfriexCustomerProfile(params.userData);
+  const fullName = resolveHostedWalletFullName(params.userData);
+  const email = normalizeEmailLower(asNonEmptyString(params.userData.email));
+  const phone = profile.phone;
+  const countryCode = profile.countryCode;
+  const expected = fullName && email && phone && countryCode ?
+    {fullName, email, phone, countryCode} :
+    null;
+  return resolveAfriexActivationCustomer({
+    storedCustomerId,
+    fetchCustomer,
+    assertCustomer: (customer) => {
+      if (!expected || !matchesAfriexUserCustomer(customer, expected, {allowCountryMismatch: true})) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          "The payment profile could not be matched to your account. Contact support before retrying."
+        );
+      }
+    },
+    recoverCustomer: async () => {
+      if (!expected) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          "Complete your profile name, email, phone, and country before activating this payment method."
+        );
+      }
+      const result = await createOrMatchAfriexUserCustomer({
+        expected,
+        create: async () => {
+          const response = await axios.post(customerUrl, expected, {
+            headers: provider.headers,
+            timeout: provider.timeoutMs,
+          });
+          return unwrapAfriexDataObject(response.data);
+        },
+        fetchExisting: fetchCustomer,
+      });
+      // Unlike an ordinary provider duplicate, this recovery replaces a saved
+      // link. Require both account email and phone to match before adopting it.
+      if (!matchesAfriexUserCustomer(result.customer, expected, {allowCountryMismatch: true})) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          "The payment profile could not be matched to your account. Contact support before retrying."
+        );
+      }
+      return result.customer;
+    },
+    persistCustomer: async (customer, expectedStoredId) => {
+      const customerId = asNonEmptyString(customer.customerId, customer.id);
+      if (!customerId) throw new Error("A verified customer ID is required.");
+      await db.runTransaction(async (transaction) => {
+        const latest = await transaction.get(canonicalRef);
+        const latestId = asNonEmptyString(latest.data()?.customerId) || null;
+        if (latestId !== expectedStoredId && latestId !== customerId) {
+          throw new functions.https.HttpsError(
+            "aborted",
+            "Your payment profile changed during activation. Please try again."
+          );
+        }
+        const reference = asNonEmptyString(customer.reference);
+        const countryCode = asNonEmptyString(customer.countryCode);
+        transaction.set(canonicalRef, {
+          provider: "AFRIEX",
+          customerId,
+          reference: reference || null,
+          countryCode: countryCode?.toUpperCase() || null,
+          createdAt: asNonEmptyString(customer.createdAt) || null,
+          updatedAt: asNonEmptyString(customer.updatedAt) || null,
+          customerSyncedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, {merge: true});
+        transaction.set(userPrivateRef(params.userId), {
+          afriexCustomerId: customerId,
+          afriexCustomerProvisionedAtMs: Date.now(),
+        }, {merge: true});
+        transaction.set(rootUserRef(params.userId), {
+          afriexCustomerId: admin.firestore.FieldValue.delete(),
+        }, {merge: true});
+      });
+    },
   });
-  await setPrivateUserFields(params.userId, {
-    afriexCustomerId: customerId,
-    afriexCustomerProvisionedAtMs: Date.now(),
-  });
-  return customerId;
 };
+
+// Bank activation uses the same live customer check and rematch as mobile money.
+const ensureAfriexCustomerForSavedBankPayoutMethod = async (params: {
+  userId: string;
+  userData: Record<string, unknown>;
+  methodData: Record<string, unknown>;
+  countryCode: string;
+  country: string;
+}): Promise<string> => ensureAfriexCustomerForSavedPayoutMethod(params);
 
 const syncAfriexPayoutDestinationForSavedMethod = async (params: {
   userId: string;
@@ -41219,31 +41199,11 @@ const syncAfriexPayoutDestinationForSavedMethod = async (params: {
   }
 
   const existingDestinationId = getAfriexDestinationPaymentMethodId(methodData, methodData);
-  if (existingDestinationId && methodType === "MOBILE_MONEY") {
-    const phone = asNonEmptyString(methodData.phoneNumber, methodData.phone, methodData.mobileNumber);
-    const network = asNonEmptyString(methodData.institutionName, methodData.network, methodData.brand);
-    const isVerifiedMobileMoneyRoute =
-      methodType === "MOBILE_MONEY" &&
-      methodData.phoneOwnershipVerified === true &&
-      String(methodData.verificationStatus || "").trim().toUpperCase() === "VERIFIED" &&
-      !!phone &&
-      !!network;
-    await markAfriexPayoutMethodSync({
-      methodRef,
-      state: "VERIFIED",
-      // Older records may have a provider destination but predate the
-      // App User route flag. Reuse this verified number rather than asking
-      // the member to add the same mobile-money method a second time.
-      // Explicit remittance funding saves stay funding-only.
-      patch: isVerifiedMobileMoneyRoute &&
-        shouldActivateAppUserReceiveOnSync(methodData.routePurpose) ? {
-          appUserReceiveRouteVerified: true,
-          appUserReceiveRouteLabel: `${network} • ${phone.slice(-4)}`,
-          appUserReceiveRouteVerifiedAt: admin.firestore.Timestamp.now(),
-        } : undefined,
-    });
-    return {paymentMethodId: methodId, state: "VERIFIED", message: "Provider payout destination is already active."};
-  }
+  const storedMethodCustomerId = asNonEmptyString(
+    methodData.providerCustomerId,
+    methodData.afriexCustomerId,
+    methodData.mobileMoneyProviderCustomerId
+  );
 
   const provider = getMobileMoneyProviderHttpOptions();
   if (provider.providerName !== "AFRIEX") {
@@ -41287,34 +41247,22 @@ const syncAfriexPayoutDestinationForSavedMethod = async (params: {
     let resolvedName: string | null = null;
     let resolvedInstitutionCode = institution.institutionCode || null;
     let resolvedInstitutionName = institution.institutionName || null;
-    try {
-      const resolved = await resolveAfriexMobileMoneyPaymentMethod({
-        providerUrl: provider.providerUrl,
-        headers: provider.headers,
-        timeoutMs: provider.timeoutMs,
-        phoneNumber: phone,
-        countryCode,
-        institutionCode: resolvedInstitutionCode || undefined,
-      });
-      resolvedName = resolved.recipientName;
-      resolvedInstitutionCode = resolved.institutionCode || resolvedInstitutionCode;
-      resolvedInstitutionName = resolved.institutionName || resolvedInstitutionName;
-      if (resolvedName && beneficiaryNameMatchScore(registeredName, resolvedName) < 100) {
-        throw new functions.https.HttpsError(
-          "failed-precondition",
-          "The mobile money account name does not match the provider record. Update it before saving."
-        );
-      }
-    } catch (error) {
-      // Country-unsupported and temporary Afriex resolve outages (HTTP 500 /
-      // INTERNAL_SERVER_ERROR) must not block destination provisioning when OTP
-      // ownership and the institution catalog already passed.
-      if (
-        !isAfriexMobileMoneyResolveCountryUnsupportedError(error) &&
-        !isAfriexMobileMoneyResolveTemporarilyUnavailableError(error)
-      ) {
-        throw error;
-      }
+    const resolved = await resolveAfriexMobileMoneyPaymentMethod({
+      providerUrl: provider.providerUrl,
+      headers: provider.headers,
+      timeoutMs: provider.timeoutMs,
+      phoneNumber: phone,
+      countryCode,
+      institutionCode: resolvedInstitutionCode || undefined,
+    });
+    resolvedName = resolved.recipientName;
+    resolvedInstitutionCode = resolved.institutionCode || resolvedInstitutionCode;
+    resolvedInstitutionName = resolved.institutionName || resolvedInstitutionName;
+    if (resolvedName && beneficiaryNameMatchScore(registeredName, resolvedName) < 100) {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "The mobile money account name does not match the provider record. Update it before saving."
+      );
     }
     if (!resolvedInstitutionCode) {
       throw new functions.https.HttpsError(
@@ -41330,6 +41278,30 @@ const syncAfriexPayoutDestinationForSavedMethod = async (params: {
       countryCode,
       country,
     });
+    if (existingDestinationId && storedMethodCustomerId === customerId) {
+      const phone = asNonEmptyString(methodData.phoneNumber, methodData.phone, methodData.mobileNumber);
+      const network = asNonEmptyString(methodData.institutionName, methodData.network, methodData.brand);
+      const isVerifiedMobileMoneyRoute =
+        methodData.phoneOwnershipVerified === true &&
+        String(methodData.verificationStatus || "").trim().toUpperCase() === "VERIFIED" &&
+        !!phone &&
+        !!network;
+      await markAfriexPayoutMethodSync({
+        methodRef,
+        state: "VERIFIED",
+        // Older records may have a provider destination but predate the
+        // App User route flag. Reuse this verified number rather than asking
+        // the member to add the same mobile-money method a second time.
+        // Explicit remittance funding saves stay funding-only.
+        patch: isVerifiedMobileMoneyRoute &&
+          shouldActivateAppUserReceiveOnSync(methodData.routePurpose) ? {
+            appUserReceiveRouteVerified: true,
+            appUserReceiveRouteLabel: `${network} • ${phone.slice(-4)}`,
+            appUserReceiveRouteVerifiedAt: admin.firestore.Timestamp.now(),
+          } : undefined,
+      });
+      return {paymentMethodId: methodId, state: "VERIFIED", message: "Provider payout destination is already active."};
+    }
     const destinationId = await createAfriexPaymentMethod({
       providerUrl: provider.providerUrl,
       headers: provider.headers,
@@ -41460,29 +41432,31 @@ const syncAfriexPayoutDestinationForSavedMethod = async (params: {
       "The bank account holder does not match the provider record. Update it before saving."
     );
   }
-  const customerId = await ensureAfriexCustomerForSavedPayoutMethod({
+  const customerId = await ensureAfriexCustomerForSavedBankPayoutMethod({
     userId: params.userId,
     userData: params.userData,
     methodData,
     countryCode,
     country,
   });
-  // Re-sync existing routes so legacy bank methods can be made App User
-  // receive-ready without creating a second provider payment method.
-  const destinationId = existingDestinationId || await createAfriexPaymentMethod({
-    providerUrl: provider.providerUrl,
-    headers: provider.headers,
-    timeoutMs: provider.timeoutMs,
-    customerId,
-    channel: "BANK_ACCOUNT",
-    accountName: resolvedName,
-    accountNumber,
-    countryCode,
-    institutionCode,
-    institutionName: resolved.institutionName || institution.institutionName || bankName,
-    senderId: params.userId,
-    beneficiaryId: methodId,
-  });
+  // Reuse a destination only when it already belongs to the live customer.
+  // A rematched customer must get a new payment method.
+  const destinationId = existingDestinationId && storedMethodCustomerId === customerId ?
+    existingDestinationId :
+    await createAfriexPaymentMethod({
+      providerUrl: provider.providerUrl,
+      headers: provider.headers,
+      timeoutMs: provider.timeoutMs,
+      customerId,
+      channel: "BANK_ACCOUNT",
+      accountName: resolvedName,
+      accountNumber,
+      countryCode,
+      institutionCode,
+      institutionName: resolved.institutionName || institution.institutionName || bankName,
+      senderId: params.userId,
+      beneficiaryId: methodId,
+    });
   const providerResolvedName = asNonEmptyString(resolved.recipientName);
   const accountNameVerified = !!providerResolvedName;
   const receivesAppUserTransfers = countryCode !== "US";

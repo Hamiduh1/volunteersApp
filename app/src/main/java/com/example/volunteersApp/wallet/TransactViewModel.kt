@@ -845,34 +845,16 @@ class TransactViewModel : ViewModel() {
                     providerResolvedName = mapFirstString(map, "providerResolvedName", "accountName").ifBlank { null },
                     accountRouteVerified = mapFirstBoolean(
                         map,
-                        "appUserReceiveRouteVerified",
                         "accountRouteVerified",
                         "providerRouteVerified"
-                    ) || (
-                        mapFirstBoolean(map, "phoneOwnershipVerified", "isPhoneVerified", "phoneVerified") &&
-                            isVerifiedSharedPaymentRoute(
-                                mapFirstString(map, "verificationStatus", "providerVerificationStatus")
-                            )
-                        ),
+                    ),
                     appUserReceiveRouteVerified = mapFirstBoolean(
                         map,
-                        "appUserReceiveRouteVerified",
-                        "accountRouteVerified",
-                        "providerRouteVerified"
-                    ) || (
-                        mapFirstBoolean(map, "phoneOwnershipVerified", "isPhoneVerified", "phoneVerified") &&
-                            isVerifiedSharedPaymentRoute(
-                                mapFirstString(map, "verificationStatus", "providerVerificationStatus")
-                            )
-                        ),
+                        "appUserReceiveRouteVerified"
+                    ),
                     // Public recipient payload always sets payoutReady for verified MM routes.
                     payoutReady = mapFirstBoolean(map, "payoutReady", "externalAccountAttached") ||
-                        mapFirstBoolean(map, "appUserReceiveRouteVerified", "accountRouteVerified", "providerRouteVerified") || (
-                        mapFirstBoolean(map, "phoneOwnershipVerified", "isPhoneVerified", "phoneVerified") &&
-                            isVerifiedSharedPaymentRoute(
-                                mapFirstString(map, "verificationStatus", "providerVerificationStatus")
-                            )
-                        ),
+                        mapFirstBoolean(map, "appUserReceiveRouteVerified"),
                     isVerified = mapFirstBoolean(map, "isVerified", "verified") ||
                         isVerifiedSharedPaymentRoute(
                             mapFirstString(map, "verificationStatus", "providerVerificationStatus")
@@ -1060,6 +1042,7 @@ class TransactViewModel : ViewModel() {
         if (!isRemittanceMobileMoneyRoute(method)) return false
         val verificationStatus = method.verificationStatus.trim().uppercase(Locale.US)
         if (!method.phoneOwnershipVerified || verificationStatus != "VERIFIED") return false
+        if (!method.accountRouteVerified) return false
         return afriexMobileMoneyDepositAvailability(method.country) == AfriexRailAvailability.LIVE
     }
 
@@ -1375,7 +1358,7 @@ class TransactViewModel : ViewModel() {
                         "appUserReceiveRouteVerified",
                         "accountRouteVerified",
                         "providerRouteVerified"
-                    ) || (phoneOwnershipVerified && isVerifiedSharedPaymentRoute(verificationStatus))
+                    )
                     doc.toObject(PaymentMethod.MobileMoney::class.java)?.copy(
                         id = doc.id,
                         label = doc.sharedString("label", "displayName").ifBlank { "Mobile Money" },

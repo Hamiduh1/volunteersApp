@@ -113,19 +113,19 @@ export const mobileMoneyResolutionFallback = (params: {
     if (params.allowCustomerConfirmation) return "CUSTOMER_CONFIRMATION";
     return params.allowOutageFallback ? "PENDING" : "REJECT";
   }
-  // Afriex name enquiry is NG/GH only. Outside those corridors a resolve 5xx
-  // is the name-lookup provider failing, not proof the number is invalid.
-  // Sender confirmation completes verification; payout still validates later.
+  // A resolve outage is not route proof on any corridor, including Uganda
+  // and the other countries where Afriex does not return an account name.
+  // Keep the recipient or funding method pending until a live check succeeds.
   if (
-    params.allowCustomerConfirmation &&
     /^[A-Z]{2}$/.test(country) &&
-    !["NG", "GH"].includes(country) &&
     [
       "AFRIEX_RESOLUTION_UPSTREAM_UNAVAILABLE",
       "AFRIEX_RESOLUTION_TEMPORARILY_UNAVAILABLE",
     ].includes(failure)
   ) {
-    return "CUSTOMER_CONFIRMATION";
+    return params.allowOutageFallback || params.allowCustomerConfirmation ?
+      "PENDING" :
+      "REJECT";
   }
   // NG/GH still need a live name. Registration may keep a pending draft when
   // resolve is down or the live key cannot call payment-method/resolve yet.

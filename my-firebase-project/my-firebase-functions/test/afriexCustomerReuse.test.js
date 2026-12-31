@@ -26,6 +26,14 @@ describe("Afriex payout customer reuse", () => {
     assert.equal(id, "new_customer");
   });
 
+  it("matches a Uganda national number to the same international customer", async () => {
+    const id = await resolveAfriexPayoutCustomer(params({
+      expectedPhone: "+256701799998",
+      fetchExisting: async () => ({...identity, phone: "0701799998"}),
+    }));
+    assert.equal(id, "customer_123");
+  });
+
   it("reuses a duplicate-phone customer only after matching identity", async () => {
     let lookedUp = "";
     const id = await resolveAfriexPayoutCustomer(params({
@@ -38,7 +46,7 @@ describe("Afriex payout customer reuse", () => {
   it("rejects each identity mismatch", async () => {
     for (const changed of [
       {customerId: "different"}, {name: "Another Person"},
-      {phone: "+256700000000"}, {countryCode: "GH"}, {name: ""},
+      {phone: "+256700000000"}, {phone: "+256999701799998"}, {countryCode: "GH"}, {name: ""},
     ]) {
       await assert.rejects(resolveAfriexPayoutCustomer(params({
         fetchExisting: async () => ({...identity, ...changed}),

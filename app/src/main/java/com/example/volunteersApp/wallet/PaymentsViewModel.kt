@@ -230,16 +230,10 @@ class PaymentsViewModel : ViewModel() {
                     "accountRouteVerified",
                     "providerRouteVerified"
                 )
-                val inferredRouteVerified = phoneOwnershipVerified && isVerifiedPaymentRoute(verificationStatus)
-                val accountRouteVerified = when (routePurpose) {
-                    APP_USER_RECEIVE_ROUTE, REMITTANCE_FUNDING_ROUTE ->
-                        explicitAccountRouteVerified
-                    else -> explicitAccountRouteVerified || inferredRouteVerified
-                }
+                val accountRouteVerified = explicitAccountRouteVerified
                 val appUserReceiveRouteVerified = when (routePurpose) {
                     REMITTANCE_FUNDING_ROUTE -> false
-                    APP_USER_RECEIVE_ROUTE -> explicitReceiveVerified
-                    else -> explicitReceiveVerified || inferredRouteVerified
+                    else -> explicitReceiveVerified
                 }
                 doc.toObject(PaymentMethod.MobileMoney::class.java)
                     ?.copy(

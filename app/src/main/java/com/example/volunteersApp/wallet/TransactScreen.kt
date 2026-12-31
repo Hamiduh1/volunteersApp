@@ -449,6 +449,8 @@ fun TransactScreen(
     onNavigateToTransactionHistory: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val paymentsProfileCountry by paymentsViewModel.profileCountry.collectAsState()
+    val canLinkUsFundingBank = remember(paymentsProfileCountry) { isRegisteredUsUser(paymentsProfileCountry) }
     val context = LocalContext.current
 
     val stripeKey = remember { resolveStripePublishableKey() }
@@ -487,6 +489,9 @@ fun TransactScreen(
     var replacingBeneficiaryId by remember { mutableStateOf<String?>(null) }
     var isReverifyingBeneficiary by remember { mutableStateOf(false) }
     var showAddCardSheet by remember { mutableStateOf(false) }
+    var showAddFundingOptions by remember { mutableStateOf(false) }
+    var showAddFundingBankDialog by remember { mutableStateOf(false) }
+    var showAddFundingMobileDialog by remember { mutableStateOf(false) }
     var showAppUserRecipientSheet by remember { mutableStateOf(false) }
     var showAppUserHistorySheet by remember { mutableStateOf(false) }
     var showMobileRecipientSheet by remember { mutableStateOf(false) }
@@ -685,7 +690,7 @@ fun TransactScreen(
     }
     val fundingLocaleMessage: String? = fundingLocaleGate.blockingMessage
         ?: if (eligibleFundingMethods.isNotEmpty() && localeMatchedFundingMethods.isEmpty()) {
-            "Funding is locked: none of your payment methods match your local currency (${fundingLocaleGate.localCurrency}) and profile country (${fundingLocaleGate.homeCountryName}). Add a card or a ${fundingLocaleGate.localCurrency} payment method in Payment Methods."
+            "Funding is locked: none of your payment methods match your local currency (${fundingLocaleGate.localCurrency}) and profile country (${fundingLocaleGate.homeCountryName}). Add a card or a ${fundingLocaleGate.localCurrency} payment method here."
         } else {
             null
         }
@@ -1507,6 +1512,10 @@ fun TransactScreen(
                         onSelectSource = { viewModel.selectPaymentMethod(it) },
                         onSeeAllFunding = { showSourcePicker = true },
                         onOpenPaymentMethods = onNavigateToPayments,
+                        onAddPaymentMethod = {
+                            if (!isSelectedLaneProcessing) showAddFundingOptions = true
+                        },
+                        canAddPaymentMethod = !isSelectedLaneProcessing,
                         transferNote = transferNote,
                         onTransferNoteChange = { transferNote = it.take(140) },
                         deliveryRouteReady = when {
@@ -1535,6 +1544,15 @@ fun TransactScreen(
                     allowWallet = !isAppUserMode,
                 ) {
                     showSourcePicker = true
+                }
+                OutlinedButton(
+                    onClick = { if (!isSelectedLaneProcessing) showAddFundingOptions = true },
+                    enabled = !isSelectedLaneProcessing,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Add a payment method")
                 }
                 if (selectedRecipient is User && !transactionOnly) {
                     Text(
@@ -1637,7 +1655,7 @@ fun TransactScreen(
                 },
                 onAddNew = {
                     showSourcePicker = false
-                    showAddCardSheet = true
+                    if (!isSelectedLaneProcessing) showAddFundingOptions = true
                 }
             )
         }
@@ -1889,8 +1907,69 @@ fun TransactScreen(
                 }
             ) {
                 showAddCardSheet = false
+                paymentsViewModel.refresh()
             }
         }
+    }
+
+    LaunchedEffect(isSelectedLaneProcessing, canLinkUsFundingBank, cardOrAchFundingRequired) {
+        if (isSelectedLaneProcessing) {
+            showAddFundingOptions = false
+            showAddCardSheet = false
+            showAddFundingBankDialog = false
+            showAddFundingMobileDialog = false
+        }
+        if (!canLinkUsFundingBank) {
+            showAddFundingBankDialog = false
+        }
+        if (cardOrAchFundingRequired) {
+            showAddFundingMobileDialog = false
+        }
+    }
+
+    if (showAddFundingOptions) {
+        AddMethodSelectionDialog(
+            onDismiss = { showAddFundingOptions = false },
+            canLinkUsFundingBank = canLinkUsFundingBank,
+            allowMobileMoneyFunding = !cardOrAchFundingRequired,
+            onCardSelected = {
+                showAddFundingOptions = false
+                showAddCardSheet = true
+            },
+            onBankSelected = {
+                showAddFundingOptions = false
+                if (canLinkUsFundingBank) {
+                    showAddFundingBankDialog = true
+                }
+            },
+            onMobileMoneySelected = {
+                showAddFundingOptions = false
+                if (!cardOrAchFundingRequired) {
+                    showAddFundingMobileDialog = true
+                }
+            },
+        )
+    }
+    if (showAddFundingBankDialog && canLinkUsFundingBank) {
+        AddBankDialog(
+            viewModel = paymentsViewModel,
+            onDismiss = { showAddFundingBankDialog = false },
+            onSaved = {
+                showAddFundingBankDialog = false
+                paymentsViewModel.refresh()
+            },
+        )
+    }
+    if (showAddFundingMobileDialog && !cardOrAchFundingRequired) {
+        AddMobileMoneyDialog(
+            viewModel = paymentsViewModel,
+            routePurpose = REMITTANCE_FUNDING_ROUTE,
+            onDismiss = { showAddFundingMobileDialog = false },
+            onSaved = {
+                showAddFundingMobileDialog = false
+                paymentsViewModel.refresh()
+            },
+        )
     }
 
     transferReceipt?.let { receipt ->
@@ -2872,7 +2951,7 @@ fun RecentTransactionsSection(transactions: List<Transaction>) {
             if (allowExternalFunding && filteredFundingOptions.isNotEmpty() && eligibleFundingMethods.isEmpty()) {
                 item {
                     Text(
-                        "External methods found, but none are ready yet. Complete verification/re-linking in Payment Methods.",
+                        "External methods found, but none are ready yet. Finish verification here or re-link the method.",
                         style = MaterialTheme.typography.bodySmall,
                         color = SendMoneyTextSecondary,
                         modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
@@ -2891,7 +2970,7 @@ fun RecentTransactionsSection(transactions: List<Transaction>) {
             } else if (allowExternalFunding && externalFundingOptions.isEmpty()) {
                 item {
                     Text(
-                        "No eligible external source found. Add a charge-ready card, ACH-enabled bank account, or verified mobile money account in Payment Methods.",
+                        "No eligible external source found. Add a charge-ready card, ACH-enabled bank account, or verified mobile money account.",
                         style = MaterialTheme.typography.bodySmall,
                         color = SendMoneyTextSecondary,
                         modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
@@ -2904,7 +2983,7 @@ fun RecentTransactionsSection(transactions: List<Transaction>) {
                     TextButton(onClick = onAddNew, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Default.Add, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Add New Card")
+                        Text("Add a payment method")
                     }
                 }
             }
@@ -7968,6 +8047,8 @@ private fun MobileMoneyFundingStep(
     onSelectSource: (PaymentMethod) -> Unit,
     onSeeAllFunding: () -> Unit,
     onOpenPaymentMethods: () -> Unit,
+    onAddPaymentMethod: () -> Unit,
+    canAddPaymentMethod: Boolean = true,
     transferNote: String,
     onTransferNoteChange: (String) -> Unit,
     deliveryRouteReady: Boolean,
@@ -8029,7 +8110,28 @@ private fun MobileMoneyFundingStep(
                     ) {
                         Text("Use $localeHomeCurrency as local currency")
                     }
+                    OutlinedButton(
+                        onClick = onAddPaymentMethod,
+                        enabled = canAddPaymentMethod,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, accentColor),
+                    ) {
+                        Text("Add a payment method", color = accentColor)
+                    }
                 } else {
+                    Button(
+                        onClick = onAddPaymentMethod,
+                        enabled = canAddPaymentMethod,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = accentColor,
+                            contentColor = Color.White,
+                        ),
+                    ) {
+                        Text("Add a payment method")
+                    }
                     OutlinedButton(
                         onClick = onOpenPaymentMethods,
                         modifier = Modifier.fillMaxWidth(),
@@ -8056,19 +8158,26 @@ private fun MobileMoneyFundingStep(
                     color = SendMoneyTextPrimary
                 )
                 Text(
-                    "Add or verify a card, bank, or mobile money method in Payment Methods.",
+                    "Add a card, bank, or mobile money method here. Only verified methods can fund a transfer.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SendMoneyTextSecondary
                 )
                 Button(
-                    onClick = onOpenPaymentMethods,
+                    onClick = onAddPaymentMethod,
+                    enabled = canAddPaymentMethod,
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = accentColor,
                         contentColor = Color.White,
                     ),
                 ) {
-                    Text("Manage payment methods")
+                    Text("Add a payment method")
+                }
+                TextButton(
+                    onClick = onOpenPaymentMethods,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Manage payment methods", color = accentColor)
                 }
             }
         }
@@ -8138,6 +8247,16 @@ private fun MobileMoneyFundingStep(
                 ) {
                     Text("View all payment methods")
                 }
+            }
+            OutlinedButton(
+                onClick = onAddPaymentMethod,
+                enabled = canAddPaymentMethod,
+                modifier = Modifier.fillMaxWidth(),
+                border = BorderStroke(1.dp, accentColor),
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp), tint = accentColor)
+                Spacer(Modifier.width(8.dp))
+                Text("Add a payment method", color = accentColor)
             }
             lockedMethods.take(6).forEach { method ->
                 OutlinedCard(
@@ -9151,6 +9270,7 @@ private fun canFundWithCard(method: PaymentMethod.CreditCard): Boolean {
 private fun canFundWithMobileMoney(method: PaymentMethod.MobileMoney): Boolean {
     return isRemittanceMobileMoneyRoute(method) &&
         method.phoneOwnershipVerified &&
+        method.accountRouteVerified &&
         method.verificationStatus.trim().uppercase() == "VERIFIED" &&
         afriexMobileMoneyDepositAvailability(method.country) == AfriexRailAvailability.LIVE
 }

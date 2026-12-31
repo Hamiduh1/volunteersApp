@@ -1375,9 +1375,10 @@ private fun normalizeVerificationStatus(rawStatus: String?, isVerified: Boolean)
 }
 
 @Composable
-private fun AddMethodSelectionDialog(
+internal fun AddMethodSelectionDialog(
     onDismiss: () -> Unit,
     canLinkUsFundingBank: Boolean,
+    allowMobileMoneyFunding: Boolean = true,
     onCardSelected: () -> Unit,
     onBankSelected: () -> Unit,
     onMobileMoneySelected: () -> Unit
@@ -1393,7 +1394,15 @@ private fun AddMethodSelectionDialog(
                 if (canLinkUsFundingBank) {
                     Button(onClick = onBankSelected, modifier = Modifier.fillMaxWidth()) { Text("Link US bank") }
                 }
-                Button(onClick = onMobileMoneySelected, modifier = Modifier.fillMaxWidth()) { Text("Add mobile money") }
+                if (allowMobileMoneyFunding) {
+                    Button(onClick = onMobileMoneySelected, modifier = Modifier.fillMaxWidth()) { Text("Add mobile money") }
+                } else {
+                    Text(
+                        "This transfer needs a card or verified US ACH bank. Mobile money cannot fund this receive route.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF334155),
+                    )
+                }
             }
         },
         confirmButton = { },

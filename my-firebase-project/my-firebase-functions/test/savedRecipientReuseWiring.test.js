@@ -27,11 +27,19 @@ describe("saved mobile money verification reuse wiring", () => {
     );
     assert.match(
       create,
-      /canReuseSavedMobileMoneyVerification\(savedBeneficiary\.stored\)/
+      /savedMobileMoneyRecord = savedBeneficiary\?\.stored/
+    );
+    assert.match(
+      create,
+      /canReuseSavedMobileMoneyVerification\(savedMobileMoneyRecord\)/
     );
     assert.doesNotMatch(
       create,
       /canReuseSavedMobileMoneyVerification\(beneficiary/
+    );
+    assert.doesNotMatch(
+      create,
+      /savedMobileMoneyOmitsProviderNameCheck/
     );
   });
 });

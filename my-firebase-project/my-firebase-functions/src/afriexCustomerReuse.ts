@@ -3,8 +3,35 @@ type CustomerData = Record<string, unknown>;
 const text = (value: unknown): string =>
   typeof value === "string" ? value.trim() : "";
 
-const normalizePhone = (value: unknown): string =>
-  text(value).replace(/[^0-9]/g, "");
+const normalizePhone = (value: unknown): string => {
+  const digits = text(value).replace(/[^0-9]/g, "");
+  // National numbers such as Uganda 0701... must match the same Afriex
+  // customer stored as 256701...
+  return digits.replace(/^0+/, "");
+};
+
+const COUNTRY_CALLING_CODE: Record<string, string> = {
+  BJ: "229", BW: "267", CM: "237", CG: "242", CI: "225", ET: "251",
+  GH: "233", GM: "220", GN: "224", KE: "254", MG: "261", MW: "265",
+  MZ: "258", NG: "234", RW: "250", SN: "221", SL: "232", TZ: "255",
+  UG: "256", ZM: "260", US: "1",
+};
+
+const phonesMatch = (
+  left: unknown,
+  right: unknown,
+  country: unknown
+): boolean => {
+  const a = normalizePhone(left);
+  const b = normalizePhone(right);
+  if (!a || !b || a.length < 8 || b.length < 8) return false;
+  if (a === b) return true;
+  const callingCode = COUNTRY_CALLING_CODE[payoutCustomerCountry(country)];
+  if (!callingCode) return false;
+  // Accept only the same national number with or without its country code.
+  // A shared suffix alone is not the same mobile-money account.
+  return a === `${callingCode}${b}` || b === `${callingCode}${a}`;
+};
 
 const normalizeName = (value: unknown): string =>
   text(value).normalize("NFKC").replace(/\s+/g, " ").toLowerCase();
@@ -108,7 +135,8 @@ export const resolveAfriexPayoutCustomer = async (params: {
     const nameMatches = params.requireNameMatch === false ||
       existingName === expectedName;
     if (!expectedPhone || !expectedName || !expectedCountry ||
-      returnedId !== customerId || existingPhone !== expectedPhone ||
+      returnedId !== customerId ||
+      !phonesMatch(existingPhone, expectedPhone, params.expectedCountry) ||
       !nameMatches || existingCountry !== expectedCountry) {
       throw new Error(
         "The existing customer for this mobile money phone could not " +
