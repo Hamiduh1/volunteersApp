@@ -1115,26 +1115,13 @@ class LiveStreamViewModel : ViewModel() {
             _uiState.update { it.copy(shareInProgress = true, shareError = null) }
             try {
                 val url = when {
-                    isHost -> {
-                        runCatching {
-                            LiveRepository.createLiveShareAccessLink(sessionId)
-                        }.getOrElse { error ->
-                            if (session.viewAccessMode == LiveViewAccessMode.PUBLIC) {
-                                Log.w(TAG, "Share callable unavailable; using app deep link fallback", error)
-                                LiveShareConstants.appDeepLink(
-                                    sessionId = sessionId,
-                                    hostId = session.hostId,
-                                )
-                            } else {
-                                throw error
-                            }
-                        }
-                    }
+                    // Public rooms do not need a signed invite. Opening the sheet immediately
+                    // keeps MindLoom available even when the share-link callable is slow.
                     session.viewAccessMode == LiveViewAccessMode.PUBLIC -> {
-                        LiveShareConstants.appDeepLink(
-                            sessionId = sessionId,
-                            hostId = session.hostId,
-                        )
+                        LiveShareConstants.canonicalWebUrl(sessionId, session.hostId)
+                    }
+                    isHost -> {
+                        LiveRepository.createLiveShareAccessLink(sessionId)
                     }
                     else -> {
                         _uiState.update {
@@ -1250,7 +1237,7 @@ class LiveStreamViewModel : ViewModel() {
         }
     }
 
-    fun shareToMindLoom() {
+    fun shareToMindLoom(onPosted: (() -> Unit)? = null) {
         val session = _uiState.value.session ?: return
         if (!_uiState.value.isHost) {
             _uiState.update { it.copy(shareError = "Only the host can share this stream to MindLoom.") }
@@ -1267,9 +1254,12 @@ class LiveStreamViewModel : ViewModel() {
         viewModelScope.launch {
             _uiState.update { it.copy(mindLoomShareInProgress = true, shareError = null) }
             try {
-                val shareUrl = MindLoomLivePostWriter.resolveLiveShareUrl(session)
+                // The feed post stores the permanent live link. A signed invite is not required
+                // and must not block the MindLoom write.
+                val shareUrl = LiveShareConstants.canonicalWebUrl(session.sessionId, session.hostId)
                 MindLoomLivePostWriter.postLiveSession(session, shareUrl).getOrThrow()
                 _uiState.update { it.copy(statusMessage = "Shared to MindLoom.") }
+                onPosted?.invoke()
             } catch (e: Exception) {
                 Log.e(TAG, "MindLoom share failed", e)
                 _uiState.update {

@@ -613,7 +613,7 @@ fun LiveStreamScreen(
                 onShareLive = openLiveShareSheet,
                 onShareReplay = openReplayShareSheet,
                 onRemoveFromStage = viewModel::removeFromStage,
-                onShareMindLoom = viewModel::shareToMindLoom,
+                onShareMindLoom = { viewModel.shareToMindLoom() },
                 onShareReplayMindLoom = viewModel::shareReplayToMindLoom,
                 onToggleChat = viewModel::toggleChatEnabled,
                 onBlockViewer = viewModel::blockViewer,
@@ -631,8 +631,12 @@ fun LiveStreamScreen(
                 onDismiss = { shareSheet = null },
                 onPostToMindLoom = when {
                     !uiState.isHost -> null
-                    activeShareSheet.isReplay -> viewModel::shareReplayToMindLoom
-                    else -> viewModel::shareToMindLoom
+                    activeShareSheet.isReplay -> {
+                        { viewModel.shareReplayToMindLoom() }
+                    }
+                    else -> {
+                        { viewModel.shareToMindLoom { shareSheet = null } }
+                    }
                 },
                 mindLoomInProgress = if (activeShareSheet.isReplay) {
                     uiState.mindLoomReplayShareInProgress

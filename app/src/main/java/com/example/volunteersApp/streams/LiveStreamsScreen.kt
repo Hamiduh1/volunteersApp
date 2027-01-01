@@ -110,6 +110,8 @@ import androidx.compose.ui.text.style.TextOverflow
 
 import androidx.compose.ui.unit.dp
 
+import android.widget.Toast
+
 import com.google.accompanist.swiperefresh.SwipeRefresh
 
 import com.google.accompanist.swiperefresh.rememberSwipeRefreshState
@@ -553,8 +555,18 @@ fun ModernStreamCard(
 ) {
 
     val currentUserId = remember { Firebase.auth.currentUser?.uid }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var menuOpen by remember { mutableStateOf(false) }
     var shareSheetUrl by remember { mutableStateOf<String?>(null) }
+    var mindLoomBusy by remember { mutableStateOf(false) }
+    val isOwnHost = currentUserId != null && currentUserId == session.hostId
+    val canPostLiveToMindLoom = isOwnHost && session.isLive && (
+        session.viewAccessMode == LiveViewAccessMode.PUBLIC ||
+            session.viewAccessMode == LiveViewAccessMode.FOLLOWERS_ONLY
+        )
+    val canPostReplayToMindLoom = isOwnHost && !session.isLive && session.isArchiveReady &&
+        session.replayVisibility != LiveReplayVisibility.OWNER_ONLY
     val shareUrl = remember(session.sessionId, session.status, session.archiveStatus, session.replayVisibility) {
         feedShareUrl(session)
     }
@@ -685,6 +697,57 @@ fun ModernStreamCard(
             url = url,
             isReplay = !session.isLive,
             onDismiss = { shareSheetUrl = null },
+            mindLoomInProgress = mindLoomBusy,
+            onPostToMindLoom = when {
+                !session.isLive && canPostReplayToMindLoom -> {
+                    {
+                        if (!mindLoomBusy) {
+                            scope.launch {
+                                mindLoomBusy = true
+                                MindLoomLivePostWriter.postLiveReplay(session).fold(
+                                    onSuccess = {
+                                        shareSheetUrl = null
+                                        Toast.makeText(context, "Replay posted to MindLoom.", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onFailure = { error ->
+                                        Toast.makeText(
+                                            context,
+                                            error.localizedMessage ?: "Could not post to MindLoom.",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    },
+                                )
+                                mindLoomBusy = false
+                            }
+                        }
+                    }
+                }
+                session.isLive && canPostLiveToMindLoom -> {
+                    {
+                        if (!mindLoomBusy) {
+                            scope.launch {
+                                mindLoomBusy = true
+                                val shareLink = LiveShareConstants.canonicalWebUrl(session.sessionId, session.hostId)
+                                MindLoomLivePostWriter.postLiveSession(session, shareLink).fold(
+                                    onSuccess = {
+                                        shareSheetUrl = null
+                                        Toast.makeText(context, "Shared to MindLoom.", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onFailure = { error ->
+                                        Toast.makeText(
+                                            context,
+                                            error.localizedMessage ?: "Could not share to MindLoom.",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    },
+                                )
+                                mindLoomBusy = false
+                            }
+                        }
+                    }
+                }
+                else -> null
+            },
         )
     }
 

@@ -1,6 +1,5 @@
 package com.example.volunteersApp.streams
 
-import android.net.Uri
 import android.util.Log
 import com.example.volunteersApp.firebase.FirestoreCollection
 import com.example.volunteersApp.firebase.FirestoreSubcollection
@@ -32,7 +31,7 @@ object MindLoomLivePostWriter {
         }
         // Shared rules accept only the canonical web link as sourceLiveShareUrl; a signed invite
         // link would also hand its token to every MindLoom reader.
-        @Suppress("NAME_SHADOWING")
+        @Suppress("UNUSED_PARAMETER", "NAME_SHADOWING")
         val shareUrl = canonicalReplayReference(session)
         return runCatching {
             val authorName = user.displayName
@@ -156,10 +155,6 @@ object MindLoomLivePostWriter {
         }
     }
 
-    private fun canonicalReplayReference(session: LiveSession): String {
-        val sessionId = Uri.encode(session.sessionId)
-        val hostId = Uri.encode(session.hostId)
-        return "${LiveShareConstants.WEB_SHARE_HOST}${LiveShareConstants.WEB_LIVE_PATH}" +
-            "?sessionId=$sessionId&hostId=$hostId"
-    }
+    private fun canonicalReplayReference(session: LiveSession): String =
+        LiveShareConstants.canonicalWebUrl(session.sessionId, session.hostId)
 }

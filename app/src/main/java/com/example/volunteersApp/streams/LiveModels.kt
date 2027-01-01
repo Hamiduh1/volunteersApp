@@ -95,6 +95,10 @@ object LiveShareConstants {
     const val RESOLVE_SHARE_ACCESS_URL =
         "https://us-central1-volunteersapp-968b2.cloudfunctions.net/resolveLiveShareAccess"
 
+    /** Rules accept only this tokenless web link on a MindLoom live or replay post. */
+    fun canonicalWebUrl(sessionId: String, hostId: String): String =
+        "$WEB_SHARE_HOST$WEB_LIVE_PATH?sessionId=$sessionId&hostId=$hostId"
+
     fun appDeepLink(sessionId: String, hostId: String? = null, token: String? = null): String {
         val params = buildList {
             add("sessionId=$sessionId")
