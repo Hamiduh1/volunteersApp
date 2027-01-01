@@ -162,12 +162,9 @@ class StartStreamViewModel : ViewModel() {
 
                 val sessionId = UUID.randomUUID().toString()
                 val channelName = "live-${currentUser.uid}-${System.currentTimeMillis()}".take(64)
-                // Shared rules require hostName to match the host's own profile/auth identity
-                // (liveIdentityMatches); "Anonymous Host" is only accepted for identity-less accounts.
+                // A recently changed profile name must not reuse the cached live identity.
+                LiveIdentity.invalidate(currentUser.uid)
                 val hostName = LiveIdentity.displayName(db, currentUser)
-                    .takeIf { it.isNotBlank() && it != "Viewer" }
-                    ?: currentUser.displayName.takeIf { !it.isNullOrBlank() }
-                    ?: "Anonymous Host"
                 val safeTitle = state.title.trim().ifBlank { "Live Session" }.take(120)
                 val normalizedUsername = currentUser.displayName
                     ?.trim()

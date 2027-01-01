@@ -22,55 +22,31 @@ service cloud.firestore {
 
     // Live identity/stage helpers live at this scope because both live_sessions and the
     // top-level join_requests collection use them; functions don't cross sibling match blocks.
-    function liveProfileName(uid) {
-      return uid is string
-        && exists(/databases/$(database)/documents/users/$(uid))
-        && get(/databases/$(database)/documents/users/$(uid)).data.name is string
-        ? get(/databases/$(database)/documents/users/$(uid)).data.name
-        : '';
-    }
-
-    function liveProfileUsername(uid) {
-      return uid is string
-        && exists(/databases/$(database)/documents/users/$(uid))
-        && get(/databases/$(database)/documents/users/$(uid)).data.username is string
-        ? get(/databases/$(database)/documents/users/$(uid)).data.username
-        : '';
-    }
-
-    function liveProfileEmail(uid) {
-      return uid is string
-        && exists(/databases/$(database)/documents/users/$(uid))
-        && get(/databases/$(database)/documents/users/$(uid)).data.email is string
-        ? get(/databases/$(database)/documents/users/$(uid)).data.email
-        : '';
-    }
-
-    function liveAuthEmail() {
-      return request.auth.token.email is string
-        ? request.auth.token.email
-        : '';
-    }
-
     // Clients trim display names, so compare trimmed values. A generic placeholder is only
     // accepted when the profile has no name, username or email to impersonate.
     function liveIdentityMatches(uid, submittedName) {
       let submitted = submittedName is string ? submittedName.trim() : '';
-      let profileName = liveProfileName(uid).trim();
-      let profileUsername = liveProfileUsername(uid).trim();
-      let profileEmail = liveProfileEmail(uid).trim();
-      let authEmail = liveAuthEmail().trim();
-      let authName = request.auth.token.name is string ? request.auth.token.name.trim() : '';
+      let profile = uid is string && exists(/databases/$(database)/documents/users/$(uid))
+        ? get(/databases/$(database)/documents/users/$(uid)).data : {};
+      let profileName = profile.get('name', '');
+      let profileUsername = profile.get('username', '');
+      let profileEmail = profile.get('email', '');
+      let authEmail = request.auth.token.get('email', '');
+      let authName = request.auth.token.get('name', '');
       return (submitted != '' && (
-          submitted == profileName
-          || submitted == profileUsername
-          || submitted == profileEmail
-          || submitted == authEmail
-          || submitted == authName
+          (profileName is string && submitted == profileName.trim())
+          || (profileUsername is string && submitted == profileUsername.trim())
+          || (profileEmail is string && submitted == profileEmail.trim())
+          || (authEmail is string && submitted == authEmail.trim())
+          || (authName is string && submitted == authName.trim())
         ))
         || (
-          profileName == '' && profileUsername == '' && profileEmail == '' && authEmail == '' && authName == ''
-          && submitted in ['Viewer', 'User', 'Host', 'Anonymous Host']
+          submitted in ['Viewer', 'User', 'Host', 'Anonymous Host']
+          && (!(profileName is string) || profileName.trim() == '')
+          && (!(profileUsername is string) || profileUsername.trim() == '')
+          && (!(profileEmail is string) || profileEmail.trim() == '')
+          && (!(authEmail is string) || authEmail.trim() == '')
+          && (!(authName is string) || authName.trim() == '')
         );
     }
 
@@ -122,7 +98,7 @@ service cloud.firestore {
     // Auth emailVerified, or the same profile flags iOS already treats as verified.
     function isAccountVerified() {
       return isSignedIn() && (
-        request.auth.token.email_verified == true ||
+        request.auth.token.get('email_verified', false) == true ||
         (
           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
           (
@@ -155,9 +131,9 @@ service cloud.firestore {
       return isSignedIn()
         && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         && (
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in roles ||
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.userRole in roles ||
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.userType in roles
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') in roles ||
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('userRole', '') in roles ||
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('userType', '') in roles
         );
     }
 
@@ -171,28 +147,41 @@ service cloud.firestore {
 
     function isPlatformAdmin() {
       return isSignedIn() && (
-        request.auth.token.owner == true ||
-        request.auth.token.admin == true ||
+        request.auth.token.get('owner', false) == true ||
+        request.auth.token.get('admin', false) == true ||
         signedInUserHasAnyRole(['owner', 'admin'])
       );
     }
 
+    function isLiveHostRole(value) {
+      return value is string && value != '' && value.trim().lower().matches(
+        '^(user|volunteer|organizer|employer|agent|owner|admin|associate|support|support_associate|support-associate|supportassociate|staff)$'
+      );
+    }
+
+    function liveProfileHasHostRole(profile) {
+      return isLiveHostRole(profile.get('role', ''))
+        || isLiveHostRole(profile.get('userRole', ''))
+        || isLiveHostRole(profile.get('userType', ''))
+        || isLiveHostRole(profile.get('accountType', ''))
+        || isLiveHostRole(profile.get('profileType', ''));
+    }
+
     function canCreateLiveSessionHost() {
-      return isAccountVerified() && (
-        isOrganizer() ||
-        isEmployer() ||
-        isPlatformAdmin() ||
-        signedInUserHasAnyRole([
-          'user',
-          'volunteer',
-          'organizer',
-          'employer',
-          'owner',
-          'admin',
-          'associate',
-          'support',
-          'support_associate'
-        ])
+      let profile = exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data : {};
+      return (
+        request.auth.token.get('email_verified', false) == true ||
+        profile.get('phoneVerified', false) == true ||
+        'phoneVerifiedAt' in profile ||
+        profile.get('emailVerified', false) == true ||
+        'emailVerifiedAt' in profile
+      ) && (
+        request.auth.token.get('owner', false) == true ||
+        request.auth.token.get('admin', false) == true ||
+        request.auth.token.get('associate', false) == true ||
+        isLiveHostRole(request.auth.token.get('role', '')) ||
+        liveProfileHasHostRole(profile)
       );
     }
 
@@ -2639,21 +2628,13 @@ service cloud.firestore {
       }
 
       function liveArchiveFieldsMissingOnCreate() {
-        return !('archiveStatus' in request.resource.data)
-          && !('archiveUploadStatus' in request.resource.data)
-          && !('archivePlaybackUrl' in request.resource.data)
-          && !('archivePrimaryFile' in request.resource.data)
-          && !('archiveFileCount' in request.resource.data)
-          && !('archiveResourceId' in request.resource.data)
-          && !('archiveSid' in request.resource.data)
-          && !('archiveRecorderUid' in request.resource.data)
-          && !('archiveObjectPrefix' in request.resource.data)
-          && !('archiveStartedAt' in request.resource.data)
-          && !('archiveStoppedAt' in request.resource.data)
-          && !('archiveReadyAt' in request.resource.data)
-          && !('archiveError' in request.resource.data)
-          && !('archiveBucket' in request.resource.data)
-          && !('endedReason' in request.resource.data);
+        return !request.resource.data.keys().hasAny([
+          'archiveStatus', 'archiveUploadStatus', 'archivePlaybackUrl',
+          'archivePrimaryFile', 'archiveFileCount', 'archiveResourceId',
+          'archiveSid', 'archiveRecorderUid', 'archiveObjectPrefix',
+          'archiveStartedAt', 'archiveStoppedAt', 'archiveReadyAt',
+          'archiveError', 'archiveBucket', 'endedReason'
+        ]);
       }
 
       function validLiveSessionCreate() {

@@ -34,7 +34,9 @@ test("stage removal kicks publishing and live hosts must be verified", () => {
   assert.match(functionsSource, /publish_audio/);
   assert.match(functionsSource, /publish_video/);
   assert.match(indexSource, /onLiveStageGuestRemovedKickFromChannel/);
-  assert.match(rules, /function canCreateLiveSessionHost\(\) \{\s*return isAccountVerified\(\)/);
+  assert.match(rules, /function canCreateLiveSessionHost\(\)/);
+  assert.match(rules, /profile\.get\('phoneVerified', false\) == true/);
+  assert.match(rules, /liveProfileHasHostRole\(profile\)/);
   assert.match(rules, /emailVerifiedAt/);
   assert.match(rules, /match \/\{path=\*\*\}\/blocked_users\/\{blockedUid\}/);
   assert.match(rules, /allow list: if isSignedIn\(\) && resource\.data\.userId == request\.auth\.uid;/);
